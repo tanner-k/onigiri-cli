@@ -135,3 +135,39 @@ BEGIN
    WHERE (src_type = 'goal' AND src_id = OLD.id)
       OR (dst_type = 'goal' AND dst_id = OLD.id);
 END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
+  title, body, key UNINDEXED,
+  content='item', content_rowid='id', tokenize='porter unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS item_fts_ins AFTER INSERT ON item BEGIN
+  INSERT INTO item_fts (rowid, title, body, key) VALUES (NEW.id, NEW.title, NEW.body, NEW.key);
+END;
+CREATE TRIGGER IF NOT EXISTS item_fts_del AFTER DELETE ON item BEGIN
+  INSERT INTO item_fts (item_fts, rowid, title, body, key)
+  VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.key);
+END;
+CREATE TRIGGER IF NOT EXISTS item_fts_upd AFTER UPDATE ON item BEGIN
+  INSERT INTO item_fts (item_fts, rowid, title, body, key)
+  VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.key);
+  INSERT INTO item_fts (rowid, title, body, key) VALUES (NEW.id, NEW.title, NEW.body, NEW.key);
+END;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
+  title, body, slug UNINDEXED,
+  content='note', content_rowid='id', tokenize='porter unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS note_fts_ins AFTER INSERT ON note BEGIN
+  INSERT INTO note_fts (rowid, title, body, slug) VALUES (NEW.id, NEW.title, NEW.body, NEW.slug);
+END;
+CREATE TRIGGER IF NOT EXISTS note_fts_del AFTER DELETE ON note BEGIN
+  INSERT INTO note_fts (note_fts, rowid, title, body, slug)
+  VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.slug);
+END;
+CREATE TRIGGER IF NOT EXISTS note_fts_upd AFTER UPDATE ON note BEGIN
+  INSERT INTO note_fts (note_fts, rowid, title, body, slug)
+  VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.slug);
+  INSERT INTO note_fts (rowid, title, body, slug) VALUES (NEW.id, NEW.title, NEW.body, NEW.slug);
+END;
