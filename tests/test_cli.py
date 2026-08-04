@@ -249,3 +249,22 @@ def test_force_with_reason_closes_the_task(home, capsys) -> None:
     capsys.readouterr()
     run("show", key, "--json")
     assert json.loads(capsys.readouterr().out)["status"] == "done"
+
+
+def test_sync_ci_without_gh_exits_2(home, capsys, tmp_path, monkeypatch) -> None:
+    from onigiri import ci
+
+    def boom(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory", "gh")
+
+    d = tmp_path / "auth"
+    d.mkdir()
+    run("repo", "add", str(d))
+    monkeypatch.setattr(ci.subprocess, "run", boom)
+    capsys.readouterr()
+    assert run("sync-ci", str(d)) == 2
+    assert "gh" in capsys.readouterr().err
+
+
+def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
+    assert run("sync-ci", "not-a-repo") == 2

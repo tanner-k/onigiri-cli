@@ -15,7 +15,7 @@ import sqlite3
 import sys
 from typing import Any
 
-from onigiri import config, db, docs, items, links, query, repos, runner, search
+from onigiri import ci, config, db, docs, items, links, query, repos, runner, search
 from onigiri.models import Item, Repo
 
 
@@ -180,6 +180,12 @@ def _build_parser() -> argparse.ArgumentParser:
     ra.add_argument("path")
     repo_sub.add_parser("ls", help="list registered repos")
 
+    sc = sub.add_parser("sync-ci", help="pull the latest CI results onto items")
+    sc.add_argument("repo", help="repo identity, path, directory name, or item key")
+    sc.add_argument("--branch", help="restrict to the latest run on this branch")
+    sc.add_argument("--artifact", default=ci.ARTIFACT_NAME,
+                    help=f"JUnit artifact name (default: {ci.ARTIFACT_NAME})")
+
     sub.add_parser("triage", parents=[common], help="everything unfiled")
     return p
 
@@ -302,6 +308,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             else:
                 found = repos.list_repos(conn)
                 _emit(_d(found), j, "\n".join(_repo_line(r) for r in found))
+        case "sync-ci":
+            target_repo = repos.require_repo(conn, args.repo)
+            updated = ci.sync(
+                conn, target_repo, branch=args.branch, artifact=args.artifact,
+                actor="ci",
+            )
+            _emit(
+                [{"key": k, "test_status": s} for k, s in updated],
+                j,
+                "\n".join(f"{s:<6} {k}" for k, s in updated) or "nothing matched",
+            )
         case "triage":
             out = query.unfiled(conn)
             _emit(_d(out), j,
@@ -333,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         db.init_schema(conn)
         return _dispatch(args, conn)
     except (KeyError, ValueError, sqlite3.IntegrityError,
-            repos.ConfigError, items.DoneGateError) as exc:
+            repos.ConfigError, items.DoneGateError, ci.CIError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:
