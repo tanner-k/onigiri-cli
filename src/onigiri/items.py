@@ -4,10 +4,22 @@ from __future__ import annotations
 
 import sqlite3
 
-from onigiri import events, keys
+from onigiri import events, keys, runner
 from onigiri.models import Item
 
 KINDS: tuple[str, ...] = ("project", "epic", "story", "task")
+
+
+def _repo_path(conn: sqlite3.Connection, repo_id: int | None) -> str | None:
+    """Filesystem path of the repo an item is attached to, if any.
+
+    Raw SQL rather than importing :mod:`onigiri.repos`, which keeps the import
+    graph one-way: items may import runner, nothing imports items.
+    """
+    if repo_id is None:
+        return None
+    row = conn.execute("SELECT path FROM repo WHERE id = ?", (repo_id,)).fetchone()
+    return row["path"] if row else None
 
 
 def get_item(conn: sqlite3.Connection, key: str) -> Item | None:
@@ -70,6 +82,12 @@ def create_item(
     """
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}; expected one of {KINDS}")
+
+    if test_target is not None:
+        # No repo is attached at creation, so this is the syntax half only.
+        # `oni add --repo` runs the containment half in the CLI first, and
+        # update_item runs it on every later write.
+        runner.validate_target(test_target)
 
     ts = at or keys.now()
 
@@ -143,6 +161,13 @@ def update_item(
     }
     if not changes:
         return before
+
+    if "test_target" in changes:
+        # Use the repo being attached in this same call, if there is one.
+        effective_repo_id = changes.get("repo_id", before.repo_id)
+        runner.validate_target(
+            changes["test_target"], _repo_path(conn, effective_repo_id)
+        )
 
     assignments = ", ".join(f"{f} = ?" for f in changes)
     params: list[object] = list(changes.values())

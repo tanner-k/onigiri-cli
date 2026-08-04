@@ -138,3 +138,82 @@ def test_repo_add_and_ls(home, capsys, tmp_path) -> None:
 def test_repo_add_missing_path_exits_2(home, capsys, tmp_path) -> None:
     assert run("repo", "add", str(tmp_path / "gone")) == 2
     assert "not a directory" in capsys.readouterr().err
+
+
+CONFIG_OK = """\
+[commands]
+test    = "%(py)s -c pass {target}"
+collect = "%(py)s -c pass {target}"
+"""
+
+CONFIG_COLLECT_FAILS = """\
+[commands]
+test    = "%(py)s -c pass {target}"
+collect = "%(py)s -c 'import sys; sys.exit(4)' {target}"
+"""
+
+
+@pytest.fixture
+def managed(tmp_path):
+    import shlex
+    import sys
+    d = tmp_path / "auth"
+    (d / "tests").mkdir(parents=True)
+    (d / "tests" / "test_auth.py").write_text("def test_login(): pass\n")
+
+    def configure(template: str) -> None:
+        (d / ".onigiri.toml").write_text(
+            template % {"py": shlex.quote(sys.executable)}, encoding="utf-8"
+        )
+
+    configure(CONFIG_OK)
+    return d, configure
+
+
+def test_add_with_a_chained_target_exits_2_and_creates_nothing(home, capsys, managed):
+    d, _ = managed
+    run("repo", "add", str(d))
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+               "--repo", str(d), "--test", "tests/test_auth.py::t; rm -rf /") == 2
+    assert "shell metacharacter" in capsys.readouterr().err
+    assert run("ls", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_add_with_a_good_target_passes_collect(home, capsys, managed):
+    d, _ = managed
+    run("repo", "add", str(d))
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+               "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
+
+
+def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, managed):
+    d, configure = managed
+    run("repo", "add", str(d))
+    configure(CONFIG_COLLECT_FAILS)
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+               "--repo", str(d), "--test", "tests/test_typo.py::test_lgoin") == 2
+    assert "collect found no test" in capsys.readouterr().err
+
+
+def test_add_warns_when_the_repo_has_no_collect_command(home, capsys, managed):
+    d, configure = managed
+    run("repo", "add", str(d))
+    configure('[commands]\ntest = "true {target}"\n')
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+               "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
+    assert "no [commands].collect" in capsys.readouterr().err
+
+
+def test_add_with_a_missing_config_exits_2_naming_the_file(home, capsys, tmp_path):
+    d = tmp_path / "bare"
+    d.mkdir()
+    run("repo", "add", str(d))
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+               "--repo", str(d), "--test", "tests/test_x.py::test_y") == 2
+    assert ".onigiri.toml" in capsys.readouterr().err

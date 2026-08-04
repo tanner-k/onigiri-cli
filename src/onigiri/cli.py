@@ -14,7 +14,7 @@ import sqlite3
 import sys
 from typing import Any
 
-from onigiri import config, db, docs, items, links, query, repos, search
+from onigiri import config, db, docs, items, links, query, repos, runner, search
 from onigiri.models import Item, Repo
 
 
@@ -41,6 +41,40 @@ def _repo_line(r: Repo) -> str:
     return f"{r.id:<4} {r.identity:<50} {r.path}"
 
 
+def _check_target(
+    conn: sqlite3.Connection, repo_ident: str | None, target: str
+) -> str | None:
+    """Validate a target before it is written, running the repo's dry-run.
+
+    Returns:
+        A warning to print to stderr, or None when the target was fully checked.
+
+    Raises:
+        runner.TargetError: the target is unsafe or escapes the repo.
+        ValueError: the repo's ``collect`` command says no such test exists.
+        repos.ConfigError: the repo has no readable ``.onigiri.toml``.
+        KeyError: ``repo_ident`` matches no registered repo.
+    """
+    if repo_ident is None:
+        runner.validate_target(target)
+        return f"{target!r} stored without a repo — containment unchecked"
+
+    repo = repos.require_repo(conn, repo_ident)
+    runner.validate_target(target, repo.path)
+    cfg = repos.load_config(repo)
+    if not cfg.collect:
+        return (
+            f"repo {repo.identity} has no [commands].collect;"
+            f" {target!r} stored unvalidated"
+        )
+    run = runner.run_test(repo.path, cfg.collect, target, timeout=cfg.timeout)
+    if run.status != "green":
+        detail = (run.stderr or run.stdout).strip().splitlines()
+        tail = detail[-1] if detail else "no output"
+        raise ValueError(f"collect found no test {target!r} in {repo.identity}: {tail}")
+    return None
+
+
 def _build_parser() -> argparse.ArgumentParser:
     # A shared parent so --json/--actor work both before AND after the
     # subcommand (`oni --json show X` and `oni show X --json` both work).
@@ -59,6 +93,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add.add_argument("--kind", required=True, choices=items.KINDS)
     add.add_argument("--title", required=True)
     add.add_argument("--parent")
+    add.add_argument("--repo", help="registered repo this item's test lives in")
     add.add_argument("--slug", help="project key prefix, when there is no parent")
     add.add_argument("--body", default="")
     add.add_argument("--type")
@@ -91,6 +126,7 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--status")
     st.add_argument("--priority", type=int)
     st.add_argument("--test-target", dest="test_target")
+    st.add_argument("--repo", help="attach this item to a registered repo")
     st.add_argument("--due")
 
     mv = sub.add_parser("mv", parents=[common], help="reparent an item")
@@ -142,12 +178,21 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     match args.cmd:
         case "add":
+            warning = None
+            repo_row = repos.require_repo(conn, args.repo) if args.repo else None
+            if args.test:
+                warning = _check_target(conn, args.repo, args.test)
             it = items.create_item(
                 conn, kind=args.kind, title=args.title, parent_key=args.parent,
                 project_slug=args.slug, body=args.body, type=args.type,
                 test_target=args.test, due=args.due, priority=args.priority,
                 actor=args.actor,
             )
+            if repo_row is not None:
+                it = items.update_item(conn, it.key, repo_id=repo_row.id,
+                                       actor=args.actor)
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
             _emit(_d(it), j, _line(it))
         case "show":
             it = items.require_item(conn, args.key)
@@ -172,11 +217,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 return 1
             _emit(_d(it), j, _line(it))
         case "set":
+            warning = None
+            repo_id = repos.require_repo(conn, args.repo).id if args.repo else None
+            if args.test_target:
+                warning = _check_target(conn, args.repo or args.key, args.test_target)
             it = items.update_item(
                 conn, args.key, title=args.title, body=args.body, status=args.status,
                 priority=args.priority, test_target=args.test_target, due=args.due,
-                actor=args.actor,
+                repo_id=repo_id, actor=args.actor,
             )
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
             _emit(_d(it), j, _line(it))
         case "mv":
             it = items.move_item(conn, args.key, args.parent, actor=args.actor)
@@ -241,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         db.init_schema(conn)
         return _dispatch(args, conn)
-    except (KeyError, ValueError, sqlite3.IntegrityError) as exc:
+    except (KeyError, ValueError, sqlite3.IntegrityError, repos.ConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:
