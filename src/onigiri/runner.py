@@ -1,18 +1,45 @@
-"""Running one test, safely.
+"""Running one test, safely, and believing the report rather than the exit code.
 
 The trust boundary of this whole product lives in this file.
 
     The command comes from `.onigiri.toml`, which is git-tracked and reviewed.
     The target comes from `item.test_target`, which an LLM can write.
 
-The two meet exactly once, in :func:`build_argv`, which substitutes the target
-as a single already-split argv element. The target is never concatenated into a
-string, never re-split, and never sees a shell. A target containing `;` is
-rejected at write time by :func:`validate_target`; if one reaches the runner
-anyway it is one inert argument that the test binary will merely fail to find.
+The two meet exactly once, in :func:`build_argv`. There are two substitution
+slots and they are deliberately not equals:
 
-This module imports only stdlib, so :mod:`onigiri.items` can import it for
-write-time validation without an import cycle.
+``{target}``
+    Untrusted — an agent parsing a voice memo can write it. It stays a
+    **standalone token**, replaced by swapping one element after
+    :func:`shlex.split`, never re-split and never concatenated into a string. A
+    target containing ``;`` is rejected at write time by :func:`validate_target`;
+    if one reaches here anyway it is one inert argument the test binary will
+    merely fail to resolve.
+
+``{report}``
+    Trusted — a temp path Onigiri generates for itself, one run at a time. It
+    never comes from the database, so it **may** be interpolated inside a larger
+    argument: ``--junitxml={report}`` is the normal spelling.
+
+**Exit 0 is not proof a test passed.** Verified empirically: `go test -run`,
+`jest -t` and `cargo test` all exit 0 having matched nothing, so a stale or
+mistyped target would mark a task green having executed nothing — silently
+defeating the Done gate, which is worse than having no gate. Pattern-based
+selectors (`-run`, `-t`) also *over*-match.
+
+So the verdict comes from the target's own testcase in the JUnit report the
+command wrote. Reading our specific result fixes both directions at once: extra
+tests matched by an over-broad pattern are ignored, and a failing sibling cannot
+false-red us through the process exit code. Absent, skipped, or no report at all
+are each red with a reason. The exit code is still captured, for the event
+record and for diagnostics only.
+
+A template with no ``{report}`` slot — `collect`, which is a dry run with no
+report to read — keeps the old exit-code verdict.
+
+This module imports only stdlib and :mod:`onigiri.junit`, which is itself
+stdlib-only, so :mod:`onigiri.items` can import it for write-time validation
+without an import cycle.
 """
 
 from __future__ import annotations
@@ -22,13 +49,18 @@ import re
 import shlex
 import signal
 import subprocess
+import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+from onigiri import junit
 
 MAX_TARGET_LEN = 512
 MAX_OUTPUT = 20000  # characters kept from each of stdout and stderr
 TARGET_SLOT = "{target}"
+REPORT_SLOT = "{report}"
+REPORT_NAME = "report.xml"
 
 # An allowlist, not a denylist. A denylist is a list of the attacks someone
 # thought of; this is a list of what a test node id actually needs.
@@ -118,20 +150,29 @@ class TestRun:
 
     status: str  # 'green' | 'red'
     argv: tuple[str, ...]
+    # Kept for the event record and diagnostics, never as the verdict.
     returncode: int | None  # None when the process was killed or never started
     stdout: str
     stderr: str
     timed_out: bool
     duration_s: float
+    # Why the verdict is not simply "the process exited N" — a missing report, a
+    # target that matched nothing, a timeout. None for an ordinary pass or fail.
+    reason: str | None = None
 
 
-def build_argv(template: str, target: str) -> list[str]:
+def build_argv(template: str, target: str, report: Path | str | None = None) -> list[str]:
     """Turn a reviewed command template plus an untrusted target into an argv.
 
-    The template is split with :func:`shlex.split`; the ``{target}`` **element**
-    is then replaced with the literal target string. The target is substituted,
-    never parsed — so a target containing ``;``, ``$()``, or spaces becomes one
-    argv element that the test binary will simply fail to resolve.
+    The template is split with :func:`shlex.split`. The ``{target}`` **element**
+    is then replaced wholesale with the literal target string: substituted,
+    never parsed, so a target containing ``;``, ``$()``, or spaces becomes one
+    argv element the test binary will simply fail to resolve.
+
+    ``{report}`` is a path this module generated, so it is interpolated into
+    whatever element contains it — never into the target element, which is
+    swapped in afterwards and is therefore untouchable. With ``report=None``
+    (no report wanted) the slot is left standing as a literal.
 
     Raises:
         CommandError: the template is empty, unparseable, or has no standalone
@@ -158,7 +199,12 @@ def build_argv(template: str, target: str) -> list[str]:
             f" element{embedded};"
             f" Onigiri substitutes an argv element, it does not interpolate strings"
         )
-    return [target if p == TARGET_SLOT else p for p in parts]
+    if report is None:
+        return [target if p == TARGET_SLOT else p for p in parts]
+    return [
+        target if p == TARGET_SLOT else p.replace(REPORT_SLOT, str(report))
+        for p in parts
+    ]
 
 
 def _clip(text: str) -> str:
@@ -185,15 +231,76 @@ def run_test(
 ) -> TestRun:
     """Run one test and report green or red. Never raises for a test failure.
 
-    Exit 0 is green; any other exit, a timeout, and a missing binary are all red.
-    A timeout is red *and* observable via ``timed_out`` so the caller can record
-    a distinct event.
+    When ``template`` contains ``{report}`` — which :func:`repos.load_config`
+    requires of every ``test`` command — the verdict is read from the target's
+    own testcase in the JUnit report the command wrote, and the exit code is
+    only recorded. A missing report, an unreadable one, a target that matched no
+    executed testcase, and a timeout are each red with a ``reason``.
+
+    Without a ``{report}`` slot there is no report to read, so the exit code is
+    the verdict. That is the ``collect`` dry-run path.
 
     Raises:
         CommandError: the template cannot be turned into an argv. This is a
             configuration bug, not a test result, so it is not reported as red.
     """
-    argv = build_argv(template, target)
+    if REPORT_SLOT not in template:
+        return _execute(repo_path, template, target, None, timeout=timeout)
+    # The report belongs to Onigiri, not to the repo: a managed repo never gets
+    # written into, and two concurrent runs cannot read each other's verdict.
+    with tempfile.TemporaryDirectory(prefix="onigiri-run-") as tmp:
+        report = Path(tmp) / REPORT_NAME
+        run = _execute(repo_path, template, target, report, timeout=timeout)
+        return _verdict_from_report(run, report, target)
+
+
+def _verdict_from_report(run: TestRun, report: Path, target: str) -> TestRun:
+    """Replace an exit-code verdict with the one the JUnit report supports."""
+    if run.timed_out:
+        return replace(
+            run, status="red", reason=f"timed out after {run.duration_s:.0f}s and was killed"
+        )
+    if run.returncode is None:
+        return run  # never started; stderr already says why, and it is red
+    if not report.exists():
+        return replace(
+            run,
+            status="red",
+            reason=(
+                f"the test command exited {run.returncode} but wrote no JUnit report;"
+                f" an exit code alone is not evidence the test ran, so"
+                f" [commands].test must pass {REPORT_SLOT} to a JUnit reporter"
+            ),
+        )
+    try:
+        results = junit.parse_junit([report])
+    except junit.JUnitError as exc:
+        return replace(run, status="red", reason=f"unusable JUnit report: {exc}")
+
+    status = junit.lookup(results, target)
+    if status is None:
+        return replace(
+            run,
+            status="red",
+            reason=(
+                f"{target!r} matched no executed test in the JUnit report"
+                f" (the command exited {run.returncode}); the target is stale,"
+                f" mistyped, or the test was skipped"
+            ),
+        )
+    return replace(run, status=status)
+
+
+def _execute(
+    repo_path: Path | str,
+    template: str,
+    target: str,
+    report: Path | None,
+    *,
+    timeout: int,
+) -> TestRun:
+    """Run the command and score it by exit code. The raw half of :func:`run_test`."""
+    argv = build_argv(template, target, report)
     started = time.monotonic()
     try:
         # Popen rather than subprocess.run: run()'s timeout kills only the direct

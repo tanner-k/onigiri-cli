@@ -297,6 +297,10 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 f"  ({outcome.duration_s:.1f}s)",
             )
             if outcome.status != "green":
+                if outcome.reason:
+                    # Why it is red when the exit code says otherwise. First,
+                    # because it is the part the suite output cannot explain.
+                    print(f"error: {outcome.reason}", file=sys.stderr)
                 tail = (outcome.stderr or outcome.stdout).strip()
                 if tail:
                     print(tail[-2000:], file=sys.stderr)

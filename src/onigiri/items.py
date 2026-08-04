@@ -309,6 +309,11 @@ def record_test_result(
     A timed-out run gets a second ``test_timeout`` event, so an infrastructure
     problem is distinguishable from a genuine failure in the digest.
 
+    A run whose verdict did not come from the exit code — a target that matched
+    no test, a command that wrote no report — gets a ``test_reason`` event
+    carrying that explanation. Otherwise "red on exit 0" would be unreadable
+    three days later.
+
     Raises:
         KeyError: no such item.
     """
@@ -322,6 +327,11 @@ def record_test_result(
         conn, field="test_status", old=before.test_status, new=run.status,
         item_key=key, actor=actor, at=ts,
     )
+    if run.reason:
+        events.record(
+            conn, field="test_reason", old=None, new=run.reason,
+            item_key=key, actor=actor, at=ts,
+        )
     if run.timed_out:
         events.record(
             conn, field="test_timeout", old=None,

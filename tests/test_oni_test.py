@@ -104,6 +104,36 @@ def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
     assert count == 2, "every run is a data point; time-in-red derives from these"
 
 
+def test_record_test_result_records_the_reason_a_verdict_defied_the_exit_code(
+    conn,
+) -> None:
+    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    no_evidence = runner.TestRun(
+        status="red", argv=("pytest", "x"), returncode=0,
+        stdout="", stderr="", timed_out=False, duration_s=0.4,
+        reason="'tests/test_auth.py::test_typo' matched no executed test",
+    )
+    items.record_test_result(conn, it.key, no_evidence)
+    row = conn.execute(
+        "SELECT new FROM event WHERE item_key = ? AND field = 'test_reason'", (it.key,)
+    ).fetchone()
+    assert row is not None and "matched no executed test" in row["new"]
+
+
+def test_record_test_result_records_no_reason_event_for_an_ordinary_result(conn) -> None:
+    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    plain = runner.TestRun(
+        status="green", argv=("pytest", "x"), returncode=0,
+        stdout="", stderr="", timed_out=False, duration_s=0.4,
+    )
+    items.record_test_result(conn, it.key, plain)
+    count = conn.execute(
+        "SELECT count(*) c FROM event WHERE item_key = ? AND field = 'test_reason'",
+        (it.key,),
+    ).fetchone()["c"]
+    assert count == 0
+
+
 def test_record_test_result_records_a_timeout_event(conn) -> None:
     it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
     timed_out = runner.TestRun(
