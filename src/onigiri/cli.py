@@ -15,7 +15,9 @@ import sqlite3
 import sys
 from typing import Any
 
-from onigiri import ci, config, db, docs, items, links, query, repos, runner, search
+from onigiri import (
+    ci, config, db, docs, items, junit, links, query, repos, runner, search,
+)
 from onigiri.models import Item, Repo
 
 
@@ -349,8 +351,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         db.init_schema(conn)
         return _dispatch(args, conn)
+    # junit.JUnitError, not ci.CIError: CIError is a subclass of it, and an
+    # unreadable report must not escape as a traceback either.
     except (KeyError, ValueError, sqlite3.IntegrityError,
-            repos.ConfigError, items.DoneGateError, ci.CIError) as exc:
+            repos.ConfigError, items.DoneGateError, junit.JUnitError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:

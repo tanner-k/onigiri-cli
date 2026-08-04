@@ -46,56 +46,6 @@ def _xml(tmp_path: Path, name: str, body: str) -> Path:
     return p
 
 
-# --- parse_junit -----------------------------------------------------------
-
-def test_parse_junit_maps_pass_and_fail(tmp_path: Path) -> None:
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", PYTEST_XML)])
-    assert results["tests/test_auth.py::test_login"] == "green"
-    assert results["tests/test_auth.py::test_logout"] == "red"
-
-
-def test_parse_junit_treats_an_error_as_red(tmp_path: Path) -> None:
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", PYTEST_XML)])
-    assert results["tests/test_auth.py::test_boom"] == "red"
-
-
-def test_parse_junit_omits_skipped_tests(tmp_path: Path) -> None:
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", PYTEST_XML)])
-    assert "tests/test_auth.py::test_skipped" not in results
-
-
-def test_parse_junit_handles_a_class_based_node_id(tmp_path: Path) -> None:
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", PYTEST_XML)])
-    assert results["tests/test_auth.py::TestSession::test_expiry"] == "green"
-
-
-def test_parse_junit_handles_a_file_less_reporter(tmp_path: Path) -> None:
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", VITEST_XML)])
-    assert results["src/auth.test.ts::renders the login form"] == "green"
-    assert results["src/auth.test.ts::rejects a bad password"] == "red"
-
-
-def test_parse_junit_prefers_red_on_a_colliding_bare_name(tmp_path: Path) -> None:
-    body = """<testsuites><testsuite name="s">
-      <testcase classname="a" name="test_x" file="a.py"/>
-      <testcase classname="b" name="test_x" file="b.py"><failure/></testcase>
-    </testsuite></testsuites>"""
-    results = ci.parse_junit([_xml(tmp_path, "junit.xml", body)])
-    assert results["a.py::test_x"] == "green"
-    assert results["b.py::test_x"] == "red"
-    assert results["test_x"] == "red", "an ambiguous bare name must fail safe"
-
-
-def test_parse_junit_rejects_malformed_xml(tmp_path: Path) -> None:
-    with pytest.raises(ci.CIError, match="not valid XML"):
-        ci.parse_junit([_xml(tmp_path, "junit.xml", "<testsuites")])
-
-
-def test_parse_junit_rejects_an_empty_file_list() -> None:
-    with pytest.raises(ci.CIError, match="no JUnit XML"):
-        ci.parse_junit([])
-
-
 # --- the gh boundary -------------------------------------------------------
 
 @pytest.fixture

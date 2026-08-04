@@ -19,11 +19,9 @@ import json
 import sqlite3
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 from pathlib import Path
 
-from onigiri import items
+from onigiri import items, junit
 from onigiri.models import Repo
 from onigiri.runner import TestRun
 
@@ -31,8 +29,13 @@ ARTIFACT_NAME = "junit"
 GH_TIMEOUT = 120  # seconds; a download of a few hundred KB over the network
 
 
-class CIError(Exception):
-    """`gh` is unavailable, the run has no artifact, or the XML is unusable."""
+class CIError(junit.JUnitError):
+    """`gh` is unavailable, the run has no artifact, or the XML is unusable.
+
+    A subclass of :class:`~onigiri.junit.JUnitError` so one ``except`` clause
+    covers both halves of ``sync``: the `gh` boundary and the report it hands
+    back. Catch the parent to catch everything this module can raise.
+    """
 
 
 def _gh(repo: Repo, args: list[str]) -> str:
@@ -113,66 +116,6 @@ def download_artifact(
     return found
 
 
-def _node_ids(case: ET.Element) -> list[str]:
-    """Every node id form this testcase could plausibly be referred to by.
-
-    Reporters disagree: pytest sets ``file``, vitest and jest do not; pytest
-    puts a class in ``classname`` for class-based tests. Emitting every form and
-    matching on any of them beats guessing one canonical shape per stack.
-    """
-    name = case.get("name", "")
-    if not name:
-        return []
-    file = case.get("file")
-    classname = case.get("classname", "")
-    ids: list[str] = []
-    if file:
-        ids.append(f"{file}::{name}")
-        cls = classname.rsplit(".", 1)[-1] if classname else ""
-        if cls and cls != Path(file).stem:
-            ids.append(f"{file}::{cls}::{name}")
-    if classname:
-        ids.append(f"{classname}::{name}")
-    ids.append(name)
-    return ids
-
-
-def parse_junit(paths: Iterable[Path]) -> dict[str, str]:
-    """Map node ids to ``'green'`` or ``'red'``.
-
-    A ``<failure>`` or ``<error>`` child is red; anything else that ran is
-    green. ``<skipped>`` tests are omitted entirely — a skip is not evidence
-    either way, and recording one as green would open the Done gate on a test
-    that never executed.
-
-    When two testcases collapse onto the same id — an ambiguous bare name from
-    two files — red wins. Fail safe.
-
-    Raises:
-        CIError: no files were given, or one is not valid XML.
-    """
-    files = list(paths)
-    if not files:
-        raise CIError("no JUnit XML files to parse")
-
-    results: dict[str, str] = {}
-    for path in files:
-        try:
-            root = ET.parse(path).getroot()
-        except ET.ParseError as exc:
-            raise CIError(f"{path} is not valid XML: {exc}") from exc
-        for case in root.iter("testcase"):
-            if case.find("skipped") is not None:
-                continue
-            failed = case.find("failure") is not None or case.find("error") is not None
-            status = "red" if failed else "green"
-            for node_id in _node_ids(case):
-                if results.get(node_id) == "red":
-                    continue  # red already recorded for this id; never downgrade
-                results[node_id] = status
-    return results
-
-
 def _targeted_items(
     conn: sqlite3.Connection, repo: Repo
 ) -> list[tuple[str, str, str]]:
@@ -209,16 +152,17 @@ def sync(
         report. Items with no target, no match, or another repo are untouched.
 
     Raises:
-        CIError: any step of the `gh` or XML path failed.
+        junit.JUnitError: any step of the `gh` or XML path failed. `gh` failures
+            are the :class:`CIError` subclass.
     """
     run_id = latest_run_id(repo, branch=branch)
     with tempfile.TemporaryDirectory(prefix="onigiri-ci-") as tmp:
         paths = download_artifact(repo, run_id, Path(tmp), name=artifact)
-        results = parse_junit(paths)
+        results = junit.parse_junit(paths)
 
     updated: list[tuple[str, str]] = []
     for key, target, _current in _targeted_items(conn, repo):
-        status = results.get(target)
+        status = junit.lookup(results, target)
         if status is None:
             continue
         # A synthetic TestRun so record_test_result stays the single writer of
