@@ -17,10 +17,18 @@ write-time validation without an import cycle.
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
+import signal
+import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 MAX_TARGET_LEN = 512
+MAX_OUTPUT = 20000  # characters kept from each of stdout and stderr
+TARGET_SLOT = "{target}"
 
 # An allowlist, not a denylist. A denylist is a list of the attacks someone
 # thought of; this is a list of what a test node id actually needs.
@@ -96,3 +104,138 @@ def validate_target(target: str, repo_path: Path | str | None = None) -> str:
             f"test target {target!r} resolves to {resolved}, outside the repo at {root}"
         )
     return target
+
+
+class CommandError(ValueError):
+    """A command template from ``.onigiri.toml`` cannot be turned into an argv."""
+
+
+@dataclass(frozen=True, slots=True)
+class TestRun:
+    """The outcome of one test execution. Nothing here is persisted directly;
+    :func:`onigiri.items.record_test_result` decides what reaches the database.
+    """
+
+    status: str  # 'green' | 'red'
+    argv: tuple[str, ...]
+    returncode: int | None  # None when the process was killed or never started
+    stdout: str
+    stderr: str
+    timed_out: bool
+    duration_s: float
+
+
+def build_argv(template: str, target: str) -> list[str]:
+    """Turn a reviewed command template plus an untrusted target into an argv.
+
+    The template is split with :func:`shlex.split`; the ``{target}`` **element**
+    is then replaced with the literal target string. The target is substituted,
+    never parsed — so a target containing ``;``, ``$()``, or spaces becomes one
+    argv element that the test binary will simply fail to resolve.
+
+    Raises:
+        CommandError: the template is empty, unparseable, or has no standalone
+            ``{target}`` element.
+    """
+    if not template.strip():
+        raise CommandError("command template is empty")
+    try:
+        parts = shlex.split(template)
+    except ValueError as exc:
+        raise CommandError(
+            f"command template {template!r} could not be parsed: {exc}"
+        ) from exc
+    if not parts:
+        raise CommandError(f"command template {template!r} is empty after parsing")
+    if TARGET_SLOT not in parts:
+        embedded = (
+            " (found it inside another argument — it must stand alone)"
+            if any(TARGET_SLOT in p for p in parts)
+            else ""
+        )
+        raise CommandError(
+            f"command template {template!r} has no standalone {TARGET_SLOT}"
+            f" element{embedded};"
+            f" Onigiri substitutes an argv element, it does not interpolate strings"
+        )
+    return [target if p == TARGET_SLOT else p for p in parts]
+
+
+def _clip(text: str) -> str:
+    if len(text) <= MAX_OUTPUT:
+        return text
+    return text[:MAX_OUTPUT] + f"\n... [{len(text) - MAX_OUTPUT} more characters]"
+
+
+def _kill_group(proc: subprocess.Popen[str]) -> None:
+    """Kill the whole process group, not just the direct child.
+
+    `uv run pytest` is two processes deep; killing only the child leaves the
+    grandchild holding the pipe, and the follow-up communicate() then blocks
+    forever. start_new_session put the child in its own group so this is safe.
+    """
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError, OSError):
+        proc.kill()
+
+
+def run_test(
+    repo_path: Path | str, template: str, target: str, *, timeout: int
+) -> TestRun:
+    """Run one test and report green or red. Never raises for a test failure.
+
+    Exit 0 is green; any other exit, a timeout, and a missing binary are all red.
+    A timeout is red *and* observable via ``timed_out`` so the caller can record
+    a distinct event.
+
+    Raises:
+        CommandError: the template cannot be turned into an argv. This is a
+            configuration bug, not a test result, so it is not reported as red.
+    """
+    argv = build_argv(template, target)
+    started = time.monotonic()
+    try:
+        # Popen rather than subprocess.run: run()'s timeout kills only the direct
+        # child, and its internal communicate() then waits on a grandchild that
+        # still holds the pipe. Own session + killpg is the version that returns.
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(repo_path),
+            shell=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return TestRun(
+            status="red",
+            argv=tuple(argv),
+            returncode=None,
+            stdout="",
+            stderr=f"could not run {argv[0]!r} in {repo_path}: {exc}",
+            timed_out=False,
+            duration_s=time.monotonic() - started,
+        )
+
+    timed_out = False
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(proc)
+        out, err = proc.communicate()
+        err = f"{err}\ntimed out after {timeout}s and was killed"
+
+    duration = time.monotonic() - started
+    code = None if timed_out else proc.returncode
+    return TestRun(
+        status="green" if code == 0 else "red",
+        argv=tuple(argv),
+        returncode=code,
+        stdout=_clip(out or ""),
+        stderr=_clip(err or ""),
+        timed_out=timed_out,
+        duration_s=duration,
+    )
