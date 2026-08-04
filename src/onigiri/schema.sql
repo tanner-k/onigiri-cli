@@ -1,0 +1,137 @@
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS repo (
+  id       INTEGER PRIMARY KEY,
+  identity TEXT UNIQUE NOT NULL,
+  path     TEXT NOT NULL,
+  added_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS item (
+  id          INTEGER PRIMARY KEY,
+  key         TEXT UNIQUE NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('project','epic','story','task')),
+  parent_id   INTEGER REFERENCES item(id) ON DELETE CASCADE,
+  path        TEXT NOT NULL,
+  repo_id     INTEGER REFERENCES repo(id),
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL DEFAULT '',
+  type        TEXT,
+  status      TEXT NOT NULL DEFAULT 'backlog'
+              CHECK (status IN ('backlog','working','waiting','done','dropped')),
+  test_target TEXT,
+  test_status TEXT NOT NULL DEFAULT 'none'
+              CHECK (test_status IN ('none','red','green')),
+  test_ran_at TEXT,
+  priority    INTEGER NOT NULL DEFAULT 0,
+  position    REAL NOT NULL DEFAULT 0,
+  due         TEXT,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  done_at     TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS item_parent ON item(parent_id);
+CREATE INDEX IF NOT EXISTS item_path   ON item(path);
+CREATE INDEX IF NOT EXISTS item_status ON item(status);
+
+CREATE TABLE IF NOT EXISTS note (
+  id         INTEGER PRIMARY KEY,
+  slug       TEXT UNIQUE NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL DEFAULT '',
+  kind       TEXT,
+  triaged_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS goal (
+  id         INTEGER PRIMARY KEY,
+  slug       TEXT UNIQUE NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL DEFAULT '',
+  measure    TEXT,
+  target     TEXT,
+  status     TEXT NOT NULL DEFAULT 'active'
+             CHECK (status IN ('active','met','missed','abandoned')),
+  triaged_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS link (
+  id         INTEGER PRIMARY KEY,
+  src_type   TEXT NOT NULL CHECK (src_type IN ('item','note','goal')),
+  src_id     INTEGER NOT NULL,
+  dst_type   TEXT NOT NULL CHECK (dst_type IN ('item','note','goal')),
+  dst_id     INTEGER NOT NULL,
+  predicate  TEXT NOT NULL CHECK (predicate IN
+               ('advances','blocks','relates_to','documents','supersedes','duplicates')),
+  created_at TEXT NOT NULL,
+  UNIQUE (src_type, src_id, dst_type, dst_id, predicate)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS link_src ON link(src_type, src_id);
+CREATE INDEX IF NOT EXISTS link_dst ON link(dst_type, dst_id);
+
+CREATE TABLE IF NOT EXISTS event (
+  id        INTEGER PRIMARY KEY,
+  ts        TEXT NOT NULL,
+  item_key  TEXT,
+  note_slug TEXT,
+  field     TEXT NOT NULL,
+  old       TEXT,
+  new       TEXT,
+  actor     TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS event_ts   ON event(ts);
+CREATE INDEX IF NOT EXISTS event_item ON event(item_key, ts);
+
+-- COALESCE is load-bearing: with a NULL parent_id the subquery is NULL, so an
+-- unguarded NOT(...) is NULL and the RAISE never fires. Fail closed instead.
+CREATE TRIGGER IF NOT EXISTS item_hierarchy_ins BEFORE INSERT ON item
+BEGIN
+  SELECT RAISE(ABORT, 'invalid parent for kind')
+  WHERE NOT COALESCE((
+       (NEW.kind = 'project' AND NEW.parent_id IS NULL)
+    OR (NEW.kind = 'task'    AND NEW.parent_id IS NULL)
+    OR (NEW.kind = 'epic'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
+    OR (NEW.kind = 'story' AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
+    OR (NEW.kind = 'task'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
+  ), 0);
+END;
+
+CREATE TRIGGER IF NOT EXISTS item_hierarchy_upd BEFORE UPDATE OF parent_id, kind ON item
+BEGIN
+  SELECT RAISE(ABORT, 'invalid parent for kind')
+  WHERE NOT COALESCE((
+       (NEW.kind = 'project' AND NEW.parent_id IS NULL)
+    OR (NEW.kind = 'task'    AND NEW.parent_id IS NULL)
+    OR (NEW.kind = 'epic'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
+    OR (NEW.kind = 'story' AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
+    OR (NEW.kind = 'task'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
+  ), 0);
+END;
+
+CREATE TRIGGER IF NOT EXISTS link_gc_item AFTER DELETE ON item
+BEGIN
+  DELETE FROM link
+   WHERE (src_type = 'item' AND src_id = OLD.id)
+      OR (dst_type = 'item' AND dst_id = OLD.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS link_gc_note AFTER DELETE ON note
+BEGIN
+  DELETE FROM link
+   WHERE (src_type = 'note' AND src_id = OLD.id)
+      OR (dst_type = 'note' AND dst_id = OLD.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS link_gc_goal AFTER DELETE ON goal
+BEGIN
+  DELETE FROM link
+   WHERE (src_type = 'goal' AND src_id = OLD.id)
+      OR (dst_type = 'goal' AND dst_id = OLD.id);
+END;
