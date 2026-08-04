@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from onigiri import keys
 from onigiri.models import Repo
 
 GIT_TIMEOUT = 10  # seconds; `git remote get-url` is local and instant
+CONFIG_NAME = ".onigiri.toml"
+DEFAULT_TIMEOUT = 300  # seconds
+COMMANDS: tuple[str, ...] = ("test", "collect", "lint")
 
 
 def identity_of(path: Path) -> str:
@@ -122,3 +127,106 @@ def require_repo(conn: sqlite3.Connection, ident: str) -> Repo:
     if repo is None:
         raise KeyError(f"no repo matching {ident!r}; add one with `oni repo add PATH`")
     return repo
+
+
+class ConfigError(Exception):
+    """A repo's ``.onigiri.toml`` is missing, malformed, or incomplete."""
+
+
+@dataclass(frozen=True, slots=True)
+class RepoConfig:
+    """The git-tracked half of the trust boundary.
+
+    Every field here came from a file in the repo, not from the database. No
+    agent, voice memo, or CLI flag can change what ends up in ``test``.
+    """
+
+    key: str | None
+    test: str | None
+    collect: str | None
+    lint: str | None
+    timeout: int
+
+
+def config_path(repo: Repo) -> Path:
+    """Where this repo's config lives."""
+    return Path(repo.path) / CONFIG_NAME
+
+
+def load_config(repo: Repo) -> RepoConfig:
+    """Parse ``.onigiri.toml`` at the repo root.
+
+    Raises:
+        ConfigError: the file is absent, unreadable, not valid TOML, or has a
+            field of the wrong type. Every message names both the file and the
+            repo, because the caller is usually looking at neither.
+    """
+    path = config_path(repo)
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raise ConfigError(
+            f"{path} not found — repo {repo.identity} has no {CONFIG_NAME}"
+        ) from None
+    except OSError as exc:
+        raise ConfigError(f"{path} unreadable ({exc}) — repo {repo.identity}") from exc
+
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{path} is not valid TOML ({exc}) — repo {repo.identity}") from exc
+
+    project = data.get("project", {})
+    commands = data.get("commands", {})
+    limits = data.get("limits", {})
+    for name, table in (("project", project), ("commands", commands), ("limits", limits)):
+        if not isinstance(table, dict):
+            raise ConfigError(f"{path}: [{name}] must be a table — repo {repo.identity}")
+
+    resolved: dict[str, str | None] = {}
+    for name in COMMANDS:
+        value = commands.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ConfigError(
+                f"{path}: commands.{name} must be a string — repo {repo.identity}"
+            )
+        resolved[name] = value
+
+    timeout = limits.get("timeout", DEFAULT_TIMEOUT)
+    # bool is a subclass of int; `timeout = true` would otherwise become 1 second.
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+        raise ConfigError(
+            f"{path}: limits.timeout must be a positive integer, got {timeout!r}"
+            f" — repo {repo.identity}"
+        )
+
+    key = project.get("key")
+    if key is not None and not isinstance(key, str):
+        raise ConfigError(f"{path}: project.key must be a string — repo {repo.identity}")
+
+    return RepoConfig(
+        key=key,
+        test=resolved["test"],
+        collect=resolved["collect"],
+        lint=resolved["lint"],
+        timeout=timeout,
+    )
+
+
+def require_command(repo: Repo, cfg: RepoConfig, name: str) -> str:
+    """The named command template.
+
+    Raises:
+        ConfigError: the repo does not configure it. Onigiri refuses rather than
+            guessing a default — a guessed test command is a command nobody
+            reviewed, which is the whole thing this design exists to prevent.
+    """
+    if name not in COMMANDS:
+        raise ValueError(f"unknown command {name!r}; expected one of {COMMANDS}")
+    template = getattr(cfg, name)
+    if not template:
+        raise ConfigError(
+            f"repo {repo.identity} has no [commands].{name} in {config_path(repo)};"
+            f" add one — Onigiri will not guess a command"
+        )
+    return template
