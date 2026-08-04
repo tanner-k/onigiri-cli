@@ -9,6 +9,7 @@ exactly the `go test -run` / `jest -t` false-green this whole change is about.
 
 from __future__ import annotations
 
+import json
 import shlex
 import sys
 
@@ -34,3 +35,13 @@ def stub(body: str | None, *, exit_code: int = 0) -> str:
     write = f"pathlib.Path(sys.argv[1]).write_text({body!r}); " if body is not None else ""
     src = f"import sys, pathlib; {write}sys.exit({exit_code})"
     return f"{PY} -c {shlex.quote(src)} {{report}} {{target}}"
+
+
+def config(*, test: str, extra: str = "") -> str:
+    """A ``.onigiri.toml`` body wrapping ``test`` in a TOML basic string.
+
+    A stub template carries both quote characters, so it has to be escaped
+    rather than pasted between quotes. json.dumps produces exactly the escapes a
+    TOML basic string accepts.
+    """
+    return f"[commands]\ntest = {json.dumps(test)}\n{extra}"

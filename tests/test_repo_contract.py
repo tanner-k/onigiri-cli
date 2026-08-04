@@ -1,17 +1,13 @@
-import shlex
-import sys
 from pathlib import Path
 
 import pytest
+import stubs
 
 from onigiri import cli
 
-PY = shlex.quote(sys.executable)
-CONFIG = (
-    "[project]\n"
-    'key = "AUTH"\n\n'
-    "[commands]\n"
-    f'test = "{PY} -c pass {{target}}"\n'
+TARGET = "tests/test_auth.py::test_login"
+CONFIG = '[project]\nkey = "AUTH"\n\n' + stubs.config(
+    test=stubs.stub(stubs.one_case(TARGET))
 )
 
 
@@ -47,7 +43,7 @@ def test_onigiri_never_writes_into_a_managed_repo(home, tmp_path) -> None:
 
     run("repo", "add", str(d))
     run("add", "--kind", "task", "--title", "Log in", "--slug", "AUTH",
-        "--repo", str(d), "--test", "tests/test_auth.py::test_login")
+        "--repo", str(d), "--test", TARGET)
 
     before = _snapshot(d)
     assert run("test", "AUTH-1") == 0

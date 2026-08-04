@@ -140,15 +140,17 @@ def test_repo_add_missing_path_exits_2(home, capsys, tmp_path) -> None:
     assert "not a directory" in capsys.readouterr().err
 
 
+# Only `collect` is exercised in this file; `test` merely has to be well-formed,
+# which now means carrying a {report} slot.
 CONFIG_OK = """\
 [commands]
-test    = "%(py)s -c pass {target}"
+test    = "%(py)s -c pass {report} {target}"
 collect = "%(py)s -c pass {target}"
 """
 
 CONFIG_COLLECT_FAILS = """\
 [commands]
-test    = "%(py)s -c pass {target}"
+test    = "%(py)s -c pass {report} {target}"
 collect = "%(py)s -c 'import sys; sys.exit(4)' {target}"
 """
 
@@ -202,7 +204,7 @@ def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, m
 def test_add_warns_when_the_repo_has_no_collect_command(home, capsys, managed):
     d, configure = managed
     run("repo", "add", str(d))
-    configure('[commands]\ntest = "true {target}"\n')
+    configure('[commands]\ntest = "true {report} {target}"\n')
     capsys.readouterr()
     assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
                "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0

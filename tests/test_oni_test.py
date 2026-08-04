@@ -1,23 +1,23 @@
 import json
 import shlex
-import sys
 from pathlib import Path
 
 import pytest
+import stubs
 
-from onigiri import cli, items, repos, runner
+from onigiri import cli, config, db, items, repos, runner
 
-PY = shlex.quote(sys.executable)
+PY = stubs.PY
+TARGET = "tests/test_auth.py::test_login"
 
-CONFIG_GREEN = f'[commands]\ntest = "{PY} -c pass {{target}}"\n'
-CONFIG_RED = (
-    "[commands]\n"
-    f'test = "{PY} -c ' + shlex.quote("import sys; sys.exit(1)") + ' {target}"\n'
-)
-CONFIG_SLOW = (
-    "[commands]\n"
-    f'test = "{PY} -c ' + shlex.quote("import time; time.sleep(60)") + ' {target}"\n'
-    "\n[limits]\ntimeout = 1\n"
+CONFIG_GREEN = stubs.config(test=stubs.stub(stubs.one_case(TARGET)))
+CONFIG_RED = stubs.config(test=stubs.stub(stubs.one_case(TARGET, failed=True)))
+# Exit 0 having run nothing: the false green this whole design exists to stop.
+CONFIG_NO_EVIDENCE = stubs.config(test=stubs.stub(stubs.one_case("some/other::test")))
+CONFIG_NO_REPORT = stubs.config(test=stubs.stub(None))
+CONFIG_SLOW = stubs.config(
+    test=f"{PY} -c " + shlex.quote("import time; time.sleep(60)") + " {report} {target}",
+    extra="\n[limits]\ntimeout = 1\n",
 )
 CONFIG_NO_TEST = '[project]\nkey = "AUTH"\n'
 
@@ -46,7 +46,7 @@ def managed(home, tmp_path):
     run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
     run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
     run("add", "--kind", "task", "--title", "Log in", "--parent", "AUTH-2",
-        "--repo", str(d), "--test", "tests/test_auth.py::test_login")
+        "--repo", str(d), "--test", TARGET)
     return d
 
 
@@ -205,5 +205,52 @@ def test_oni_test_json_reports_the_argv_that_ran(managed, capsys) -> None:
     capsys.readouterr()
     assert run("--json", "test", "AUTH-3") == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["run"]["argv"][-1] == "tests/test_auth.py::test_login"
+    assert out["run"]["argv"][-1] == TARGET
     assert out["item"]["test_status"] == "green"
+
+
+# --- exit 0 having run nothing --------------------------------------------
+
+def test_a_target_that_ran_nothing_is_red_and_keeps_the_gate_shut(managed, capsys):
+    """The whole bug, end to end: the command succeeds, the target ran nothing."""
+    (managed / ".onigiri.toml").write_text(CONFIG_NO_EVIDENCE, encoding="utf-8")
+    capsys.readouterr()
+    assert run("test", "AUTH-3") == 1
+    err = capsys.readouterr().err
+    assert TARGET in err and "matched no executed test" in err
+
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    assert json.loads(capsys.readouterr().out)["test_status"] == "red"
+    assert run("set", "AUTH-3", "--status", "done") == 2, "the Done gate opened"
+
+
+def test_a_run_with_no_report_is_red_naming_the_missing_report(managed, capsys):
+    (managed / ".onigiri.toml").write_text(CONFIG_NO_REPORT, encoding="utf-8")
+    capsys.readouterr()
+    assert run("test", "AUTH-3") == 1
+    assert "no JUnit report" in capsys.readouterr().err
+
+
+def test_a_test_command_without_a_report_slot_exits_2_naming_the_file(managed, capsys):
+    (managed / ".onigiri.toml").write_text(
+        '[commands]\ntest = "pytest {target}"\n', encoding="utf-8"
+    )
+    capsys.readouterr()
+    assert run("test", "AUTH-3") == 2, "a config that cannot prove a pass is an error"
+    err = capsys.readouterr().err
+    assert "{report}" in err and ".onigiri.toml" in err
+
+
+def test_the_reason_a_verdict_defied_the_exit_code_is_on_the_event_log(managed, capsys):
+    (managed / ".onigiri.toml").write_text(CONFIG_NO_EVIDENCE, encoding="utf-8")
+    run("test", "AUTH-3")
+    capsys.readouterr()
+    conn = db.connect(config.db_path())
+    try:
+        row = conn.execute(
+            "SELECT new FROM event WHERE item_key = 'AUTH-3' AND field = 'test_reason'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and "matched no executed test" in row["new"]

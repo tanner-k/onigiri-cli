@@ -16,6 +16,7 @@ from pathlib import Path
 
 from onigiri import keys
 from onigiri.models import Repo
+from onigiri.runner import REPORT_SLOT
 
 GIT_TIMEOUT = 10  # seconds; `git remote get-url` is local and instant
 CONFIG_NAME = ".onigiri.toml"
@@ -209,6 +210,19 @@ def load_config(repo: Repo) -> RepoConfig:
                 f"{path}: commands.{name} must be a string — repo {repo.identity}"
             )
         resolved[name] = value
+
+    # The `test` command is the one whose result is believed, so it is the one
+    # that must produce evidence. Rejected here rather than at run time: a
+    # config that cannot yield a trustworthy verdict is broken the moment it is
+    # read, and finding that out at the Done gate is three days too late.
+    test = resolved["test"]
+    if test and REPORT_SLOT not in test:
+        raise ConfigError(
+            f"{path}: commands.test has no {REPORT_SLOT} slot — repo {repo.identity}."
+            f" Onigiri reads the verdict from the target's testcase in a JUnit"
+            f" report, because an exit code is not evidence the target ran."
+            f" Write it as e.g. `uv run pytest --junitxml={REPORT_SLOT} {{target}}`"
+        )
 
     timeout = limits.get("timeout", DEFAULT_TIMEOUT)
     # bool is a subclass of int; `timeout = true` would otherwise become 1 second.
