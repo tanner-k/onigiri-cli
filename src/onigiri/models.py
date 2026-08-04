@@ -1,0 +1,99 @@
+"""Frozen row types. Nothing here mutates; updates return new objects."""
+
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Self
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    id: int
+    key: str
+    kind: str
+    parent_id: int | None
+    path: str
+    repo_id: int | None
+    title: str
+    body: str
+    type: str | None
+    status: str
+    test_target: str | None
+    test_status: str
+    test_ran_at: str | None
+    priority: int
+    position: float
+    due: str | None
+    created_at: str
+    updated_at: str
+    done_at: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    id: int
+    slug: str
+    title: str
+    body: str
+    kind: str | None
+    triaged_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
+class Goal:
+    id: int
+    slug: str
+    title: str
+    body: str
+    measure: str | None
+    target: str | None
+    status: str
+    triaged_at: str | None
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    id: int
+    src_type: str
+    src_id: int
+    dst_type: str
+    dst_id: int
+    predicate: str
+    created_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    id: int
+    ts: str
+    item_key: str | None
+    note_slug: str | None
+    field: str
+    old: str | None
+    new: str | None
+    actor: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
