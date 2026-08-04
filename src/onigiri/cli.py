@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import shlex
 import sqlite3
 import sys
 from typing import Any
@@ -167,6 +168,12 @@ def _build_parser() -> argparse.ArgumentParser:
     lf.add_argument("ident")
     lf.add_argument("--predicate", choices=links.PREDICATES)
 
+    # No parents=[common]: a subparser's own --json default would clobber the
+    # global one, and `oni --json test KEY` is how an agent calls this.
+    te = sub.add_parser("test", help="run one item's test and record the result")
+    te.add_argument("key")
+    te.add_argument("--repo", help="override the repo resolved from the item")
+
     repo = sub.add_parser("repo", help="managed repositories")
     repo_sub = repo.add_subparsers(dest="sub", required=True)
     ra = repo_sub.add_parser("add", help="register a repo")
@@ -259,6 +266,35 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(_d(found), j,
                   "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
                             f"{x.dst_type}:{x.dst_id}" for x in found))
+        case "test":
+            it = items.require_item(conn, args.key)
+            if not it.test_target:
+                print(
+                    f"error: {it.key} has no test target;"
+                    f" set one with `oni set {it.key} --test-target ...`",
+                    file=sys.stderr,
+                )
+                return 2
+            repo = repos.require_repo(conn, args.repo or it.key)
+            cfg = repos.load_config(repo)
+            template = repos.require_command(repo, cfg, "test")
+            outcome = runner.run_test(
+                repo.path, template, it.test_target, timeout=cfg.timeout
+            )
+            it = items.record_test_result(conn, it.key, outcome, actor=args.actor)
+            _emit(
+                {"item": _d(it), "run": _d(outcome)},
+                j,
+                f"{outcome.status}  {it.key}  {shlex.join(outcome.argv)}"
+                f"  ({outcome.duration_s:.1f}s)",
+            )
+            if outcome.status != "green":
+                tail = (outcome.stderr or outcome.stdout).strip()
+                if tail:
+                    print(tail[-2000:], file=sys.stderr)
+                # 1, not 2: the command worked, the test did not. A pre-push
+                # hook wants to distinguish "failing" from "misconfigured".
+                return 1
         case "repo":
             if args.sub == "add":
                 r = repos.add_repo(conn, args.path)

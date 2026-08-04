@@ -108,3 +108,12 @@ def test_update_item_records_a_repo_id_event(conn, git_repo: Path) -> None:
         "SELECT field, new FROM event WHERE item_key = 'AUTH' AND field = 'repo_id'"
     ).fetchone()
     assert row["new"] == str(added.id)
+
+
+def test_get_repo_matches_a_path_typed_through_a_symlink(conn, tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    added = repos.add_repo(conn, real)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert repos.get_repo(conn, str(link)).id == added.id

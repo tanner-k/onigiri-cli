@@ -95,10 +95,12 @@ def get_repo(conn: sqlite3.Connection, ident: str) -> Repo | None:
     """
     row = conn.execute("SELECT * FROM repo WHERE identity = ?", (ident,)).fetchone()
     if row is None:
-        expanded = str(Path(ident).expanduser())
+        expanded = Path(ident).expanduser()
+        # add_repo stores the resolved path, so a path typed through a symlink
+        # (/tmp on macOS is /private/tmp) has to be resolved to match it.
         row = conn.execute(
-            "SELECT * FROM repo WHERE path = ? OR path = ?",
-            (ident, expanded),
+            "SELECT * FROM repo WHERE path = ? OR path = ? OR path = ?",
+            (ident, str(expanded), str(expanded.resolve())),
         ).fetchone()
     if row is None:
         # Basename match. LIKE would need escaping; comparing the last segment
@@ -109,12 +111,28 @@ def get_repo(conn: sqlite3.Connection, ident: str) -> Repo | None:
         if len(matches) > 1:
             return None
     if row is None:
-        # Raw SQL rather than importing items — repos must not depend on items.
-        row = conn.execute(
+        return repo_for_item(conn, ident)
+    return Repo.from_row(row)
+
+
+def repo_for_item(conn: sqlite3.Connection, key: str) -> Repo | None:
+    """The repo attached to this item, or to its nearest attached ancestor.
+
+    Repos are normally attached at the project, while targets live on tasks, so
+    the lookup has to walk up. The materialized ``path`` column makes that a
+    single read plus a lookup per level instead of a recursive query.
+    """
+    row = conn.execute("SELECT path FROM item WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return None
+    for ancestor in reversed(row["path"].split("/")):
+        found = conn.execute(
             "SELECT r.* FROM repo r JOIN item i ON i.repo_id = r.id WHERE i.key = ?",
-            (ident,),
+            (ancestor,),
         ).fetchone()
-    return Repo.from_row(row) if row else None
+        if found is not None:
+            return Repo.from_row(found)
+    return None
 
 
 def require_repo(conn: sqlite3.Connection, ident: str) -> Repo:

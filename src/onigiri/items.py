@@ -290,3 +290,42 @@ def move_item(
     )
     conn.commit()
     return require_item(conn, key)
+
+
+def record_test_result(
+    conn: sqlite3.Connection,
+    key: str,
+    run: runner.TestRun,
+    *,
+    actor: str = "human",
+    at: str | None = None,
+) -> Item:
+    """Store the outcome of one test execution.
+
+    Writes ``test_status`` and ``test_ran_at`` and appends a ``test_status``
+    event — always, even when the status did not change. Unlike a field edit, a
+    test run is an observation, and time-in-red is derived by counting them.
+
+    A timed-out run gets a second ``test_timeout`` event, so an infrastructure
+    problem is distinguishable from a genuine failure in the digest.
+
+    Raises:
+        KeyError: no such item.
+    """
+    before = require_item(conn, key)
+    ts = at or keys.now()
+    conn.execute(
+        "UPDATE item SET test_status = ?, test_ran_at = ?, updated_at = ? WHERE id = ?",
+        (run.status, ts, ts, before.id),
+    )
+    events.record(
+        conn, field="test_status", old=before.test_status, new=run.status,
+        item_key=key, actor=actor, at=ts,
+    )
+    if run.timed_out:
+        events.record(
+            conn, field="test_timeout", old=None,
+            new=f"killed after {run.duration_s:.0f}s", item_key=key, actor=actor, at=ts,
+        )
+    conn.commit()
+    return require_item(conn, key)
