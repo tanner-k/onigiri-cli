@@ -93,3 +93,124 @@ def create_item(
     events.record(conn, field="created", new=kind, item_key=key, actor=actor, at=ts)
     conn.commit()
     return require_item(conn, key)
+
+
+UPDATABLE: tuple[str, ...] = (
+    "title", "body", "status", "type", "priority",
+    "position", "test_target", "test_status", "due",
+)
+
+
+def update_item(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    title: str | None = None,
+    body: str | None = None,
+    status: str | None = None,
+    type: str | None = None,
+    priority: int | None = None,
+    position: float | None = None,
+    test_target: str | None = None,
+    test_status: str | None = None,
+    due: str | None = None,
+    actor: str = "human",
+    at: str | None = None,
+) -> Item:
+    """Update fields, writing one event per field that actually changed.
+
+    Setting ``status='done'`` stamps ``done_at`` on the first transition only, so
+    reruns are idempotent; moving off ``done`` clears it.
+
+    Returns:
+        The item after the update.
+
+    Raises:
+        KeyError: no such item.
+        sqlite3.IntegrityError: a value violates a CHECK constraint.
+    """
+    before = require_item(conn, key)
+    ts = at or keys.now()
+    proposed = {
+        "title": title, "body": body, "status": status, "type": type,
+        "priority": priority, "position": position, "test_target": test_target,
+        "test_status": test_status, "due": due,
+    }
+    changes = {
+        f: v for f, v in proposed.items()
+        if v is not None and v != getattr(before, f)
+    }
+    if not changes:
+        return before
+
+    assignments = ", ".join(f"{f} = ?" for f in changes)
+    params: list[object] = list(changes.values())
+
+    if "status" in changes:
+        if changes["status"] == "done":
+            assignments += ", done_at = ?"
+            params.append(ts)
+        elif before.status == "done":
+            assignments += ", done_at = NULL"
+
+    params.extend([ts, before.id])
+    conn.execute(f"UPDATE item SET {assignments}, updated_at = ? WHERE id = ?", params)
+
+    for field, value in changes.items():
+        events.record(
+            conn, field=field, old=str(getattr(before, field)), new=str(value),
+            item_key=key, actor=actor, at=ts,
+        )
+    conn.commit()
+    return require_item(conn, key)
+
+
+def move_item(
+    conn: sqlite3.Connection,
+    key: str,
+    new_parent_key: str | None,
+    *,
+    actor: str = "human",
+    at: str | None = None,
+) -> Item:
+    """Reparent an item and rewrite the materialized path of its whole subtree.
+
+    The key never changes — only ``path`` and ``parent_id`` do — so every existing
+    reference to this item stays valid.
+
+    Raises:
+        KeyError: the item or the new parent does not exist.
+        ValueError: the new parent is the item itself or one of its descendants.
+        sqlite3.IntegrityError: the new parent's kind cannot hold this kind.
+    """
+    before = require_item(conn, key)
+    ts = at or keys.now()
+
+    if new_parent_key is None:
+        new_parent_id = None
+        new_path = before.key
+    else:
+        parent = require_item(conn, new_parent_key)
+        if parent.path == before.path or parent.path.startswith(f"{before.path}/"):
+            raise ValueError(f"{new_parent_key} is {key} or a descendant of it")
+        new_parent_id = parent.id
+        new_path = f"{parent.path}/{before.key}"
+
+    conn.execute(
+        "UPDATE item SET parent_id = ?, path = ?, updated_at = ? WHERE id = ?",
+        (new_parent_id, new_path, ts, before.id),
+    )
+    # onigiri: path is denormalized, so a move rewrites every descendant row.
+    # Fine at personal scale (tens of rows). If a move ever touches thousands,
+    # drop the column and use a WITH RECURSIVE CTE over parent_id instead.
+    conn.execute(
+        "UPDATE item SET path = ? || substr(path, ?), updated_at = ?"
+        " WHERE path LIKE ? || '/%'",
+        (new_path, len(before.path) + 1, ts, before.path),
+    )
+    events.record(
+        conn, field="moved", old=before.path, new=new_path,
+        item_key=key, actor=actor, at=ts,
+    )
+    conn.commit()
+    return require_item(conn, key)
