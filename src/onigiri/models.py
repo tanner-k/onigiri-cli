@@ -8,6 +8,18 @@ from typing import Self
 
 
 @dataclass(frozen=True, slots=True)
+class Repo:
+    id: int
+    identity: str
+    path: str
+    added_at: str
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
 class Item:
     id: int
     key: str

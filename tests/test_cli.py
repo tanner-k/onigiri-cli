@@ -123,3 +123,18 @@ def test_tree_output_is_indented(home, capsys) -> None:
 
 def test_no_command_exits_2(home) -> None:
     assert run() == 2
+
+
+def test_repo_add_and_ls(home, capsys, tmp_path) -> None:
+    d = tmp_path / "proj"
+    d.mkdir()
+    assert run("repo", "add", str(d)) == 0
+    capsys.readouterr()
+    assert run("--json", "repo", "ls") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out) == 1 and out[0]["path"] == str(d.resolve())
+
+
+def test_repo_add_missing_path_exits_2(home, capsys, tmp_path) -> None:
+    assert run("repo", "add", str(tmp_path / "gone")) == 2
+    assert "not a directory" in capsys.readouterr().err

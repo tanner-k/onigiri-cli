@@ -97,7 +97,7 @@ def create_item(
 
 UPDATABLE: tuple[str, ...] = (
     "title", "body", "status", "type", "priority",
-    "position", "test_target", "test_status", "due",
+    "position", "test_target", "test_status", "due", "repo_id",
 )
 
 
@@ -113,6 +113,7 @@ def update_item(
     position: float | None = None,
     test_target: str | None = None,
     test_status: str | None = None,
+    repo_id: int | None = None,
     due: str | None = None,
     actor: str = "human",
     at: str | None = None,
@@ -134,7 +135,7 @@ def update_item(
     proposed = {
         "title": title, "body": body, "status": status, "type": type,
         "priority": priority, "position": position, "test_target": test_target,
-        "test_status": test_status, "due": due,
+        "test_status": test_status, "repo_id": repo_id, "due": due,
     }
     changes = {
         f: v for f, v in proposed.items()

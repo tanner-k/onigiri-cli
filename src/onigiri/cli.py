@@ -14,8 +14,8 @@ import sqlite3
 import sys
 from typing import Any
 
-from onigiri import config, db, docs, items, links, query, search
-from onigiri.models import Item
+from onigiri import config, db, docs, items, links, query, repos, search
+from onigiri.models import Item, Repo
 
 
 def _emit(payload: Any, as_json: bool, human: str) -> None:
@@ -35,6 +35,10 @@ def _d(obj: Any) -> Any:
 def _line(it: Item) -> str:
     test = f" [{it.test_status}]" if it.test_status != "none" else ""
     return f"{it.key:<12} {it.kind:<8} {it.status:<8}{test} {it.title}"
+
+
+def _repo_line(r: Repo) -> str:
+    return f"{r.id:<4} {r.identity:<50} {r.path}"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -124,6 +128,12 @@ def _build_parser() -> argparse.ArgumentParser:
     lf.add_argument("ident")
     lf.add_argument("--predicate", choices=links.PREDICATES)
 
+    repo = sub.add_parser("repo", help="managed repositories")
+    repo_sub = repo.add_subparsers(dest="sub", required=True)
+    ra = repo_sub.add_parser("add", help="register a repo")
+    ra.add_argument("path")
+    repo_sub.add_parser("ls", help="list registered repos")
+
     sub.add_parser("triage", parents=[common], help="everything unfiled")
     return p
 
@@ -194,6 +204,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(_d(found), j,
                   "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
                             f"{x.dst_type}:{x.dst_id}" for x in found))
+        case "repo":
+            if args.sub == "add":
+                r = repos.add_repo(conn, args.path)
+                _emit(_d(r), j, _repo_line(r))
+            else:
+                found = repos.list_repos(conn)
+                _emit(_d(found), j, "\n".join(_repo_line(r) for r in found))
         case "triage":
             out = query.unfiled(conn)
             _emit(_d(out), j,
