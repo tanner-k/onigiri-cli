@@ -217,3 +217,35 @@ def test_add_with_a_missing_config_exits_2_naming_the_file(home, capsys, tmp_pat
     assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
                "--repo", str(d), "--test", "tests/test_x.py::test_y") == 2
     assert ".onigiri.toml" in capsys.readouterr().err
+
+
+def _make_task(home) -> str:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+    run("add", "--kind", "task", "--title", "Log in", "--parent", "AUTH-2")
+    return "AUTH-3"
+
+
+def test_set_done_is_refused_for_an_untested_task(home, capsys) -> None:
+    key = _make_task(home)
+    capsys.readouterr()
+    assert run("set", key, "--status", "done") == 2
+    assert "oni test" in capsys.readouterr().err
+
+
+def test_force_without_reason_is_refused(home, capsys) -> None:
+    key = _make_task(home)
+    capsys.readouterr()
+    assert run("set", key, "--status", "done", "--force") == 2
+    assert "--reason" in capsys.readouterr().err
+
+
+def test_force_with_reason_closes_the_task(home, capsys) -> None:
+    key = _make_task(home)
+    capsys.readouterr()
+    assert run("set", key, "--status", "done", "--force",
+               "--reason", "verified by hand") == 0
+    capsys.readouterr()
+    run("show", key, "--json")
+    assert json.loads(capsys.readouterr().out)["status"] == "done"

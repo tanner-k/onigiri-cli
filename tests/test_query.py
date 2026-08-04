@@ -63,6 +63,7 @@ def test_next_prefers_earlier_due_at_equal_priority(conn: sqlite3.Connection) ->
 
 def test_next_skips_done_and_dropped(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
+    items.update_item(conn, k["t1"], test_status="green", at=NOW)  # the Done gate
     items.update_item(conn, k["t1"], status="done", at=NOW)
     items.update_item(conn, k["t2"], status="dropped", at=NOW)
     assert query.next_item(conn, kind="task") is None

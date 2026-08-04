@@ -47,6 +47,7 @@ def test_update_ignores_unchanged_values(conn: sqlite3.Connection) -> None:
 
 def test_status_done_stamps_done_at_once(conn: sqlite3.Connection) -> None:
     _, _, _, t = _chain(conn)
+    items.update_item(conn, t, test_status="green", at=LATER)  # the Done gate
     first = items.update_item(conn, t, status="done", at=LATER)
     assert first.done_at == LATER
     reopened = items.update_item(conn, t, status="working", at="2026-08-05T00:00:00")

@@ -127,6 +127,9 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--priority", type=int)
     st.add_argument("--test-target", dest="test_target")
     st.add_argument("--repo", help="attach this item to a registered repo")
+    st.add_argument("--force", action="store_true",
+                    help="close a task whose test is not green (requires --reason)")
+    st.add_argument("--reason", help="why the test gate was overridden")
     st.add_argument("--due")
 
     mv = sub.add_parser("mv", parents=[common], help="reparent an item")
@@ -224,7 +227,8 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             it = items.update_item(
                 conn, args.key, title=args.title, body=args.body, status=args.status,
                 priority=args.priority, test_target=args.test_target, due=args.due,
-                repo_id=repo_id, actor=args.actor,
+                repo_id=repo_id, force=args.force, reason=args.reason,
+                actor=args.actor,
             )
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
@@ -292,7 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         db.init_schema(conn)
         return _dispatch(args, conn)
-    except (KeyError, ValueError, sqlite3.IntegrityError, repos.ConfigError) as exc:
+    except (KeyError, ValueError, sqlite3.IntegrityError,
+            repos.ConfigError, items.DoneGateError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:

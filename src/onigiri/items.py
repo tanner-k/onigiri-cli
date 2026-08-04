@@ -119,6 +119,41 @@ UPDATABLE: tuple[str, ...] = (
 )
 
 
+class DoneGateError(Exception):
+    """A task was told to be done while its test was not green.
+
+    The one rule Onigiri exists to enforce. Raised from
+    :func:`update_item` — the single place any status change passes through —
+    so the CLI, the web UI, and any agent all hit the same wall.
+    """
+
+
+def _check_done_gate(item: Item, *, force: bool, reason: str | None) -> str | None:
+    """Decide whether ``item`` may become done.
+
+    Returns:
+        The override reason when the gate was forced open, else None. A non-None
+        return means the caller must record a ``done_forced`` event.
+
+    Raises:
+        DoneGateError: the task is not green and was not forced with a reason.
+    """
+    if item.kind != "task" or item.test_status == "green":
+        return None
+    if not force:
+        raise DoneGateError(
+            f"{item.key} is a task with test_status={item.test_status!r};"
+            f" run `oni test {item.key}` until it is green,"
+            f" or override with --force --reason '...'"
+        )
+    if not (reason or "").strip():
+        raise DoneGateError(
+            f"forcing {item.key} done past a {item.test_status!r} test requires"
+            f" --reason; overrides are recorded and show up in the digest"
+        )
+    return reason.strip()
+
+
 def update_item(
     conn: sqlite3.Connection,
     key: str,
@@ -133,6 +168,8 @@ def update_item(
     test_status: str | None = None,
     repo_id: int | None = None,
     due: str | None = None,
+    force: bool = False,
+    reason: str | None = None,
     actor: str = "human",
     at: str | None = None,
 ) -> Item:
@@ -146,6 +183,8 @@ def update_item(
 
     Raises:
         KeyError: no such item.
+        DoneGateError: ``status='done'`` on a task whose test is not green.
+        runner.TargetError: ``test_target`` is unsafe or escapes the repo.
         sqlite3.IntegrityError: a value violates a CHECK constraint.
     """
     before = require_item(conn, key)
@@ -169,6 +208,12 @@ def update_item(
             changes["test_target"], _repo_path(conn, effective_repo_id)
         )
 
+    forced_reason: str | None = None
+    if changes.get("status") == "done":
+        # `before`, not the proposed changes: a green submitted in the same call
+        # as `done` is not evidence that a test was ever run.
+        forced_reason = _check_done_gate(before, force=force, reason=reason)
+
     assignments = ", ".join(f"{f} = ?" for f in changes)
     params: list[object] = list(changes.values())
 
@@ -185,6 +230,11 @@ def update_item(
     for field, value in changes.items():
         events.record(
             conn, field=field, old=str(getattr(before, field)), new=str(value),
+            item_key=key, actor=actor, at=ts,
+        )
+    if forced_reason is not None:
+        events.record(
+            conn, field="done_forced", old=before.test_status, new=forced_reason,
             item_key=key, actor=actor, at=ts,
         )
     conn.commit()
