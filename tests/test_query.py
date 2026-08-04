@@ -1,0 +1,98 @@
+import sqlite3
+
+from onigiri import docs, items, query
+
+NOW = "2026-08-03T12:00:00"
+
+
+def _tree(conn: sqlite3.Connection) -> dict[str, str]:
+    p = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW).key
+    e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
+    s = items.create_item(conn, kind="story", title="Login", parent_key=e, at=NOW).key
+    t1 = items.create_item(conn, kind="task", title="Test", parent_key=s, at=NOW).key
+    t2 = items.create_item(conn, kind="task", title="Impl", parent_key=s, at=NOW).key
+    return {"p": p, "e": e, "s": s, "t1": t1, "t2": t2}
+
+
+def test_list_filters_by_kind(conn: sqlite3.Connection) -> None:
+    _tree(conn)
+    assert {i.kind for i in query.list_items(conn, kind="task")} == {"task"}
+
+
+def test_list_filters_by_status(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["t1"], status="working", at=NOW)
+    assert [i.key for i in query.list_items(conn, status="working")] == [k["t1"]]
+
+
+def test_list_scopes_by_under(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    keys_under = {i.key for i in query.list_items(conn, under=k["s"])}
+    assert keys_under == {k["t1"], k["t2"]}
+
+
+def test_list_filters_by_test_status(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["t1"], test_status="red", at=NOW)
+    assert [i.key for i in query.list_items(conn, test_status="red")] == [k["t1"]]
+
+
+def test_tree_returns_depths(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    got = [(d, i.key) for d, i in query.tree(conn, k["p"])]
+    assert got[0] == (0, k["p"])
+    assert (1, k["e"]) in got and (3, k["t1"]) in got
+
+
+def test_tree_respects_depth_limit(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    assert {d for d, _ in query.tree(conn, k["p"], depth=1)} == {0, 1}
+
+
+def test_next_prefers_higher_priority(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["t2"], priority=5, at=NOW)
+    assert query.next_item(conn, kind="task").key == k["t2"]
+
+
+def test_next_prefers_earlier_due_at_equal_priority(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["t2"], due="2026-08-10", at=NOW)
+    assert query.next_item(conn, kind="task").key == k["t2"]
+
+
+def test_next_skips_done_and_dropped(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["t1"], status="done", at=NOW)
+    items.update_item(conn, k["t2"], status="dropped", at=NOW)
+    assert query.next_item(conn, kind="task") is None
+
+
+def test_next_skips_items_blocked_by_a_waiting_ancestor(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    items.update_item(conn, k["e"], status="waiting", at=NOW)
+    assert query.next_item(conn, kind="task") is None
+
+
+def test_next_is_deterministic(conn: sqlite3.Connection) -> None:
+    _tree(conn)
+    assert query.next_item(conn).key == query.next_item(conn).key
+
+
+def test_next_returns_none_when_empty(conn: sqlite3.Connection) -> None:
+    assert query.next_item(conn) is None
+
+
+def test_unfiled_collects_all_three_types(conn: sqlite3.Connection) -> None:
+    _tree(conn)
+    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    docs.create_note(conn, title="Thought", at=NOW)
+    docs.create_goal(conn, title="Ship", at=NOW)
+    out = query.unfiled(conn)
+    assert len(out["items"]) == 1 and len(out["notes"]) == 1 and len(out["goals"]) == 1
+
+
+def test_unfiled_excludes_triaged(conn: sqlite3.Connection) -> None:
+    n = docs.create_note(conn, title="Thought", at=NOW)
+    docs.mark_triaged(conn, "note", n.slug, at=NOW)
+    assert query.unfiled(conn)["notes"] == []
