@@ -25,7 +25,7 @@ while `StartCalendarInterval` fires on wake.
 [ntfy]
 server = "https://ntfy.sh"   # or your own
 topic  = ""                  # no default; nothing is pushed without one
-cache  = false                # true leaves a copy on the server for 12 hours
+cache  = false               # false on ntfy.sh, true when self-hosting — see below
 
 [ics]
 port = 8765
@@ -42,6 +42,43 @@ ntfy topics are unauthenticated: anyone who knows the topic can read it. Use a
 long random name, or self-host. The default sends `Cache: no`, which turns off
 the server's 12-hour retention; there is nothing to gain from a copy on someone
 else's disk when the note is already yours.
+
+### `cache` inverts when you self-host
+
+`cache = false` is right for public ntfy.sh and wrong for a server you own. It
+is the one setting whose correct value flips with where the server lives:
+
+| Server | Set | Why |
+|---|---|---|
+| `https://ntfy.sh` | `cache = false` | Deliver and forget. The note is already yours; don't leave your day on someone else's disk. |
+| Self-hosted | `cache = true` | It's your disk. Retention is what gives the app scrollable history — and on iOS it is what makes the message arrive with a body at all. |
+
+**On iOS this is not cosmetic.** Apple only delivers push through APNs, which
+only ntfy.sh operates, so a self-hosted server needs `upstream-base-url:
+"https://ntfy.sh"` in its own config. That upstream carries a wake-up poll
+containing a topic hash and no message body — your brief never leaves your
+network. But it means the phone is *woken*, then **fetches the body from your
+server**. With `Cache: no` there is nothing stored to fetch, so the notification
+arrives without the brief in it, and nothing persists in the app's subscription
+list. The symptom looks like a formatting bug and is not one.
+
+A quick way to tell retention is working, against your own server:
+
+```bash
+curl -s "http://127.0.0.1:8090/<your-topic>/json?poll=1"
+```
+
+An empty result after a successful `oni brief --push` means `Cache: no` is still
+in play — set `cache = true`.
+
+### Reaching your own server from the same machine
+
+Point `[ntfy].server` at `http://127.0.0.1:<port>`, not the LAN address, when
+Onigiri and ntfy run on the same Mac. macOS 26 gates local-network access per
+executable and *silently blackholes* connections rather than refusing them, so a
+LAN address makes `oni brief --push` fail with an opaque `URLError: timed out`
+while `curl` from the same shell succeeds. Loopback is not subject to that gate.
+Your phone still uses the LAN address, via the server's own `base-url`.
 
 A push that fails is recorded as an event and shows up in that evening's digest
 under "Needs attention", alongside any task forced past a red test.
