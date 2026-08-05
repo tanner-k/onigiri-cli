@@ -61,9 +61,14 @@ def _day_start(date: str | None) -> str | None:
 
 
 def _check_target(
-    conn: sqlite3.Connection, repo_ident: str | None, target: str
+    conn: sqlite3.Connection, repo: Repo | None, target: str
 ) -> str | None:
     """Validate a target before it is written, running the repo's dry-run.
+
+    Takes a resolved repo rather than an identifier so each caller decides how
+    to find one. An explicit ``--repo`` that matches nothing is a typo and must
+    raise; a repo merely inherited from an ancestor may legitimately be absent,
+    and only degrades the check.
 
     Returns:
         A warning to print to stderr, or None when the target was fully checked.
@@ -72,13 +77,11 @@ def _check_target(
         runner.TargetError: the target is unsafe or escapes the repo.
         ValueError: the repo's ``collect`` command says no such test exists.
         repos.ConfigError: the repo has no readable ``.onigiri.toml``.
-        KeyError: ``repo_ident`` matches no registered repo.
     """
-    if repo_ident is None:
+    if repo is None:
         runner.validate_target(target)
         return f"{target!r} stored without a repo — containment unchecked"
 
-    repo = repos.require_repo(conn, repo_ident)
     runner.validate_target(target, repo.path)
     cfg = repos.load_config(repo)
     if not cfg.collect:
@@ -247,7 +250,16 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             warning = None
             repo_row = repos.require_repo(conn, args.repo) if args.repo else None
             if args.test:
-                warning = _check_target(conn, args.repo, args.test)
+                # Two jobs, deliberately not one variable: `repo_row` is what
+                # gets attached below, while validation may borrow a repo from
+                # the parent's chain — the ordinary case, since repos are
+                # attached at the project and targets are written on tasks.
+                warning = _check_target(
+                    conn,
+                    repo_row or (repos.repo_for_item(conn, args.parent)
+                                 if args.parent else None),
+                    args.test,
+                )
             it = items.create_item(
                 conn, kind=args.kind, title=args.title, parent_key=args.parent,
                 project_slug=args.slug, body=args.body, type=args.type,
@@ -284,9 +296,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(_d(it), j, _line(it))
         case "set":
             warning = None
-            repo_id = repos.require_repo(conn, args.repo).id if args.repo else None
+            repo_row = repos.require_repo(conn, args.repo) if args.repo else None
+            repo_id = repo_row.id if repo_row else None
             if args.test_target:
-                warning = _check_target(conn, args.repo or args.key, args.test_target)
+                warning = _check_target(
+                    conn, repo_row or repos.repo_for_item(conn, args.key), args.test_target
+                )
             it = items.update_item(
                 conn, args.key, title=args.title, body=args.body, status=args.status,
                 priority=args.priority, test_target=args.test_target, due=args.due,

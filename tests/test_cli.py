@@ -221,6 +221,86 @@ def test_add_with_a_missing_config_exits_2_naming_the_file(home, capsys, tmp_pat
     assert ".onigiri.toml" in capsys.readouterr().err
 
 
+# The ordinary shape: the repo is attached at the project, the target lives on a
+# task three levels down, and nobody retypes --repo on every `add`.
+def _chain(d) -> None:
+    """AUTH (attached to the repo) → AUTH-1 epic → AUTH-2 story."""
+    run("repo", "add", str(d))
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH", "--repo", str(d))
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+
+
+def test_add_checks_containment_through_the_parent(home, capsys, managed, tmp_path):
+    d, _ = managed
+    (tmp_path / "outside").mkdir()
+    # A symlink, not '..': the '..' check runs without a repo, so only a target
+    # that resolves out can prove the containment half actually ran.
+    (d / "escape").symlink_to(tmp_path / "outside")
+    _chain(d)
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
+               "--test", "escape/test_x.py::t") == 2
+    assert "outside the repo" in capsys.readouterr().err
+    assert run("ls", "--kind", "task", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_add_runs_collect_through_the_parent(home, capsys, managed):
+    d, configure = managed
+    configure(CONFIG_COLLECT_FAILS)
+    _chain(d)
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
+               "--test", "tests/test_typo.py::test_lgoin") == 2
+    assert "collect found no test" in capsys.readouterr().err
+
+
+def test_add_through_the_parent_leaves_the_task_unattached(home, capsys, managed):
+    d, _ = managed
+    _chain(d)
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
+               "--test", "tests/test_auth.py::test_login") == 0
+    assert "containment unchecked" not in capsys.readouterr().err
+    run("show", "AUTH-3", "--json")
+    # Inheriting a repo for validation must not attach one: repos live at the
+    # project, and `repo_for_item` walks up to find them.
+    assert json.loads(capsys.readouterr().out)["repo_id"] is None
+
+
+def test_add_still_warns_when_no_ancestor_has_a_repo(home, capsys, managed):
+    d, _ = managed
+    run("repo", "add", str(d))
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
+               "--test", "tests/test_auth.py::test_login") == 0
+    assert "containment unchecked" in capsys.readouterr().err
+
+
+def test_add_with_an_unknown_repo_still_exits_2(home, capsys, managed):
+    d, _ = managed
+    _chain(d)
+    capsys.readouterr()
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
+               "--repo", "no-such-repo", "--test", "tests/test_auth.py::test_login") == 2
+    assert "no repo matching" in capsys.readouterr().err
+
+
+def test_set_checks_containment_through_the_item(home, capsys, managed, tmp_path):
+    d, _ = managed
+    (tmp_path / "outside").mkdir()
+    (d / "escape").symlink_to(tmp_path / "outside")
+    _chain(d)
+    run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2")
+    capsys.readouterr()
+    assert run("set", "AUTH-3", "--test-target", "escape/test_x.py::t") == 2
+    assert "outside the repo" in capsys.readouterr().err
+
+
 def _make_task(home) -> str:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
