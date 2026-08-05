@@ -241,3 +241,111 @@ def test_a_successful_push_is_recorded_too(conn: sqlite3.Connection) -> None:
         "SELECT new FROM event WHERE note_slug = ? AND field = 'push'", (note.slug,)
     ).fetchone()
     assert row["new"] == "ok"
+
+
+def _close(conn: sqlite3.Connection, key: str, *, at: str) -> None:
+    """Take a task green and then done — the only path the Done gate allows."""
+    items.update_item(conn, key, test_status="green", at=at)
+    items.update_item(conn, key, status="done", at=at)
+
+
+def test_digest_lists_what_closed_that_day(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    _close(conn, "AUTH-3", at="2026-08-04T15:00:00")
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert [i.key for i in result.done] == ["AUTH-3"]
+
+
+def test_digest_ignores_what_closed_on_another_day(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    _close(conn, "AUTH-3", at="2026-08-03T15:00:00")
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert result.done == ()
+
+
+def test_digest_carries_the_still_red_tests(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    items.update_item(conn, "AUTH-4", test_status="red", at="2026-08-04T15:00:00")
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert [i.key for i in result.red] == ["AUTH-4"]
+
+
+def test_a_forced_done_needs_attention(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    items.update_item(conn, "AUTH-3", test_status="red", at="2026-08-04T14:00:00")
+    items.update_item(
+        conn, "AUTH-3", status="done", force=True,
+        reason="flaky runner, verified by hand", at="2026-08-04T15:00:00",
+    )
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert [e.field for e in result.attention] == ["done_forced"]
+    assert result.attention[0].new == "flaky runner, verified by hand"
+
+
+def test_a_failed_push_needs_attention(conn: sqlite3.Connection) -> None:
+    def failing(text: str, *, settings: config.Settings, title: str | None = None):
+        return notify.PushResult(ok=False, error="URLError: no route to host")
+
+    brief.publish(
+        conn, title="Brief 2026-08-04", body="body", kind="brief", push=True,
+        settings=config.Settings(ntfy_topic="t"), pusher=failing,
+        at="2026-08-04T07:00:00",
+    )
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert [e.field for e in result.attention] == ["push"]
+
+
+def test_a_successful_push_does_not_need_attention(conn: sqlite3.Connection) -> None:
+    def ok(text: str, *, settings: config.Settings, title: str | None = None):
+        return notify.PushResult(ok=True, status=200)
+
+    brief.publish(
+        conn, title="Brief 2026-08-04", body="body", kind="brief", push=True,
+        settings=config.Settings(ntfy_topic="t"), pusher=ok,
+        at="2026-08-04T07:00:00",
+    )
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert result.attention == ()
+
+
+def test_activity_splits_human_from_agent(conn: sqlite3.Connection) -> None:
+    items.create_item(
+        conn, kind="task", title="Mine", project_slug="INBOX", at="2026-08-04T09:00:00"
+    )
+    items.create_item(
+        conn, kind="task", title="Theirs", project_slug="INBOX",
+        actor="agent:claude", at="2026-08-04T10:00:00",
+    )
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert (result.human_events, result.agent_events) == (1, 1)
+    assert result.total_events == 2
+
+
+def test_activity_counts_only_that_day(conn: sqlite3.Connection) -> None:
+    items.create_item(
+        conn, kind="task", title="Old", project_slug="INBOX", at="2026-08-03T09:00:00"
+    )
+    result = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    assert result.total_events == 0
+
+
+def test_render_digest_names_every_section_even_when_empty(
+    conn: sqlite3.Connection,
+) -> None:
+    text = brief.render_digest(brief.build_digest(conn, at="2026-08-04T18:00:00"))
+    assert "Digest 2026-08-04" in text
+    assert "Closed (0)" in text
+    assert "Red tests (0)" in text
+    assert "Needs attention (0)" in text
+    assert "Activity: 0 events (0 human, 0 agent)" in text
+
+
+def test_digest_publishes_under_its_own_kind(conn: sqlite3.Connection) -> None:
+    digest = brief.build_digest(conn, at="2026-08-04T18:00:00")
+    note, result = brief.publish(
+        conn, title=f"Digest {digest.date}", body=brief.render_digest(digest),
+        kind="digest", at=digest.at,
+    )
+    assert result is None
+    stored = docs.get_note(conn, note.slug)
+    assert stored is not None and stored.kind == "digest"

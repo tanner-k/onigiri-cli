@@ -315,3 +315,28 @@ def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     finally:
         conn.close()
     assert row is not None and "Brief 2026-08-04" in row["body"]
+
+
+def test_digest_prints_and_persists(capsys, home) -> None:
+    assert run("digest", "--date", "2026-08-04") == 0
+    assert "Digest 2026-08-04" in capsys.readouterr().out
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute("SELECT kind FROM note").fetchall()
+    finally:
+        conn.close()
+    assert [r["kind"] for r in rows] == ["digest"]
+
+
+def test_digest_json_carries_the_note_and_no_push(capsys, home) -> None:
+    assert run("digest", "--date", "2026-08-04", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["digest"]["date"] == "2026-08-04"
+    assert payload["note"]["kind"] == "digest"
+    assert payload["push"] is None
+
+
+def test_digest_rejects_a_malformed_date(capsys, home) -> None:
+    assert run("digest", "--date", "the-4th") == 2
+    assert "the-4th" in capsys.readouterr().err

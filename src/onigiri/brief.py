@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from onigiri import config, docs, events, keys, notify, query
-from onigiri.models import Item, Note
+from onigiri.models import Event, Item, Note
 
 #: Statuses that keep an item out of the brief. Its work is over.
 CLOSED: tuple[str, ...] = ("done", "dropped")
@@ -155,3 +155,81 @@ def publish(
     )
     conn.commit()
     return note, result
+
+
+#: Event fields that mean something went sideways and a human should look. A
+#: failed push is the fourth, but it is identified by its value rather than its
+#: field name, so it is handled in :func:`_is_attention`.
+ATTENTION: tuple[str, ...] = ("done_forced", "test_timeout", "test_reason")
+
+
+def _is_attention(event: Event) -> bool:
+    """Whether this event is one the digest must surface.
+
+    Spec §14: nothing is silently swallowed — a failure either raises to the
+    caller or records an event the digest surfaces. This is that surface.
+    """
+    if event.field == "push":
+        return event.new != "ok"
+    return event.field in ATTENTION
+
+
+@dataclass(frozen=True, slots=True)
+class Digest:
+    """One evening's snapshot. Every field is derived; nothing here is stored."""
+
+    date: str
+    at: str
+    done: tuple[Item, ...]
+    red: tuple[Item, ...]
+    attention: tuple[Event, ...]
+    human_events: int
+    agent_events: int
+
+    @property
+    def total_events(self) -> int:
+        """Every event recorded that day, whoever recorded it."""
+        return self.human_events + self.agent_events
+
+
+def build_digest(conn: sqlite3.Connection, *, at: str | None = None) -> Digest:
+    """Assemble the digest for the day containing ``at``.
+
+    Args:
+        conn: Open database connection.
+        at: Injected clock, ``YYYY-MM-DDTHH:MM:SS``. Defaults to now.
+    """
+    ts = at or keys.now()
+    day = ts[:10]
+    today = [e for e in events.since(conn, f"{day}T00:00:00") if e.ts[:10] == day]
+    # An agent is anything whose actor starts with "agent" — `agent:claude` is
+    # the documented form, and the prefix is what CLAUDE.md asks agents to pass.
+    agent = sum(1 for e in today if e.actor.startswith("agent"))
+    return Digest(
+        date=day,
+        at=ts,
+        done=tuple(query.list_items(conn, done_on=day, limit=SCAN_LIMIT)),
+        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT)),
+        attention=tuple(e for e in today if _is_attention(e)),
+        human_events=len(today) - agent,
+        agent_events=agent,
+    )
+
+
+def _event_line(event: Event) -> str:
+    subject = event.item_key or event.note_slug or "?"
+    return f"  {event.field:<14} {subject:<12} {event.new or ''}"
+
+
+def render_digest(digest: Digest) -> str:
+    """Plain text, suitable for a terminal and for an ntfy body."""
+    lines = [f"Digest {digest.date}", ""]
+    lines += _section("Closed", digest.done)
+    lines += _section("Red tests", digest.red)
+    attention = [_event_line(e) for e in digest.attention] or ["  none"]
+    lines += [f"Needs attention ({len(digest.attention)})", *attention, ""]
+    lines.append(
+        f"Activity: {digest.total_events} events "
+        f"({digest.human_events} human, {digest.agent_events} agent)"
+    )
+    return "\n".join(lines)

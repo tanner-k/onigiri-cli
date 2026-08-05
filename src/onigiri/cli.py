@@ -206,6 +206,10 @@ def _build_parser() -> argparse.ArgumentParser:
     br.add_argument("--date", help="YYYY-MM-DD; defaults to today")
     br.add_argument("--push", action="store_true", help="also send to ntfy")
 
+    dg = sub.add_parser("digest", parents=[common], help="evening digest")
+    dg.add_argument("--date", help="YYYY-MM-DD; defaults to today")
+    dg.add_argument("--push", action="store_true", help="also send to ntfy")
+
     sub.add_parser("triage", parents=[common], help="everything unfiled")
     return p
 
@@ -352,6 +356,16 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             )
             _emit(
                 {"brief": _d(snapshot), "note": _d(note), "push": _d(push)}, j, text
+            )
+        case "digest":
+            summary = brief.build_digest(conn, at=_day_start(args.date))
+            text = brief.render_digest(summary)
+            note, push = brief.publish(
+                conn, title=f"Digest {summary.date}", body=text, kind="digest",
+                push=args.push, actor=args.actor, at=summary.at,
+            )
+            _emit(
+                {"digest": _d(summary), "note": _d(note), "push": _d(push)}, j, text
             )
         case "triage":
             out = query.unfiled(conn)
