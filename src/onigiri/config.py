@@ -8,11 +8,38 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 DEFAULT_ICS_PORT = 8765
+
+DEFAULT_VOICE_BACKEND = "parakeet"
+DEFAULT_VOICE_TRANSCRIBE = (
+    "parakeet-mlx --model {model} --output-format json --output-dir {outdir} {audio}"
+)
+DEFAULT_VOICE_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
+DEFAULT_VOICE_TIMEOUT = 300
+DEFAULT_VOICE_MIN_WORDS = 3
+DEFAULT_VOICE_PROJECT = "INBOX"
+DEFAULT_RECORD = (
+    "ffmpeg -nostdin -f avfoundation -i :0 -ar 16000 -ac 1 -t {seconds} -y {audio}"
+)
+DEFAULT_RECORD_SECONDS = 300
+
+#: What a capture may become. ``event`` is a task carrying ``type='event'`` —
+#: the ``event`` table is immutable telemetry and is never an inbox (spec §6).
+VOICE_KINDS: tuple[str, ...] = ("task", "note", "goal", "event")
+
+#: Spoken openings that route a capture. Matched longest-first, so
+#: "note to self" wins over a bare "note" if a user configures both.
+DEFAULT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("note to self", "note"),
+    ("remind me to", "task"),
+    ("idea", "note"),
+    ("goal", "goal"),
+    ("todo", "task"),
+)
 
 
 def home() -> Path:
@@ -36,6 +63,27 @@ def config_path() -> Path:
 
 
 @dataclass(frozen=True, slots=True)
+class Voice:
+    """Voice capture settings.
+
+    ``transcribe`` and ``record`` are command templates, not argv lists: a
+    backend swap is a config edit, never a code change. ``{audio}``,
+    ``{model}``, ``{outdir}``, ``{out}``, and ``{seconds}`` are substituted
+    and shell-quoted before the string is split; nothing reaches a shell.
+    """
+
+    backend: str = DEFAULT_VOICE_BACKEND
+    transcribe: str = DEFAULT_VOICE_TRANSCRIBE
+    model: str = DEFAULT_VOICE_MODEL
+    timeout: int = DEFAULT_VOICE_TIMEOUT
+    min_words: int = DEFAULT_VOICE_MIN_WORDS
+    project: str = DEFAULT_VOICE_PROJECT
+    record: str = DEFAULT_RECORD
+    record_seconds: int = DEFAULT_RECORD_SECONDS
+    prefixes: tuple[tuple[str, str], ...] = DEFAULT_PREFIXES
+
+
+@dataclass(frozen=True, slots=True)
 class Settings:
     """Everything Onigiri reads from ``config.toml``.
 
@@ -47,6 +95,7 @@ class Settings:
     ntfy_topic: str | None = None
     ntfy_cache: bool = False
     ics_port: int = DEFAULT_ICS_PORT
+    voice: Voice = field(default_factory=Voice)
 
 
 def _typed(
@@ -71,6 +120,57 @@ def _typed(
             f"got {type(value).__name__}"
         )
     return value
+
+
+def _prefixes(table: dict[str, object], source: Path) -> tuple[tuple[str, str], ...]:
+    """Flatten ``[voice.prefixes]`` into (phrase, kind) pairs.
+
+    TOML groups phrases under the kind they route to, which reads well; the
+    matcher wants pairs. Lowercased here so the match site never has to.
+    """
+    raw = table.get("prefixes")
+    if raw is None:
+        return DEFAULT_PREFIXES
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: [voice.prefixes] must be a table")
+    pairs: list[tuple[str, str]] = []
+    for kind, phrases in raw.items():
+        if kind not in VOICE_KINDS:
+            raise ValueError(
+                f"{source}: [voice.prefixes].{kind} is not a capture kind; "
+                f"expected one of {', '.join(VOICE_KINDS)}"
+            )
+        if not isinstance(phrases, list) or any(type(p) is not str for p in phrases):
+            raise ValueError(
+                f"{source}: [voice.prefixes].{kind} must be a list of strings"
+            )
+        pairs.extend((p.strip().lower(), kind) for p in phrases if p.strip())
+    return tuple(pairs)
+
+
+def _voice(raw: dict[str, object], source: Path) -> Voice:
+    table = raw.get("voice", {})
+    if not isinstance(table, dict):
+        raise ValueError(f"{source}: [voice] must be a table")
+    return Voice(
+        backend=_typed(  # type: ignore[arg-type]
+            table, "voice", "backend", str, DEFAULT_VOICE_BACKEND, source),
+        transcribe=_typed(  # type: ignore[arg-type]
+            table, "voice", "transcribe", str, DEFAULT_VOICE_TRANSCRIBE, source),
+        model=_typed(  # type: ignore[arg-type]
+            table, "voice", "model", str, DEFAULT_VOICE_MODEL, source),
+        timeout=_typed(  # type: ignore[arg-type]
+            table, "voice", "timeout", int, DEFAULT_VOICE_TIMEOUT, source),
+        min_words=_typed(  # type: ignore[arg-type]
+            table, "voice", "min_words", int, DEFAULT_VOICE_MIN_WORDS, source),
+        project=_typed(  # type: ignore[arg-type]
+            table, "voice", "project", str, DEFAULT_VOICE_PROJECT, source),
+        record=_typed(  # type: ignore[arg-type]
+            table, "voice", "record", str, DEFAULT_RECORD, source),
+        record_seconds=_typed(  # type: ignore[arg-type]
+            table, "voice", "record_seconds", int, DEFAULT_RECORD_SECONDS, source),
+        prefixes=_prefixes(table, source),
+    )
 
 
 def load(path: Path | None = None) -> Settings:
@@ -118,4 +218,5 @@ def load(path: Path | None = None) -> Settings:
         ics_port=_typed(  # type: ignore[arg-type]
             ics, "ics", "port", int, DEFAULT_ICS_PORT, source
         ),
+        voice=_voice(raw, source),
     )

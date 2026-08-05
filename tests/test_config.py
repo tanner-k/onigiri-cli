@@ -106,3 +106,57 @@ def test_settings_is_frozen() -> None:
     settings = config.Settings()
     with pytest.raises(Exception):
         settings.ntfy_topic = "nope"  # type: ignore[misc]
+
+
+def test_voice_defaults_when_absent(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[ntfy]\ntopic = 'x'\n", encoding="utf-8")
+    voice = config.load(path).voice
+    assert voice.backend == "parakeet"
+    assert voice.project == "INBOX"
+    assert voice.min_words == 3
+    assert ("note to self", "note") in voice.prefixes
+
+
+def test_voice_overrides_are_read(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[voice]\n"
+        "backend = 'whisper-cpp'\n"
+        "transcribe = 'whisper-cli -oj -of {out} -f {audio}'\n"
+        "min_words = 5\n"
+        "project = 'VOICE'\n",
+        encoding="utf-8",
+    )
+    voice = config.load(path).voice
+    assert voice.backend == "whisper-cpp"
+    assert voice.transcribe == "whisper-cli -oj -of {out} -f {audio}"
+    assert voice.min_words == 5
+    assert voice.project == "VOICE"
+
+
+def test_voice_prefixes_are_flattened_and_lowercased(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[voice.prefixes]\ntask = ['TODO', 'remind me to']\ngoal = ['goal']\n",
+        encoding="utf-8",
+    )
+    assert config.load(path).voice.prefixes == (
+        ("todo", "task"),
+        ("remind me to", "task"),
+        ("goal", "goal"),
+    )
+
+
+def test_voice_prefix_kind_must_be_known(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[voice.prefixes]\nepic = ['ship it']\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="epic"):
+        config.load(path)
+
+
+def test_voice_min_words_must_be_an_int(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[voice]\nmin_words = 'three'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="min_words must be int"):
+        config.load(path)
