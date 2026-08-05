@@ -36,7 +36,10 @@ and charts are separate plans.
     oni digest                 # what closed today, and what needs a look
     oni export --ics           # write the calendar file
     oni serve-ics              # serve it on 127.0.0.1 for Calendar.app
-    oni export --md            # markdown projection of the whole store
+    oni export --md            # markdown projection of the whole store; owns
+                                # its destination and prunes .md files there —
+                                # see docs/routines.md before pointing it at an
+                                # existing directory
     oni install-agents         # launchd plists for all of the above
 
 Both `brief` and `digest` are persisted as notes before anything is pushed, so a

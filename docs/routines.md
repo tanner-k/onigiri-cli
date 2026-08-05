@@ -82,8 +82,26 @@ give it) instead of serving it.
 Nothing reads these back. Deleting them is a rebuild, not data loss — regenerating
 produces byte-identical files, and files left behind by deleted rows are removed.
 
-`oni export --md DIR` writes somewhere else. `--commit` git-commits the
-destination, so it has to be a git repo you own.
+`oni export --md DIR` writes somewhere else — and **takes ownership of `DIR`**.
+On every run it prunes `.md` files under `projects/` and `notes/` that this
+run did not just write, so that deleting the whole tree is a rebuild rather
+than data loss. That is safe only in a directory Onigiri already exported
+into. A non-empty `DIR` it has never touched before — a notes vault, an
+Obsidian folder, anything with a `notes/` subdirectory of its own — is
+**refused outright**, precisely because pruning it would delete files that
+were never Onigiri's. Point `--md` at an empty directory, or one it already
+owns; the first successful export marks it (a `.onigiri-export` file) and
+every run after that is safe. `DIR/index.md` is likewise only ever touched
+inside a directory Onigiri owns.
+
+`--commit` git-commits the destination, so it has to be a git repo. The
+default directory (`$ONIGIRI_HOME/export`, used when `--md` is given with no
+`DIR`) is git-initialized automatically the first time `--commit` is used —
+it is Onigiri's own directory, so nothing else could have set up a repo
+there. A directory you supply is never auto-initialized: `--commit` on a
+non-repo `DIR` still errors, telling you to `git init` it yourself or drop
+`--commit`.
+
 It will never be a repo Onigiri manages: exporting into a registered repo is
 refused outright. Repo to planner is a name; planner to repo is nothing
 (see [testing.md](testing.md) §6).
