@@ -321,6 +321,27 @@ def test_export_md_into_a_managed_repo_exits_two(capsys, home, tmp_path) -> None
     assert "managed repo" in capsys.readouterr().err
 
 
+def test_export_commit_on_the_default_dir_initializes_git_and_commits(
+    capsys, home
+) -> None:
+    # The default dir is Onigiri's own; nothing else could have set up a repo
+    # there, so `--commit` may `git init` it rather than erroring.
+    assert run("export", "--md", "--commit") == 0
+    err = capsys.readouterr().err
+    assert (home / "export" / ".git").is_dir()
+    assert "nothing to commit" not in err  # a real commit happened
+
+
+def test_export_commit_on_a_user_supplied_dir_still_errors(
+    capsys, home, tmp_path
+) -> None:
+    # A user-supplied DIR is theirs; Onigiri must not silently init it.
+    target = tmp_path / "vault"
+    assert run("export", "--md", str(target), "--commit") == 2
+    assert "not a git repository" in capsys.readouterr().err
+    assert not (target / ".git").exists()
+
+
 def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     # No config.toml exists, so there is no topic: the push fails and the
     # brief is still in the database.
@@ -335,6 +356,23 @@ def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     finally:
         conn.close()
     assert row is not None and "Brief 2026-08-04" in row["body"]
+
+
+def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> None:
+    # The digest surfaces this failure by spec (§14) — that's for the
+    # unattended job. An interactive `oni brief --push` should not make the
+    # user wait until evening to learn their push is broken.
+    assert run("brief", "--date", "2026-08-04", "--push") == 0
+    err = capsys.readouterr().err
+    assert "warning: push failed:" in err
+    assert "topic" in err
+
+
+def test_brief_push_failure_is_silent_in_json_mode(capsys, home) -> None:
+    # The payload already carries push.ok / push.error; --json is for a
+    # machine reader, not a place to also print a human warning.
+    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert "warning:" not in capsys.readouterr().err
 
 
 def test_digest_prints_and_persists(capsys, home) -> None:

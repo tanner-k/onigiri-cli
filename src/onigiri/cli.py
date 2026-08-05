@@ -380,6 +380,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 conn, title=f"Brief {snapshot.date}", body=text, kind="brief",
                 push=args.push, actor=args.actor, at=snapshot.at,
             )
+            if push is not None and not push.ok and not j:
+                # The failure is already an event and shows up in tonight's
+                # digest — that path stays silent, by spec, for the unattended
+                # job. An interactive user should not wait eleven hours to learn
+                # their push is broken.
+                print(f"warning: push failed: {push.error}", file=sys.stderr)
             _emit(
                 {"brief": _d(snapshot), "note": _d(note), "push": _d(push)}, j, text
             )
@@ -390,6 +396,8 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 conn, title=f"Digest {summary.date}", body=text, kind="digest",
                 push=args.push, actor=args.actor, at=summary.at,
             )
+            if push is not None and not push.ok and not j:
+                print(f"warning: push failed: {push.error}", file=sys.stderr)
             _emit(
                 {"digest": _d(summary), "note": _d(note), "push": _d(push)}, j, text
             )
@@ -402,8 +410,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 pathlib.Path(args.log_dir) if args.log_dir
                 else agents.default_log_dir()
             )
+            try:
+                executable = agents.oni_path()
+            except FileNotFoundError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
             planned = agents.install(
-                executable=agents.oni_path(), log_dir=log_dir,
+                executable=executable, log_dir=log_dir,
                 target_dir=target_dir, write=args.write,
             )
             paths = [str(path) for path, _ in planned]
@@ -441,6 +454,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 directory = pathlib.Path(args.md) if args.md else export.default_dir()
                 written += [str(p) for p in export.write_markdown(conn, directory)]
                 if args.commit:
+                    # Only the default directory (args.md == "") gets an
+                    # unrequested `git init` — it is Onigiri's own, so nothing
+                    # else could have set up a repo there. A user-supplied DIR
+                    # is theirs; git_commit's existing error stays correct for it.
+                    if not args.md and not (directory / ".git").exists():
+                        export.git_init(directory)
                     sha = export.git_commit(directory, message=f"export {keys.now()[:10]}")
                     print(sha or "nothing to commit", file=sys.stderr)
             if args.ics is not None:
@@ -481,7 +500,12 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch(args, conn)
     # junit.JUnitError, not ci.CIError: CIError is a subclass of it, and an
     # unreadable report must not escape as a traceback either.
-    except (KeyError, ValueError, FileNotFoundError, sqlite3.IntegrityError,
+    # FileNotFoundError is deliberately absent: its one raise site
+    # (agents.oni_path, for `install-agents`) catches it locally. Every other
+    # FNF already becomes its own error type before it could reach here, and
+    # catching it globally would silently turn the next stray `open()` — say,
+    # a broken install's missing schema.sql — into a misleading "user error".
+    except (KeyError, ValueError, sqlite3.IntegrityError,
             repos.ConfigError, items.DoneGateError, junit.JUnitError,
             export.ExportError) as exc:
         print(f"error: {exc}", file=sys.stderr)
