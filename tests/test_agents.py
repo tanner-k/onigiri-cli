@@ -72,12 +72,11 @@ def test_scheduled_agents_do_not_run_at_load(tmp_path: Path) -> None:
 
 
 def test_every_agent_invokes_a_real_subcommand() -> None:
-    """A renamed subcommand must not leave a launchd job quietly failing."""
+    """A renamed subcommand, or a dropped flag like --commit or --md, must not
+    leave a launchd job quietly failing."""
     parser = cli._build_parser()
-    actions = [a for a in parser._actions if hasattr(a, "choices") and a.choices]
-    known = {name for action in actions for name in action.choices}
     for agent in agents.AGENTS:
-        assert agent.args[0] in known
+        parser.parse_args(list(agent.args))  # SystemExit on an unknown flag
 
 
 def test_install_writes_nothing_by_default(tmp_path: Path) -> None:
