@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import capture, config, links, query, transcribe
+from onigiri import capture, config, items, links, query, transcribe
 
 PREFIXES = config.DEFAULT_PREFIXES
 
@@ -166,21 +166,6 @@ def test_a_note_route_creates_only_the_note(
     assert note.title == "the API is flaky and slow"
 
 
-def test_a_goal_route_creates_a_goal_titled_from_the_first_segment(
-    conn: sqlite3.Connection, tmp_path: Path
-) -> None:
-    audio = _audio(tmp_path)
-    result = capture.capture(
-        conn, audio, voice=config.Voice(),
-        transcriber=_stub("goal ship the release, then take a week off"),
-    )
-    assert result.kind == "goal"
-    assert result.goal_slug is not None
-    goal = query.unfiled(conn)["goals"][0]
-    assert goal.title == "ship the release"
-    assert "take a week off" in goal.body
-
-
 def test_the_audio_moves_to_done_on_success(
     conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
@@ -247,3 +232,57 @@ def test_a_missing_file_is_a_clear_error(
             conn, tmp_path / "gone.wav", voice=config.Voice(),
             transcriber=_stub("x"),
         )
+
+
+def test_a_partial_write_is_reported_and_leaves_the_audio_in_place(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = _audio(tmp_path)
+    real_create_item = items.create_item
+    calls = {"n": 0}
+
+    def flaky_create_item(*args: object, **kwargs: object) -> items.Item:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise sqlite3.IntegrityError("boom")
+        return real_create_item(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(items, "create_item", flaky_create_item)
+
+    with pytest.raises(capture.CaptureError, match="memo.wav") as excinfo:
+        capture.capture(
+            conn, audio, voice=config.Voice(),
+            transcriber=_stub("wash the car, mow the lawn, walk the dog"),
+        )
+    assert "partial" in str(excinfo.value)
+
+    # Not moved to done/ or failed/ — a human has to reconcile the rows first.
+    assert audio.exists()
+    assert audio.parent == tmp_path / "inbox"
+    assert not (tmp_path / "inbox" / "done").exists()
+    assert not (tmp_path / "inbox" / "failed").exists()
+
+    # The first item and the transcript note already committed and stay put.
+    assert [i.title for i in query.list_items(conn)] == ["wash the car"]
+    notes = query.unfiled(conn)["notes"]
+    assert len(notes) == 1
+    assert notes[0].body == "wash the car, mow the lawn, walk the dog"
+
+
+def test_a_goal_route_creates_a_goal_titled_from_the_first_segment(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(),
+        transcriber=_stub("goal ship the release, then take a week off"),
+    )
+    assert result.kind == "goal"
+    assert result.goal_slug is not None
+    goal = query.unfiled(conn)["goals"][0]
+    assert goal.title == "ship the release"
+    assert "take a week off" in goal.body
+    # Rows get the routing prefix stripped; the note keeps the raw transcript.
+    assert not goal.body.startswith("goal ")
+    note = query.unfiled(conn)["notes"][0]
+    assert note.body.startswith("goal ")

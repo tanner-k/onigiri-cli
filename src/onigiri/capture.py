@@ -113,6 +113,10 @@ def capture(
 
     Nothing is written to the database until transcription has succeeded, so a
     failed capture leaves the store byte-identical and the audio in ``failed/``.
+    Row creation itself is not transactional (each call commits on its own),
+    so a failure after the note is written can leave a partial set of rows —
+    see the ``CaptureError`` raised in that case, which leaves the audio in
+    place instead of moving it.
 
     Args:
         conn: Open connection.
@@ -126,8 +130,10 @@ def capture(
         What was created, and where the audio ended up.
 
     Raises:
-        CaptureError: the file is missing, the backend failed, or the
-            transcript held no speech.
+        CaptureError: the file is missing, the backend failed, the
+            transcript held no speech, or row creation failed partway
+            through (rows already committed are left for manual cleanup and
+            the audio is left in its original location, not moved).
     """
     audio = Path(audio)
     if not audio.is_file():
@@ -144,44 +150,67 @@ def capture(
         raise CaptureError(f"{audio.name}: {exc} — audio kept at {kept}") from exc
 
     kind, body = route(audio, text, prefixes=voice.prefixes)
-    note = docs.create_note(
-        conn,
-        title=_note_title(body or text, audio),
-        body=text,
-        kind="transcript",
-        actor=actor,
-        at=ts,
-    )
 
-    item_keys: tuple[str, ...] = ()
-    goal_slug: str | None = None
-    pieces = segment.segment(body, voice.min_words)
-
-    if kind in ("task", "event"):
-        keys_out: list[str] = []
-        for piece in pieces:
-            item = items.create_item(
-                conn,
-                kind="task",
-                title=piece,
-                project_slug=voice.project,
-                type="event" if kind == "event" else None,
-                actor=actor,
-                at=ts,
-            )
-            links.create_link(conn, note.slug, "documents", item.key, at=ts)
-            keys_out.append(item.key)
-        item_keys = tuple(keys_out)
-    elif kind == "goal":
-        goal = docs.create_goal(
+    note_slug: str | None = None
+    try:
+        note = docs.create_note(
             conn,
-            title=pieces[0] if pieces else _note_title(body, audio),
-            body=body,
+            title=_note_title(body or text, audio),
+            body=text,
+            kind="transcript",
             actor=actor,
             at=ts,
         )
-        links.create_link(conn, note.slug, "documents", goal.slug, at=ts)
-        goal_slug = goal.slug
+        note_slug = note.slug
+
+        item_keys: tuple[str, ...] = ()
+        goal_slug: str | None = None
+        pieces = segment.segment(body, voice.min_words)
+
+        if kind in ("task", "event"):
+            keys_out: list[str] = []
+            for piece in pieces:
+                item = items.create_item(
+                    conn,
+                    kind="task",
+                    title=piece,
+                    project_slug=voice.project,
+                    type="event" if kind == "event" else None,
+                    actor=actor,
+                    at=ts,
+                )
+                links.create_link(conn, note.slug, "documents", item.key, at=ts)
+                keys_out.append(item.key)
+            item_keys = tuple(keys_out)
+        elif kind == "goal":
+            # The note keeps the raw transcript (prefix included); every
+            # created row — goal, task, event — gets the routing word
+            # stripped, same as the titles above. Deliberate, not an
+            # oversight.
+            goal = docs.create_goal(
+                conn,
+                title=pieces[0] if pieces else _note_title(body, audio),
+                body=body,
+                actor=actor,
+                at=ts,
+            )
+            links.create_link(conn, note.slug, "documents", goal.slug, at=ts)
+            goal_slug = goal.slug
+    except Exception as exc:
+        # items/docs/links each commit internally, so a failure partway
+        # through leaves some rows already written. There is no transaction
+        # to roll back (that would mean restructuring the shared service
+        # layer every caller funnels through), so the honest move is to
+        # surface what happened rather than let the raw exception propagate.
+        # The audio is deliberately left where it is, not moved to
+        # `failed/` — this isn't a transcription failure, the transcript is
+        # fine, and a human needs to reconcile the partial rows before the
+        # file is safe to re-drop.
+        slug_note = f" (note {note_slug!r} was created)" if note_slug else ""
+        raise CaptureError(
+            f"{audio.name}: capture partially written{slug_note} — {exc}. "
+            f"Audio left at {audio} pending manual cleanup of the rows above."
+        ) from exc
 
     return Result(
         audio=audio,
