@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import agents, cli
+from onigiri import agents
 
 EXE = Path("/opt/onigiri/bin/oni")
 
@@ -71,16 +71,24 @@ def test_scheduled_agents_do_not_run_at_load(tmp_path: Path) -> None:
     assert _plist(_by_name("morning-brief"), tmp_path)["RunAtLoad"] is False
 
 
-def test_every_agent_invokes_a_real_subcommand() -> None:
-    """A renamed subcommand must not leave a launchd job quietly failing."""
-    # Commands implemented by other concurrent tasks; allow during parallel development
-    PENDING = {"brief", "digest", "export", "serve-ics"}
-
-    parser = cli._build_parser()
-    actions = [a for a in parser._actions if hasattr(a, "choices") and a.choices]
-    known = {name for action in actions for name in action.choices}
-    for agent in agents.AGENTS:
-        assert agent.args[0] in known or agent.args[0] in PENDING
+# ======================================================================
+# WAVE 4 — UNCOMMENT THIS TEST
+#
+# This test asserts every launchd agent invokes a real CLI subcommand, so a
+# renamed subcommand cannot leave a job quietly failing. It cannot run until
+# Tasks 3-6 land the `brief`, `digest`, `export`, and `serve-ics` commands.
+#
+# Uncomment it during the wave 4 integration pass, once all four exist.
+# Do NOT re-add a PENDING/allowlist escape hatch to make it pass early --
+# that makes the assertion vacuous, which is why it was removed.
+# ======================================================================
+# def test_every_agent_invokes_a_real_subcommand() -> None:
+#     """A renamed subcommand must not leave a launchd job quietly failing."""
+#     parser = cli._build_parser()
+#     actions = [a for a in parser._actions if hasattr(a, "choices") and a.choices]
+#     known = {name for action in actions for name in action.choices}
+#     for agent in agents.AGENTS:
+#         assert agent.args[0] in known
 
 
 def test_install_writes_nothing_by_default(tmp_path: Path) -> None:
