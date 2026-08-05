@@ -188,12 +188,6 @@ def _build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--artifact", default=ci.ARTIFACT_NAME,
                     help=f"JUnit artifact name (default: {ci.ARTIFACT_NAME})")
 
-    # ponytail: stub subcommands registered here; implemented by other tasks
-    sub.add_parser("brief", parents=[common], help="morning brief (implemented by Task 3)")
-    sub.add_parser("digest", parents=[common], help="evening digest (implemented by Task 4)")
-    sub.add_parser("export", parents=[common], help="export (implemented by Task 5)")
-    sub.add_parser("serve-ics", parents=[common], help="serve ICS (implemented by Task 6)")
-
     ia = sub.add_parser("install-agents", parents=[common],
                         help="render the launchd agents; --write to install them")
     ia.add_argument("--write", action="store_true",
@@ -340,10 +334,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 j,
                 "\n".join(f"{s:<6} {k}" for k, s in updated) or "nothing matched",
             )
-        case "brief" | "digest" | "export" | "serve-ics":
-            # ponytail: stub implementations; real versions in other tasks
-            print(f"error: {args.cmd} is not yet implemented", file=sys.stderr)
-            return 2
         case "install-agents":
             import pathlib
             target_dir = (

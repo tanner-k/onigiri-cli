@@ -291,3 +291,17 @@ def test_install_agents_writes_behind_the_flag(
     written = sorted(p.name for p in target.glob("*.plist"))
     assert len(written) == 4
     assert "launchctl bootstrap" in capsys.readouterr().err
+
+
+def test_install_agents_catches_file_not_found_error(
+    capsys: pytest.CaptureFixture[str], home, tmp_path, monkeypatch
+) -> None:
+    from onigiri import agents
+
+    def boom() -> None:
+        raise FileNotFoundError("cannot find the `oni` executable")
+
+    monkeypatch.setattr(agents, "oni_path", boom)
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 2
+    assert "cannot find the `oni` executable" in capsys.readouterr().err
