@@ -95,8 +95,11 @@ def load(path: Path | None = None) -> Settings:
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{source}: {exc}") from exc
 
-    ntfy = raw.get("ntfy") or {}
-    ics = raw.get("ics") or {}
+    # `get(k, {})`, not `get(k) or {}`: the second folds a falsy wrong type
+    # (ntfy = 0, ics = "") into an empty table and silently applies defaults,
+    # instead of reaching the isinstance check below.
+    ntfy = raw.get("ntfy", {})
+    ics = raw.get("ics", {})
     if not isinstance(ntfy, dict):
         raise ValueError(f"{source}: [ntfy] must be a table")
     if not isinstance(ics, dict):

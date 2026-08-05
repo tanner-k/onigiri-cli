@@ -90,6 +90,18 @@ def test_explicit_path_overrides_home(tmp_path: Path) -> None:
     assert config.load(elsewhere).ntfy_topic == "explicit"
 
 
+@pytest.mark.parametrize("value", ["0", '""', "false"])
+def test_a_falsy_non_table_section_is_still_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # `get(k) or {}` would fold these into an empty table and quietly return
+    # defaults, which is the one wrong-typed key that would not raise.
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f"ntfy = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[ntfy\] must be a table"):
+        config.load()
+
+
 def test_settings_is_frozen() -> None:
     settings = config.Settings()
     with pytest.raises(Exception):
