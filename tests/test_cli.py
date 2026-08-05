@@ -381,3 +381,36 @@ def test_export_with_no_flag_is_a_user_error(
 ) -> None:
     assert cli.main(["export"]) == 2
     assert "nothing to export" in capsys.readouterr().err
+def test_install_agents_prints_without_writing(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 0
+    out = capsys.readouterr().out
+    assert "local.onigiri.morning-brief" in out
+    assert not target.exists()
+
+
+def test_install_agents_writes_behind_the_flag(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--write",
+               "--target-dir", str(target), "--log-dir", str(tmp_path / "logs")) == 0
+    written = sorted(p.name for p in target.glob("*.plist"))
+    assert len(written) == 4
+    assert "launchctl bootstrap" in capsys.readouterr().err
+
+
+def test_install_agents_catches_file_not_found_error(
+    capsys: pytest.CaptureFixture[str], home, tmp_path, monkeypatch
+) -> None:
+    from onigiri import agents
+
+    def boom() -> None:
+        raise FileNotFoundError("cannot find the `oni` executable")
+
+    monkeypatch.setattr(agents, "oni_path", boom)
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 2
+    assert "cannot find the `oni` executable" in capsys.readouterr().err

@@ -18,8 +18,8 @@ import sys
 from typing import Any
 
 from onigiri import (
-    brief, ci, config, db, docs, export, ics, items, junit, keys, links, query,
-    repos, runner, search,
+    agents, brief, ci, config, db, docs, export, ics, items, junit, keys, links,
+    query, repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -211,6 +211,14 @@ def _build_parser() -> argparse.ArgumentParser:
     dg = sub.add_parser("digest", parents=[common], help="evening digest")
     dg.add_argument("--date", help="YYYY-MM-DD; defaults to today")
     dg.add_argument("--push", action="store_true", help="also send to ntfy")
+    ia = sub.add_parser("install-agents", parents=[common],
+                        help="render the launchd agents; --write to install them")
+    ia.add_argument("--write", action="store_true",
+                    help="write into ~/Library/LaunchAgents instead of printing")
+    ia.add_argument("--target-dir", dest="target_dir",
+                    help="where to write; defaults to ~/Library/LaunchAgents")
+    ia.add_argument("--log-dir", dest="log_dir",
+                    help="agent log destination; defaults to $ONIGIRI_HOME/logs")
 
     sub.add_parser("triage", parents=[common], help="everything unfiled")
 
@@ -385,6 +393,32 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(
                 {"digest": _d(summary), "note": _d(note), "push": _d(push)}, j, text
             )
+        case "install-agents":
+            target_dir = (
+                pathlib.Path(args.target_dir) if args.target_dir
+                else agents.default_target_dir()
+            )
+            log_dir = (
+                pathlib.Path(args.log_dir) if args.log_dir
+                else agents.default_log_dir()
+            )
+            planned = agents.install(
+                executable=agents.oni_path(), log_dir=log_dir,
+                target_dir=target_dir, write=args.write,
+            )
+            paths = [str(path) for path, _ in planned]
+            if args.write:
+                _emit(paths, j, "\n".join(paths))
+                print(
+                    "load them with:\n"
+                    + "\n".join(f"  launchctl bootstrap gui/$UID {p}" for p in paths),
+                    file=sys.stderr,
+                )
+            else:
+                rendered = "\n\n".join(
+                    f"# {path}\n{data.decode('utf-8')}" for path, data in planned
+                )
+                _emit(paths, j, rendered)
         case "triage":
             out = query.unfiled(conn)
             _emit(_d(out), j,
@@ -447,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch(args, conn)
     # junit.JUnitError, not ci.CIError: CIError is a subclass of it, and an
     # unreadable report must not escape as a traceback either.
-    except (KeyError, ValueError, sqlite3.IntegrityError,
+    except (KeyError, ValueError, FileNotFoundError, sqlite3.IntegrityError,
             repos.ConfigError, items.DoneGateError, junit.JUnitError,
             export.ExportError) as exc:
         print(f"error: {exc}", file=sys.stderr)
