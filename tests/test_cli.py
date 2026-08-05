@@ -270,3 +270,24 @@ def test_sync_ci_without_gh_exits_2(home, capsys, tmp_path, monkeypatch) -> None
 
 def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
+
+
+def test_install_agents_prints_without_writing(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 0
+    out = capsys.readouterr().out
+    assert "local.onigiri.morning-brief" in out
+    assert not target.exists()
+
+
+def test_install_agents_writes_behind_the_flag(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--write",
+               "--target-dir", str(target), "--log-dir", str(tmp_path / "logs")) == 0
+    written = sorted(p.name for p in target.glob("*.plist"))
+    assert len(written) == 4
+    assert "launchctl bootstrap" in capsys.readouterr().err
