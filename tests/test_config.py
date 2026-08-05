@@ -1,0 +1,96 @@
+from pathlib import Path
+
+import pytest
+
+from onigiri import config
+
+
+def test_defaults_when_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    settings = config.load()
+    assert settings.ntfy_server == "https://ntfy.sh"
+    assert settings.ntfy_topic is None
+    assert settings.ntfy_cache is False
+    assert settings.ics_port == 8765
+
+
+def test_config_path_follows_onigiri_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    assert config.config_path() == tmp_path / "config.toml"
+    # Reading a path must not create it.
+    assert not (tmp_path / "config.toml").exists()
+
+
+def test_loads_every_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[ntfy]\n'
+        'server = "https://ntfy.example.invalid"\n'
+        'topic = "test-topic-placeholder"\n'
+        'cache = true\n'
+        '\n'
+        '[ics]\n'
+        'port = 9999\n',
+        encoding="utf-8",
+    )
+    settings = config.load()
+    assert settings.ntfy_server == "https://ntfy.example.invalid"
+    assert settings.ntfy_topic == "test-topic-placeholder"
+    assert settings.ntfy_cache is True
+    assert settings.ics_port == 9999
+
+
+def test_partial_file_keeps_other_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[ntfy]\ntopic = "only-a-topic"\n', encoding="utf-8"
+    )
+    settings = config.load()
+    assert settings.ntfy_topic == "only-a-topic"
+    assert settings.ntfy_server == "https://ntfy.sh"
+    assert settings.ics_port == 8765
+
+
+def test_malformed_toml_names_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("[ntfy\ntopic =", encoding="utf-8")
+    with pytest.raises(ValueError, match="config.toml"):
+        config.load()
+
+
+def test_wrong_type_names_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('[ics]\nport = "8765"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[ics\]\.port"):
+        config.load()
+
+
+def test_bool_is_not_accepted_as_an_int(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # isinstance(True, int) is True in Python. An exact type check is what
+    # keeps `port = true` from becoming port 1.
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("[ics]\nport = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[ics\]\.port"):
+        config.load()
+
+
+def test_explicit_path_overrides_home(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere.toml"
+    elsewhere.write_text('[ntfy]\ntopic = "explicit"\n', encoding="utf-8")
+    assert config.load(elsewhere).ntfy_topic == "explicit"
+
+
+def test_settings_is_frozen() -> None:
+    settings = config.Settings()
+    with pytest.raises(Exception):
+        settings.ntfy_topic = "nope"  # type: ignore[misc]
