@@ -11,13 +11,15 @@ import argparse
 import dataclasses
 import datetime
 import json
+import pathlib
 import shlex
 import sqlite3
 import sys
 from typing import Any
 
 from onigiri import (
-    brief, ci, config, db, docs, items, junit, links, query, repos, runner, search,
+    brief, ci, config, db, docs, export, items, junit, keys, links, query, repos,
+    runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -211,6 +213,13 @@ def _build_parser() -> argparse.ArgumentParser:
     dg.add_argument("--push", action="store_true", help="also send to ntfy")
 
     sub.add_parser("triage", parents=[common], help="everything unfiled")
+
+    ex = sub.add_parser("export", parents=[common], help="write derived artifacts")
+    ex.add_argument("--md", nargs="?", const="", default=None, metavar="DIR",
+                    help="write the markdown projection; DIR defaults to"
+                         " $ONIGIRI_HOME/export")
+    ex.add_argument("--commit", action="store_true",
+                    help="git-commit the markdown destination after writing")
     return p
 
 
@@ -375,6 +384,19 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                       *(f"note  {n.slug:<12} {n.title}" for n in out["notes"]),
                       *(f"goal  {g.slug:<12} {g.title}" for g in out["goals"]),
                   ]))
+        case "export":
+            if args.commit and args.md is None:
+                print("error: --commit needs --md", file=sys.stderr)
+                return 2
+            if args.md is None:
+                print("error: nothing to export; pass --md", file=sys.stderr)
+                return 2
+            directory = pathlib.Path(args.md) if args.md else export.default_dir()
+            written = [str(p) for p in export.write_markdown(conn, directory)]
+            if args.commit:
+                sha = export.git_commit(directory, message=f"export {keys.now()[:10]}")
+                print(sha or "nothing to commit", file=sys.stderr)
+            _emit(written, j, "\n".join(written))
     return 0
 
 
@@ -400,7 +422,8 @@ def main(argv: list[str] | None = None) -> int:
     # junit.JUnitError, not ci.CIError: CIError is a subclass of it, and an
     # unreadable report must not escape as a traceback either.
     except (KeyError, ValueError, sqlite3.IntegrityError,
-            repos.ConfigError, items.DoneGateError, junit.JUnitError) as exc:
+            repos.ConfigError, items.DoneGateError, junit.JUnitError,
+            export.ExportError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:
