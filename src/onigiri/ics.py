@@ -114,6 +114,8 @@ def event_lines(conn: sqlite3.Connection, item: Item, *, dtstamp: str) -> list[s
     """One VEVENT, folded.
 
     Raises:
+        AssertionError: ``item.due`` is ``None``. Callers filter on ``due``
+            first; :func:`render` is the only caller and already does.
         ValueError: ``item.due`` is not a valid ISO date.
     """
     assert item.due is not None  # callers filter on `due`; render() is the only one
