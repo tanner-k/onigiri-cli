@@ -1,0 +1,6 @@
+[project]
+key = "ONI"
+
+[commands]
+test    = "uv run pytest --junitxml={report} {target}"
+collect = "uv run pytest --collect-only -q {target}"
