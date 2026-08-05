@@ -27,8 +27,22 @@ notes, goals, and links between any of them.
 
 ## Status
 
-Core (schema + CLI). Test gate, routines, voice capture, web UI, and charts are
-separate plans.
+Core (schema + CLI), the test gate, and the routines. Voice capture, the web UI,
+and charts are separate plans.
+
+## Routines
+
+    oni brief                  # what is due, moving, red, and unfiled
+    oni digest                 # what closed today, and what needs a look
+    oni export --ics           # write the calendar file
+    oni serve-ics              # serve it on 127.0.0.1 for Calendar.app
+    oni export --md            # markdown projection of the whole store
+    oni install-agents         # launchd plists for all of the above
+
+Both `brief` and `digest` are persisted as notes before anything is pushed, so a
+notification service is never the system of record. See
+[docs/routines.md](docs/routines.md) for the ntfy topic, the calendar
+subscription, and why Google Calendar is not the supported path.
 
 ## The test gate
 
