@@ -330,8 +330,6 @@ def test_export_commit_on_the_default_dir_initializes_git_and_commits(
     err = capsys.readouterr().err
     assert (home / "export" / ".git").is_dir()
     assert "nothing to commit" not in err  # a real commit happened
-
-
 def test_export_commit_on_a_user_supplied_dir_still_errors(
     capsys, home, tmp_path
 ) -> None:

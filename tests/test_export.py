@@ -210,3 +210,33 @@ def test_git_commit_is_a_no_op_when_nothing_changed(
 def test_git_commit_refuses_a_directory_that_is_not_a_repo(tmp_path: Path) -> None:
     with pytest.raises(export.ExportError, match="not a git repository"):
         export.git_commit(tmp_path, message="nope")
+
+
+def _git_out(directory: Path, *args: str) -> str:
+    """Like _git, but hands back stdout — the local _git returns None."""
+    return subprocess.run(
+        ["git", "-C", str(directory), *args],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def test_git_init_sets_a_repo_local_identity(tmp_path: Path) -> None:
+    """`git commit` fails outright when no user.name/user.email resolves.
+
+    Relying on the machine's global config made the nightly export work on a
+    developer laptop and fail on a fresh CI runner with "empty ident name".
+    git_init sets the identity in the repo it creates, so the unattended agent
+    does not depend on how the machine happens to be configured.
+    """
+    directory = tmp_path / "export"
+    export.git_init(directory)
+    assert _git_out(directory, "config", "--local", "user.name") == export.COMMIT_NAME
+    assert _git_out(directory, "config", "--local", "user.email") == export.COMMIT_EMAIL
+
+
+def test_git_init_keeps_the_identity_repo_local(tmp_path: Path) -> None:
+    """Onigiri never edits the user's global git config, only the repo it made."""
+    directory = tmp_path / "export"
+    export.git_init(directory)
+    # --local reads .git/config and nothing else, so a hit proves repo scope.
+    assert "onigiri" in (directory / ".git" / "config").read_text()

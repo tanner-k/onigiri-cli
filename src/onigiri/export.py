@@ -217,17 +217,34 @@ def write_markdown(
     return sorted(written)
 
 
+#: Author of the export repo's commits. Set repo-locally by :func:`git_init`,
+#: never globally. These commits are made by Onigiri on a schedule, not by the
+#: human, so attributing them here is honest as well as convenient.
+COMMIT_NAME = "onigiri"
+COMMIT_EMAIL = "onigiri@localhost"
+
+
 def git_init(directory: Path) -> None:
-    """Initialize ``directory`` as a git repository.
+    """Initialize ``directory`` as a git repository, with an identity to commit as.
 
     Only ever called on :func:`default_dir` — Onigiri's own export directory,
     where nothing else could have set up a repo, so doing it here is not
     presumptuous. A user-supplied ``DIR`` never reaches this: :func:`git_commit`
     keeps refusing those with its existing error, which is correct for a
     directory that belongs to the user.
+
+    The identity is set **repo-locally** because `git commit` fails outright
+    with "Author identity unknown" when no `user.name`/`user.email` can be
+    resolved. Relying on the machine's global config would make the nightly
+    export agent work on a developer's laptop and fail on a fresh machine — in
+    a log nobody reads, which is the failure this whole path exists to avoid.
+    Nothing is written to the user's global config, and nothing pushes from
+    this repo.
     """
     directory.mkdir(parents=True, exist_ok=True)
     _git(directory, "init", "--quiet")
+    _git(directory, "config", "user.email", COMMIT_EMAIL)
+    _git(directory, "config", "user.name", COMMIT_NAME)
 
 
 def _git(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:
