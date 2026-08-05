@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
 import json
 import shlex
 import sqlite3
@@ -16,7 +17,7 @@ import sys
 from typing import Any
 
 from onigiri import (
-    ci, config, db, docs, items, junit, links, query, repos, runner, search,
+    brief, ci, config, db, docs, items, junit, links, query, repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -42,6 +43,19 @@ def _line(it: Item) -> str:
 
 def _repo_line(r: Repo) -> str:
     return f"{r.id:<4} {r.identity:<50} {r.path}"
+
+
+def _day_start(date: str | None) -> str | None:
+    """``YYYY-MM-DD`` to a midnight timestamp, or None for "now".
+
+    Raises:
+        ValueError: ``date`` is not a valid ISO date. ``main`` turns that into
+            exit code 2.
+    """
+    if date is None:
+        return None
+    datetime.date.fromisoformat(date)
+    return f"{date}T00:00:00"
 
 
 def _check_target(
@@ -188,6 +202,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--artifact", default=ci.ARTIFACT_NAME,
                     help=f"JUnit artifact name (default: {ci.ARTIFACT_NAME})")
 
+    br = sub.add_parser("brief", parents=[common], help="morning brief")
+    br.add_argument("--date", help="YYYY-MM-DD; defaults to today")
+    br.add_argument("--push", action="store_true", help="also send to ntfy")
+
     sub.add_parser("triage", parents=[common], help="everything unfiled")
     return p
 
@@ -324,6 +342,16 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 [{"key": k, "test_status": s} for k, s in updated],
                 j,
                 "\n".join(f"{s:<6} {k}" for k, s in updated) or "nothing matched",
+            )
+        case "brief":
+            snapshot = brief.build_brief(conn, at=_day_start(args.date))
+            text = brief.render_brief(snapshot)
+            note, push = brief.publish(
+                conn, title=f"Brief {snapshot.date}", body=text, kind="brief",
+                push=args.push, actor=args.actor, at=snapshot.at,
+            )
+            _emit(
+                {"brief": _d(snapshot), "note": _d(note), "push": _d(push)}, j, text
             )
         case "triage":
             out = query.unfiled(conn)

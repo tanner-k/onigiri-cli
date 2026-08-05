@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from onigiri import cli
+from onigiri import cli, config, db
 
 
 @pytest.fixture
@@ -270,3 +270,48 @@ def test_sync_ci_without_gh_exits_2(home, capsys, tmp_path, monkeypatch) -> None
 
 def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
+
+
+def test_brief_prints_and_persists(capsys, home) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    assert run("brief", "--date", "2026-08-04") == 0
+    out = capsys.readouterr().out
+    assert "Brief 2026-08-04" in out
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute("SELECT kind, title FROM note").fetchall()
+    finally:
+        conn.close()
+    assert [(r["kind"], r["title"]) for r in rows] == [("brief", "Brief 2026-08-04")]
+
+
+def test_brief_json_carries_every_section(capsys, home) -> None:
+    assert run("brief", "--date", "2026-08-04", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["brief"]["date"] == "2026-08-04"
+    assert payload["brief"]["due"] == []
+    assert payload["note"]["kind"] == "brief"
+    assert payload["push"] is None
+
+
+def test_brief_rejects_a_bad_date(capsys, home) -> None:
+    assert run("brief", "--date", "not-a-date") == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
+    # No config.toml exists, so there is no topic: the push fails and the
+    # brief is still in the database.
+    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["push"]["ok"] is False
+    assert "topic" in payload["push"]["error"]
+
+    conn = db.connect(config.db_path())
+    try:
+        row = conn.execute("SELECT body FROM note").fetchone()
+    finally:
+        conn.close()
+    assert row is not None and "Brief 2026-08-04" in row["body"]
