@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from onigiri import cli
+from onigiri import cli, config, db
 
 
 @pytest.fixture
@@ -270,3 +270,183 @@ def test_sync_ci_without_gh_exits_2(home, capsys, tmp_path, monkeypatch) -> None
 
 def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
+
+
+def test_brief_prints_and_persists(capsys, home) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    assert run("brief", "--date", "2026-08-04") == 0
+    out = capsys.readouterr().out
+    assert "Brief 2026-08-04" in out
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute("SELECT kind, title FROM note").fetchall()
+    finally:
+        conn.close()
+    assert [(r["kind"], r["title"]) for r in rows] == [("brief", "Brief 2026-08-04")]
+
+
+def test_brief_json_carries_every_section(capsys, home) -> None:
+    assert run("brief", "--date", "2026-08-04", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["brief"]["date"] == "2026-08-04"
+    assert payload["brief"]["due"] == []
+    assert payload["note"]["kind"] == "brief"
+    assert payload["push"] is None
+
+
+def test_brief_rejects_a_bad_date(capsys, home) -> None:
+    assert run("brief", "--date", "not-a-date") == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_export_md_writes_the_projection(capsys, home, tmp_path) -> None:
+    target = tmp_path / "vault"
+    assert run("export", "--md", str(target)) == 0
+    assert (target / "index.md").exists()
+    assert str(target / "index.md") in capsys.readouterr().out
+
+
+def test_export_commit_without_md_is_a_user_error(capsys, home) -> None:
+    assert run("export", "--commit") == 2
+    assert "--commit needs --md" in capsys.readouterr().err
+
+
+def test_export_md_into_a_managed_repo_exits_two(capsys, home, tmp_path) -> None:
+    code = tmp_path / "code"
+    code.mkdir()
+    assert run("repo", "add", str(code)) == 0
+    assert run("export", "--md", str(code)) == 2
+    assert "managed repo" in capsys.readouterr().err
+
+
+def test_export_commit_on_the_default_dir_initializes_git_and_commits(
+    capsys, home
+) -> None:
+    # The default dir is Onigiri's own; nothing else could have set up a repo
+    # there, so `--commit` may `git init` it rather than erroring.
+    assert run("export", "--md", "--commit") == 0
+    err = capsys.readouterr().err
+    assert (home / "export" / ".git").is_dir()
+    assert "nothing to commit" not in err  # a real commit happened
+def test_export_commit_on_a_user_supplied_dir_still_errors(
+    capsys, home, tmp_path
+) -> None:
+    # A user-supplied DIR is theirs; Onigiri must not silently init it.
+    target = tmp_path / "vault"
+    assert run("export", "--md", str(target), "--commit") == 2
+    assert "not a git repository" in capsys.readouterr().err
+    assert not (target / ".git").exists()
+
+
+def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
+    # No config.toml exists, so there is no topic: the push fails and the
+    # brief is still in the database.
+    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["push"]["ok"] is False
+    assert "topic" in payload["push"]["error"]
+
+    conn = db.connect(config.db_path())
+    try:
+        row = conn.execute("SELECT body FROM note").fetchone()
+    finally:
+        conn.close()
+    assert row is not None and "Brief 2026-08-04" in row["body"]
+
+
+def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> None:
+    # The digest surfaces this failure by spec (§14) — that's for the
+    # unattended job. An interactive `oni brief --push` should not make the
+    # user wait until evening to learn their push is broken.
+    assert run("brief", "--date", "2026-08-04", "--push") == 0
+    err = capsys.readouterr().err
+    assert "warning: push failed:" in err
+    assert "topic" in err
+
+
+def test_brief_push_failure_is_silent_in_json_mode(capsys, home) -> None:
+    # The payload already carries push.ok / push.error; --json is for a
+    # machine reader, not a place to also print a human warning.
+    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert "warning:" not in capsys.readouterr().err
+
+
+def test_digest_prints_and_persists(capsys, home) -> None:
+    assert run("digest", "--date", "2026-08-04") == 0
+    assert "Digest 2026-08-04" in capsys.readouterr().out
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute("SELECT kind FROM note").fetchall()
+    finally:
+        conn.close()
+    assert [r["kind"] for r in rows] == ["digest"]
+
+
+def test_digest_json_carries_the_note_and_no_push(capsys, home) -> None:
+    assert run("digest", "--date", "2026-08-04", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["digest"]["date"] == "2026-08-04"
+    assert payload["note"]["kind"] == "digest"
+    assert payload["push"] is None
+
+
+def test_digest_rejects_a_malformed_date(capsys, home) -> None:
+    assert run("digest", "--date", "the-4th") == 2
+    assert "the-4th" in capsys.readouterr().err
+def test_export_ics_writes_the_file(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "out.ics"
+    assert cli.main(["export", "--ics", str(target)]) == 0
+    assert target.read_text(encoding="utf-8").startswith("BEGIN:VCALENDAR")
+    assert str(target) in capsys.readouterr().out
+
+
+def test_export_ics_with_no_path_uses_onigiri_home(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export", "--ics"]) == 0
+    assert (home / "calendar.ics").exists()
+
+
+def test_export_with_no_flag_is_a_user_error(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export"]) == 2
+    assert "nothing to export" in capsys.readouterr().err
+def test_install_agents_prints_without_writing(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 0
+    out = capsys.readouterr().out
+    assert "local.onigiri.morning-brief" in out
+    assert not target.exists()
+
+
+def test_install_agents_writes_behind_the_flag(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--write",
+               "--target-dir", str(target), "--log-dir", str(tmp_path / "logs")) == 0
+    written = sorted(p.name for p in target.glob("*.plist"))
+    assert len(written) == 4
+    assert "launchctl bootstrap" in capsys.readouterr().err
+
+
+def test_install_agents_catches_file_not_found_error(
+    capsys: pytest.CaptureFixture[str], home, tmp_path, monkeypatch
+) -> None:
+    from onigiri import agents
+
+    def boom() -> None:
+        raise FileNotFoundError("cannot find the `oni` executable")
+
+    monkeypatch.setattr(agents, "oni_path", boom)
+    target = tmp_path / "LaunchAgents"
+    assert run("install-agents", "--target-dir", str(target)) == 2
+    assert "cannot find the `oni` executable" in capsys.readouterr().err

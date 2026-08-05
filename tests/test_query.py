@@ -97,3 +97,26 @@ def test_unfiled_excludes_triaged(conn: sqlite3.Connection) -> None:
     n = docs.create_note(conn, title="Thought", at=NOW)
     docs.mark_triaged(conn, "note", n.slug, at=NOW)
     assert query.unfiled(conn)["notes"] == []
+
+
+def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> None:
+    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key="AUTH").key
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic).key
+    for title in ("Yesterday", "Today"):
+        items.create_item(conn, kind="task", title=title, parent_key=story)
+    items.update_item(conn, "AUTH-3", test_status="green")
+    items.update_item(conn, "AUTH-3", status="done", at="2026-08-03T18:00:00")
+    items.update_item(conn, "AUTH-4", test_status="green")
+    items.update_item(conn, "AUTH-4", status="done", at="2026-08-04T09:00:00")
+
+    got = query.list_items(conn, done_on="2026-08-04")
+
+    assert [i.key for i in got] == ["AUTH-4"]
+
+
+def test_done_on_ignores_items_that_were_never_closed(
+    conn: sqlite3.Connection,
+) -> None:
+    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX")
+    assert query.list_items(conn, done_on="2026-08-04") == []

@@ -14,6 +14,8 @@ Use the CLI, not file reads. Every command takes `--json`.
     oni add --kind task --parent AUTH-3 --title "..." --actor agent:claude
     oni set AUTH-4 --status working --actor agent:claude
     oni search "session expiry" --json
+    oni brief --json                      what is due, moving, red, unfiled
+    oni digest --json                     what closed today, what needs a look
 
 Always pass `--actor agent:<name>` on mutations. Attribution is telemetry, and
 `oni` records who changed what.

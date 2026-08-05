@@ -1,0 +1,158 @@
+# Routines
+
+Four scheduled jobs, all optional, all local.
+
+| Agent | Schedule | Command |
+|---|---|---|
+| `morning-brief` | weekdays 07:00 | `oni brief --push` |
+| `evening-digest` | weekdays 18:00 | `oni digest --push` |
+| `markdown-export` | nightly 23:30 | `oni export --md --commit` |
+| `calendar` | always up | `oni serve-ics` |
+
+    oni install-agents                 # prints the four plists, writes nothing
+    oni install-agents --write         # writes them to ~/Library/LaunchAgents
+    launchctl bootstrap gui/$UID ~/Library/LaunchAgents/local.onigiri.calendar.plist
+    launchctl bootout   gui/$UID/local.onigiri.calendar
+
+launchd rather than cron: with the lid shut at 07:00 cron skips the job forever,
+while `StartCalendarInterval` fires on wake.
+
+## Configuration
+
+`$ONIGIRI_HOME/config.toml`, every key optional:
+
+```toml
+[ntfy]
+server = "https://ntfy.sh"   # or your own
+topic  = ""                  # no default; nothing is pushed without one
+cache  = false               # false on ntfy.sh, true when self-hosting — see below
+
+[ics]
+port = 8765
+```
+
+## Notifications
+
+`oni brief` and `oni digest` write a `note` row **before** they push. A dead
+ntfy server costs you a phone alert and never a record — the notification
+service is not the system of record, so `oni search` still finds every brief you
+have ever generated.
+
+ntfy topics are unauthenticated: anyone who knows the topic can read it. Use a
+long random name, or self-host. The default sends `Cache: no`, which turns off
+the server's 12-hour retention; there is nothing to gain from a copy on someone
+else's disk when the note is already yours.
+
+### `cache` inverts when you self-host
+
+`cache = false` is right for public ntfy.sh and wrong for a server you own. It
+is the one setting whose correct value flips with where the server lives:
+
+| Server | Set | Why |
+|---|---|---|
+| `https://ntfy.sh` | `cache = false` | Deliver and forget. The note is already yours; don't leave your day on someone else's disk. |
+| Self-hosted | `cache = true` | It's your disk. Retention is what gives the app scrollable history — and on iOS it is what makes the message arrive with a body at all. |
+
+**On iOS this is not cosmetic.** Apple only delivers push through APNs, which
+only ntfy.sh operates, so a self-hosted server needs `upstream-base-url:
+"https://ntfy.sh"` in its own config. That upstream carries a wake-up poll
+containing a topic hash and no message body — your brief never leaves your
+network. But it means the phone is *woken*, then **fetches the body from your
+server**. With `Cache: no` there is nothing stored to fetch, so the notification
+arrives without the brief in it, and nothing persists in the app's subscription
+list. The symptom looks like a formatting bug and is not one.
+
+A quick way to tell retention is working, against your own server:
+
+```bash
+curl -s "http://127.0.0.1:8090/<your-topic>/json?poll=1"
+```
+
+An empty result after a successful `oni brief --push` means `Cache: no` is still
+in play — set `cache = true`.
+
+### Reaching your own server from the same machine
+
+Point `[ntfy].server` at `http://127.0.0.1:<port>`, not the LAN address, when
+Onigiri and ntfy run on the same Mac. macOS 26 gates local-network access per
+executable and *silently blackholes* connections rather than refusing them, so a
+LAN address makes `oni brief --push` fail with an opaque `URLError: timed out`
+while `curl` from the same shell succeeds. Loopback is not subject to that gate.
+Your phone still uses the LAN address, via the server's own `base-url`.
+
+A push that fails is recorded as an event and shows up in that evening's digest
+under "Needs attention", alongside any task forced past a red test.
+
+## Calendar
+
+`oni serve-ics` binds `127.0.0.1` and renders the feed from the database on
+every request, so there is no file to go stale. Subscribe in Calendar.app:
+
+    File → New Calendar Subscription → http://127.0.0.1:8765/calendar.ics
+
+**Set Location to "On My Mac", not iCloud.** This is the one setting that decides
+whether the subscription works at all. An iCloud-located subscription is fetched
+by *Apple's servers*, not by this Mac — and `127.0.0.1` means nothing to them, so
+it fails silently: no error, no events, just an empty calendar that never
+refreshes. "On My Mac" makes this Mac do the fetching, which is the only way a
+loopback feed can work.
+
+The consequence is that **the calendar is Mac-only. Your iPhone cannot see it.**
+An iCloud subscription would sync to the phone but cannot reach loopback; a
+direct subscription on the phone would need this Mac reachable over the LAN,
+which `serve` refuses. That is the design working as intended, not a gap — for
+awareness away from the desk, use `oni brief --push`, which goes to your phone
+over ntfy.
+
+Set the refresh to 5 minutes. Subscribed calendars are read-only in Calendar.app,
+which is correct — this is a projection of the planning system, not a place to
+hand-edit. Items update in place rather than duplicating, because each event
+carries a stable `UID` derived from the item key and a `SEQUENCE` derived from
+its event count.
+
+**Google Calendar does not work this way, and the difference matters.** An "On My
+Mac" subscription fetches from this machine, so loopback is enough. Google
+fetches subscribed URLs *from Google's servers* — as does iCloud — where
+`127.0.0.1` means nothing. Reaching either would need a publicly routable URL,
+which puts your task titles on the open internet at a guessable address. `oni serve-ics` refuses a non-loopback bind for that reason. If you
+want it anyway, put an authenticated tunnel in front of it deliberately;
+Onigiri will not hand you a flag that quietly publishes.
+
+If you just want a file — to hand to some other calendar app, or to inspect —
+`oni export --ics` writes one to `$ONIGIRI_HOME/calendar.ics` (or a path you
+give it) instead of serving it.
+
+## Markdown export
+
+`oni export --md` writes a projection to `$ONIGIRI_HOME/export`:
+
+    index.md              every project, open and red counts, what is unfiled
+    projects/AUTH.md      one project's whole tree
+    notes/<slug>.md       one file per note
+
+Nothing reads these back. Deleting them is a rebuild, not data loss — regenerating
+produces byte-identical files, and files left behind by deleted rows are removed.
+
+`oni export --md DIR` writes somewhere else — and **takes ownership of `DIR`**.
+On every run it prunes `.md` files under `projects/` and `notes/` that this
+run did not just write, so that deleting the whole tree is a rebuild rather
+than data loss. That is safe only in a directory Onigiri already exported
+into. A non-empty `DIR` it has never touched before — a notes vault, an
+Obsidian folder, anything with a `notes/` subdirectory of its own — is
+**refused outright**, precisely because pruning it would delete files that
+were never Onigiri's. Point `--md` at an empty directory, or one it already
+owns; the first successful export marks it (a `.onigiri-export` file) and
+every run after that is safe. `DIR/index.md` is likewise only ever touched
+inside a directory Onigiri owns.
+
+`--commit` git-commits the destination, so it has to be a git repo. The
+default directory (`$ONIGIRI_HOME/export`, used when `--md` is given with no
+`DIR`) is git-initialized automatically the first time `--commit` is used —
+it is Onigiri's own directory, so nothing else could have set up a repo
+there. A directory you supply is never auto-initialized: `--commit` on a
+non-repo `DIR` still errors, telling you to `git init` it yourself or drop
+`--commit`.
+
+It will never be a repo Onigiri manages: exporting into a registered repo is
+refused outright. Repo to planner is a name; planner to repo is nothing
+(see [testing.md](testing.md) §6).

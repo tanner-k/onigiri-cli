@@ -21,6 +21,7 @@ def list_items(
     test_status: str | None = None,
     under: str | None = None,
     due_before: str | None = None,
+    done_on: str | None = None,
     limit: int = 200,
 ) -> list[Item]:
     """Filtered item list, ordered by priority then key."""
@@ -38,6 +39,11 @@ def list_items(
     if due_before:
         sql += " AND due IS NOT NULL AND due <= ?"
         params.append(due_before)
+    if done_on:
+        # done_at is YYYY-MM-DDTHH:MM:SS, so a date prefix is an exact day match.
+        # A date contains no LIKE wildcards, so there is nothing to escape.
+        sql += " AND done_at IS NOT NULL AND done_at LIKE ? || '%'"
+        params.append(done_on)
     if under:
         parent = items_mod.require_item(conn, under)
         sql += " AND path LIKE ? || '/%'"
