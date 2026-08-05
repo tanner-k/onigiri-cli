@@ -18,8 +18,8 @@ import sys
 from typing import Any
 
 from onigiri import (
-    brief, ci, config, db, docs, export, items, junit, keys, links, query, repos,
-    runner, search,
+    brief, ci, config, db, docs, export, ics, items, junit, keys, links, query,
+    repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -214,12 +214,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("triage", parents=[common], help="everything unfiled")
 
+    # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
+    # the default None, present-without-a-value gives the const "", and "" means
+    # "use the default path". Two flags instead of four. `--md` follows the same
+    # shape, so one `export` carries both projections.
     ex = sub.add_parser("export", parents=[common], help="write derived artifacts")
     ex.add_argument("--md", nargs="?", const="", default=None, metavar="DIR",
                     help="write the markdown projection; DIR defaults to"
                          " $ONIGIRI_HOME/export")
     ex.add_argument("--commit", action="store_true",
                     help="git-commit the markdown destination after writing")
+    ex.add_argument("--ics", nargs="?", const="", default=None, metavar="PATH",
+                    help="write the calendar; PATH defaults to $ONIGIRI_HOME/calendar.ics")
+
+    sv = sub.add_parser("serve-ics", parents=[common], help="serve the calendar on loopback")
+    sv.add_argument("--port", type=int, help="defaults to [ics].port in config.toml")
     return p
 
 
@@ -385,18 +394,35 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                       *(f"goal  {g.slug:<12} {g.title}" for g in out["goals"]),
                   ]))
         case "export":
+            # One subcommand, two independent projections: --md and --ics are
+            # each optional and may be given together.
             if args.commit and args.md is None:
                 print("error: --commit needs --md", file=sys.stderr)
                 return 2
-            if args.md is None:
-                print("error: nothing to export; pass --md", file=sys.stderr)
+            if args.md is None and args.ics is None:
+                print("error: nothing to export; pass --md or --ics", file=sys.stderr)
                 return 2
-            directory = pathlib.Path(args.md) if args.md else export.default_dir()
-            written = [str(p) for p in export.write_markdown(conn, directory)]
-            if args.commit:
-                sha = export.git_commit(directory, message=f"export {keys.now()[:10]}")
-                print(sha or "nothing to commit", file=sys.stderr)
+            written: list[str] = []
+            if args.md is not None:
+                directory = pathlib.Path(args.md) if args.md else export.default_dir()
+                written += [str(p) for p in export.write_markdown(conn, directory)]
+                if args.commit:
+                    sha = export.git_commit(directory, message=f"export {keys.now()[:10]}")
+                    print(sha or "nothing to commit", file=sys.stderr)
+            if args.ics is not None:
+                written.append(str(ics.write(conn, args.ics or None)))
             _emit(written, j, "\n".join(written))
+        case "serve-ics":
+            port = args.port if args.port is not None else config.load().ics_port
+            server = ics.serve(db_path=config.db_path(), port=port)
+            host, bound = server.server_address[:2]
+            print(f"serving http://{host}:{bound}{ics.CALENDAR_PATH}", file=sys.stderr)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
     return 0
 
 

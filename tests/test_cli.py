@@ -360,3 +360,24 @@ def test_digest_json_carries_the_note_and_no_push(capsys, home) -> None:
 def test_digest_rejects_a_malformed_date(capsys, home) -> None:
     assert run("digest", "--date", "the-4th") == 2
     assert "the-4th" in capsys.readouterr().err
+def test_export_ics_writes_the_file(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "out.ics"
+    assert cli.main(["export", "--ics", str(target)]) == 0
+    assert target.read_text(encoding="utf-8").startswith("BEGIN:VCALENDAR")
+    assert str(target) in capsys.readouterr().out
+
+
+def test_export_ics_with_no_path_uses_onigiri_home(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export", "--ics"]) == 0
+    assert (home / "calendar.ics").exists()
+
+
+def test_export_with_no_flag_is_a_user_error(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export"]) == 2
+    assert "nothing to export" in capsys.readouterr().err
