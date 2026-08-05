@@ -286,3 +286,60 @@ def test_a_goal_route_creates_a_goal_titled_from_the_first_segment(
     assert not goal.body.startswith("goal ")
     note = query.unfiled(conn)["notes"][0]
     assert note.body.startswith("goal ")
+
+
+def test_record_writes_where_it_was_told(tmp_path: Path) -> None:
+    dest = tmp_path / "inbox" / "2026-08-05T09-00-00.wav"
+
+    def runner(template: str, subs: dict[str, str], timeout: int) -> str:
+        Path(subs["audio"]).write_bytes(b"RIFFdata")
+        return ""
+
+    assert capture.record(dest, voice=config.Voice(), runner=runner) == dest
+    assert dest.read_bytes() == b"RIFFdata"
+
+
+def test_record_passes_the_runaway_guard_to_the_command(tmp_path: Path) -> None:
+    dest = tmp_path / "memo.wav"
+    seen: dict[str, str] = {}
+
+    def runner(template: str, subs: dict[str, str], timeout: int) -> str:
+        seen.update(subs)
+        Path(subs["audio"]).write_bytes(b"RIFF")
+        return ""
+
+    capture.record(dest, voice=config.Voice(record_seconds=42), runner=runner)
+    assert seen["seconds"] == "42"
+
+
+def test_record_keeps_a_file_left_by_an_interrupted_ffmpeg(tmp_path: Path) -> None:
+    # Ctrl-C leaves a complete recording and exit status 255. Throwing that
+    # away would lose a capture, which is the one thing this must never do.
+    dest = tmp_path / "memo.wav"
+
+    def runner(template: str, subs: dict[str, str], timeout: int) -> str:
+        Path(subs["audio"]).write_bytes(b"RIFFdata")
+        raise transcribe.TranscribeError("ffmpeg exited 255: Exiting normally")
+
+    assert capture.record(dest, voice=config.Voice(), runner=runner) == dest
+
+
+def test_record_reports_a_failure_that_left_no_audio(tmp_path: Path) -> None:
+    dest = tmp_path / "memo.wav"
+
+    def runner(template: str, subs: dict[str, str], timeout: int) -> str:
+        raise transcribe.TranscribeError("ffmpeg: not found")
+
+    with pytest.raises(capture.CaptureError, match="not found"):
+        capture.record(dest, voice=config.Voice(), runner=runner)
+
+
+def test_record_reports_a_failure_that_left_an_empty_file(tmp_path: Path) -> None:
+    dest = tmp_path / "memo.wav"
+
+    def runner(template: str, subs: dict[str, str], timeout: int) -> str:
+        Path(subs["audio"]).write_bytes(b"")
+        raise transcribe.TranscribeError("ffmpeg exited 1: no audio device")
+
+    with pytest.raises(capture.CaptureError, match="no audio device"):
+        capture.record(dest, voice=config.Voice(), runner=runner)

@@ -220,3 +220,38 @@ def capture(
         goal_slug=goal_slug,
         moved_to=_move(audio, "done"),
     )
+
+
+#: Grace on top of the runaway guard before the subprocess itself is killed.
+RECORD_GRACE_S = 30
+
+
+def record(
+    dest: Path,
+    *,
+    voice: config.Voice,
+    runner: Callable[..., str] = transcribe.run_cmd,
+) -> Path:
+    """Record from the microphone into ``dest``.
+
+    Recording runs until you stop it, with ``record_seconds`` as a runaway
+    guard so a forgotten session cannot fill the disk.
+
+    A nonzero exit that still left audio on disk is treated as success:
+    interrupting ``ffmpeg`` with Ctrl-C writes a complete file and returns 255,
+    and discarding that would lose a recording the user just made.
+
+    Raises:
+        CaptureError: the recorder failed and left no usable audio.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        runner(
+            voice.record,
+            {"audio": str(dest), "seconds": str(voice.record_seconds)},
+            voice.record_seconds + RECORD_GRACE_S,
+        )
+    except transcribe.TranscribeError as exc:
+        if not (dest.exists() and dest.stat().st_size > 0):
+            raise CaptureError(f"recording failed: {exc}") from exc
+    return dest
