@@ -11,6 +11,12 @@ from dataclasses import dataclass
 
 SNIPPET = "'[', ']', '…', 12"
 
+#: Column argument to FTS5's ``snippet()``. -1 means "the column with the most
+#: matches" rather than a fixed one: pinning it to ``body`` snippeted the wrong
+#: text for a query that matched only the title, which is most of them —
+#: titles are what people search for.
+BEST_COLUMN = -1
+
 
 @dataclass(frozen=True, slots=True)
 class SearchHit:
@@ -33,7 +39,8 @@ def search(
     hits: list[SearchHit] = []
     if want_items:
         rows = conn.execute(
-            f"SELECT key AS ident, title, snippet(item_fts, 1, {SNIPPET}) AS snip, rank"
+            f"SELECT key AS ident, title,"
+            f" snippet(item_fts, {BEST_COLUMN}, {SNIPPET}) AS snip, rank"
             " FROM item_fts WHERE item_fts MATCH ? ORDER BY rank LIMIT ?",
             (query, limit),
         ).fetchall()
@@ -43,7 +50,8 @@ def search(
         ]
     if want_notes:
         rows = conn.execute(
-            f"SELECT slug AS ident, title, snippet(note_fts, 1, {SNIPPET}) AS snip, rank"
+            f"SELECT slug AS ident, title,"
+            f" snippet(note_fts, {BEST_COLUMN}, {SNIPPET}) AS snip, rank"
             " FROM note_fts WHERE note_fts MATCH ? ORDER BY rank LIMIT ?",
             (query, limit),
         ).fetchall()

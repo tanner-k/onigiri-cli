@@ -39,6 +39,17 @@ def test_search_returns_a_snippet(conn: sqlite3.Connection) -> None:
     assert "[" in search.search(conn, "oauth")[0].snippet
 
 
+def test_search_snippets_a_title_only_item_match(conn: sqlite3.Connection) -> None:
+    """'Authentication' is in the title and nowhere in the body."""
+    _seed(conn)
+    assert "[Authentication]" in search.search(conn, "authentication")[0].snippet
+
+
+def test_search_snippets_a_title_only_note_match(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    assert "[design]" in search.search(conn, "design")[0].snippet
+
+
 def test_update_is_reflected(conn: sqlite3.Connection) -> None:
     _seed(conn)
     items.update_item(conn, "AUTH", body="now about SAML", at=NOW)
