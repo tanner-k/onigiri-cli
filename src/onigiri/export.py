@@ -29,6 +29,13 @@ GIT_TIMEOUT = 30  # seconds; every git call here is local
 #: removed from these and from nowhere else, so a hand-written README survives.
 MANAGED: tuple[str, ...] = ("projects", "notes")
 
+#: Presence of this file in a directory means Onigiri already owns it: a prior
+#: export ran there, so pruning ``MANAGED`` subdirectories on future runs is
+#: expected rather than surprising. A directory without it is somebody else's —
+#: a notes vault, an Obsidian folder — and a `.md`-pruning tool has no business
+#: guessing that it may write there.
+OWNERSHIP_MARKER = ".onigiri-export"
+
 
 class ExportError(Exception):
     """The export cannot be written where it was asked to go."""
@@ -55,6 +62,31 @@ def _guard(conn: sqlite3.Connection, directory: Path) -> None:
                 f" repo it tests — a status in two places is a status that"
                 f" disagrees with itself."
             )
+
+
+def _check_ownership(target: Path) -> None:
+    """Refuse a non-empty directory this module does not already own.
+
+    Raises:
+        ExportError: ``target`` exists, is non-empty, and carries no
+            :data:`OWNERSHIP_MARKER`. Writing anyway would prune ``.md`` files
+            under ``projects/`` and ``notes/`` inside someone else's directory —
+            a notes vault most of all, since ``notes/`` is one of the most
+            common subdirectory names there is.
+    """
+    if not target.exists() or (target / OWNERSHIP_MARKER).exists():
+        return
+    # Dotfiles don't count: a freshly `git init`-ed destination for --commit has
+    # nothing in it but `.git`, and that is not a reason to refuse.
+    visible = [p for p in target.iterdir() if not p.name.startswith(".")]
+    if visible:
+        raise ExportError(
+            f"refusing to export into {target}: it is not empty and Onigiri has"
+            f" not exported there before. Onigiri prunes .md files under"
+            f" projects/ and notes/ in a directory it owns — pointed at your"
+            f" own files, that is data loss. Point --md at an empty directory,"
+            f" or one Onigiri already exported into."
+        )
 
 
 def _flag(item: Item) -> str:
@@ -144,11 +176,15 @@ def write_markdown(
         Every file written, sorted.
 
     Raises:
-        ExportError: the destination is a managed repo, or inside one.
+        ExportError: the destination is a managed repo, or inside one, or is a
+            non-empty directory Onigiri does not already own.
     """
     target = Path(directory) if directory is not None else default_dir()
     _guard(conn, target)
+    _check_ownership(target)
 
+    target.mkdir(parents=True, exist_ok=True)
+    (target / OWNERSHIP_MARKER).touch()
     for name in MANAGED:
         (target / name).mkdir(parents=True, exist_ok=True)
 
@@ -179,6 +215,19 @@ def write_markdown(
                 stale.unlink()
 
     return sorted(written)
+
+
+def git_init(directory: Path) -> None:
+    """Initialize ``directory`` as a git repository.
+
+    Only ever called on :func:`default_dir` — Onigiri's own export directory,
+    where nothing else could have set up a repo, so doing it here is not
+    presumptuous. A user-supplied ``DIR`` never reaches this: :func:`git_commit`
+    keeps refusing those with its existing error, which is correct for a
+    directory that belongs to the user.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    _git(directory, "init", "--quiet")
 
 
 def _git(directory: Path, *args: str) -> subprocess.CompletedProcess[str]:

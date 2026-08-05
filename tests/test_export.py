@@ -138,11 +138,36 @@ def test_a_file_outside_the_managed_directories_survives(
     conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
     target = tmp_path / "out"
+    # write_markdown first, establishing ownership (the marker) — only then is
+    # planting a foreign file into an Onigiri-owned directory the scenario this
+    # test means to cover, rather than a directory nobody has claimed yet.
     export.write_markdown(conn, target, at="2026-08-04T18:00:00")
     handwritten = target / "README.md"
     handwritten.write_text("mine", encoding="utf-8")
     export.write_markdown(conn, target, at="2026-08-04T18:00:00")
     assert handwritten.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_non_empty_unmarked_directory_is_refused(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """The Critical fix: Onigiri must not prune .md files in a directory it has
+    never exported into before — a notes vault most of all, since `notes/` is
+    among the most common subdirectory names a markdown vault has."""
+    target = tmp_path / "vault"
+    (target / "notes").mkdir(parents=True)
+    (target / "notes" / "2026-standup.md").write_text("mine", encoding="utf-8")
+    (target / "projects").mkdir()
+    (target / "projects" / "roadmap.md").write_text("mine too", encoding="utf-8")
+    (target / "README.md").write_text("also mine", encoding="utf-8")
+
+    with pytest.raises(export.ExportError, match="not empty"):
+        export.write_markdown(conn, target, at="2026-08-04T18:00:00")
+
+    assert (target / "notes" / "2026-standup.md").read_text(encoding="utf-8") == "mine"
+    assert (target / "projects" / "roadmap.md").read_text(encoding="utf-8") == "mine too"
+    assert (target / "README.md").read_text(encoding="utf-8") == "also mine"
+    assert not (target / "index.md").exists()
 
 
 def test_writing_into_a_managed_repo_is_refused(
