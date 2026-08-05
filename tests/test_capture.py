@@ -54,3 +54,11 @@ def test_an_unrecognised_folder_falls_back_to_the_prefix(tmp_path: Path) -> None
 def test_a_prefix_that_is_the_whole_transcript_leaves_empty_text(tmp_path: Path) -> None:
     audio = tmp_path / "memo.wav"
     assert capture.route(audio, "todo", prefixes=PREFIXES) == ("task", "")
+
+
+def test_a_prefix_does_not_match_inside_a_longer_word(tmp_path: Path) -> None:
+    # The word-boundary guard ensures "todo" does not match in "todoist".
+    # Without the `rest[0].isspace()` check, a naive `startswith` would match.
+    audio = tmp_path / "memo.wav"
+    assert capture.route(audio, "todoist is down", prefixes=PREFIXES) == (
+        "task", "todoist is down")
