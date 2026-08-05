@@ -1,3 +1,5 @@
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -62,3 +64,186 @@ def test_a_prefix_does_not_match_inside_a_longer_word(tmp_path: Path) -> None:
     audio = tmp_path / "memo.wav"
     assert capture.route(audio, "todoist is down", prefixes=PREFIXES) == (
         "task", "todoist is down")
+
+
+def _stub(text: str) -> Callable[..., transcribe.Transcript]:
+    """A transcriber that returns fixed text without running anything."""
+
+    def transcriber(
+        audio: Path, *, voice: config.Voice, runner: object = None
+    ) -> transcribe.Transcript:
+        return transcribe.Transcript(text=text)
+
+    return transcriber
+
+
+def _boom(message: str = "backend died") -> Callable[..., transcribe.Transcript]:
+    def transcriber(
+        audio: Path, *, voice: config.Voice, runner: object = None
+    ) -> transcribe.Transcript:
+        raise transcribe.TranscribeError(message)
+
+    return transcriber
+
+
+def _audio(tmp_path: Path, name: str = "memo.wav", folder: str = "inbox") -> Path:
+    directory = tmp_path / folder
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    path.write_bytes(b"RIFF")
+    return path
+
+
+def test_a_memo_becomes_unfiled_tasks_and_a_transcript_note(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(), actor="voice",
+        at="2026-08-05T09:00:00",
+        transcriber=_stub("wash the car, mow the lawn"),
+    )
+    assert result.kind == "task"
+    assert result.item_keys == ("INBOX-1", "INBOX-2")
+    unfiled = query.unfiled(conn)
+    assert [i.title for i in unfiled["items"]] == ["wash the car", "mow the lawn"]
+    assert [i.parent_id for i in unfiled["items"]] == [None, None]
+    notes = unfiled["notes"]
+    assert len(notes) == 1
+    assert notes[0].slug == result.note_slug
+    assert notes[0].body == "wash the car, mow the lawn"
+    assert notes[0].kind == "transcript"
+
+
+def test_captured_items_are_linked_to_their_transcript(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(), transcriber=_stub("wash the car"),
+    )
+    found = links.links_for(conn, result.note_slug, predicate="documents")
+    assert len(found) == 1
+
+
+def test_no_project_row_is_created_for_the_inbox_namespace(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    capture.capture(conn, audio, voice=config.Voice(), transcriber=_stub("wash the car"))
+    assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX'").fetchone() is None
+    assert query.list_items(conn, kind="project") == []
+
+
+def test_an_events_folder_stamps_the_item_type(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path, folder="inbox/events")
+    result = capture.capture(
+        conn, audio, voice=config.Voice(), transcriber=_stub("dentist on Thursday"),
+    )
+    assert result.kind == "event"
+    item = query.list_items(conn)[0]
+    assert item.type == "event"
+    assert item.due is None  # spoken dates are not parsed
+
+
+def test_a_note_route_creates_only_the_note(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(),
+        transcriber=_stub("note to self the API is flaky and slow"),
+    )
+    assert result.kind == "note"
+    assert result.item_keys == ()
+    assert query.list_items(conn) == []
+    # The note body is the raw transcript, prefix included — it is the record
+    # of what was said. Only titles and items get the routing word stripped.
+    note = query.unfiled(conn)["notes"][0]
+    assert note.body == "note to self the API is flaky and slow"
+    assert note.title == "the API is flaky and slow"
+
+
+def test_a_goal_route_creates_a_goal_titled_from_the_first_segment(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(),
+        transcriber=_stub("goal ship the release, then take a week off"),
+    )
+    assert result.kind == "goal"
+    assert result.goal_slug is not None
+    goal = query.unfiled(conn)["goals"][0]
+    assert goal.title == "ship the release"
+    assert "take a week off" in goal.body
+
+
+def test_the_audio_moves_to_done_on_success(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(), transcriber=_stub("wash the car"))
+    assert not audio.exists()
+    assert result.moved_to == audio.parent / "done" / "memo.wav"
+    assert result.moved_to.exists()
+
+
+def test_a_transcription_failure_moves_the_audio_to_failed_and_writes_nothing(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    with pytest.raises(capture.CaptureError, match="backend died"):
+        capture.capture(conn, audio, voice=config.Voice(), transcriber=_boom())
+    assert (audio.parent / "failed" / "memo.wav").exists()
+    assert not audio.exists()
+    assert query.list_items(conn) == []
+    assert query.unfiled(conn)["notes"] == []
+
+
+def test_an_empty_transcript_moves_to_failed(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    with pytest.raises(capture.CaptureError, match="no speech"):
+        capture.capture(conn, audio, voice=config.Voice(), transcriber=_stub("   "))
+    assert (audio.parent / "failed" / "memo.wav").exists()
+    assert query.unfiled(conn)["notes"] == []
+
+
+def test_every_segment_too_short_is_a_success_with_no_items(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    audio = _audio(tmp_path)
+    result = capture.capture(
+        conn, audio, voice=config.Voice(), transcriber=_stub("ok. sure. yes."))
+    assert result.item_keys == ()
+    assert result.moved_to.parent.name == "done"
+    # The transcript is still kept — nothing spoken is ever lost.
+    assert query.unfiled(conn)["notes"][0].body == "ok. sure. yes."
+
+
+def test_moving_never_overwrites_an_earlier_capture(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    first = _audio(tmp_path)
+    capture.capture(conn, first, voice=config.Voice(), transcriber=_stub("wash the car"))
+    second = _audio(tmp_path)  # same name, dropped again
+    result = capture.capture(
+        conn, second, voice=config.Voice(), transcriber=_stub("mow the lawn"))
+    done = sorted(p.name for p in (tmp_path / "inbox" / "done").iterdir())
+    assert done == ["memo-2.wav", "memo.wav"]
+    assert result.moved_to.name == "memo-2.wav"
+
+
+def test_a_missing_file_is_a_clear_error(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    with pytest.raises(capture.CaptureError, match="no such file"):
+        capture.capture(
+            conn, tmp_path / "gone.wav", voice=config.Voice(),
+            transcriber=_stub("x"),
+        )

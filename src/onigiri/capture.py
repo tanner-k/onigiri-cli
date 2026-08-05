@@ -8,7 +8,12 @@ attributable to a specific stage.
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+from onigiri import config, docs, items, keys, links, segment, transcribe
 
 #: Drop-folder name to capture kind. A bare `inbox/` routes by spoken prefix.
 FOLDERS: dict[str, str] = {
@@ -54,3 +59,135 @@ def route(
             break
     folder = FOLDERS.get(audio.parent.name.lower())
     return (folder or spoken or "task"), body
+
+
+#: Longest note title taken from a transcript before it is cut.
+TITLE_CHARS = 60
+
+
+@dataclass(frozen=True, slots=True)
+class Result:
+    """What one capture produced."""
+
+    audio: Path
+    kind: str
+    note_slug: str
+    item_keys: tuple[str, ...]
+    goal_slug: str | None
+    moved_to: Path
+
+
+def _move(audio: Path, folder: str) -> Path:
+    """Move ``audio`` into a sibling folder without ever overwriting.
+
+    Audio is never deleted, and a re-dropped file with a colliding name is
+    parked beside its predecessor rather than on top of it.
+    """
+    destination = audio.parent / folder
+    destination.mkdir(parents=True, exist_ok=True)
+    target = destination / audio.name
+    n = 1
+    while target.exists():
+        n += 1
+        target = destination / f"{audio.stem}-{n}{audio.suffix}"
+    audio.rename(target)
+    return target
+
+
+def _note_title(text: str, audio: Path) -> str:
+    """A scannable title for the transcript note."""
+    head = " ".join(text.split())[:TITLE_CHARS].strip()
+    return head or f"capture {audio.stem}"
+
+
+def capture(
+    conn: sqlite3.Connection,
+    audio: Path,
+    *,
+    voice: config.Voice,
+    actor: str = "human",
+    at: str | None = None,
+    transcriber: Callable[..., transcribe.Transcript] = transcribe.transcribe,
+) -> Result:
+    """Transcribe one recording and file what it said.
+
+    Nothing is written to the database until transcription has succeeded, so a
+    failed capture leaves the store byte-identical and the audio in ``failed/``.
+
+    Args:
+        conn: Open connection.
+        audio: The recording. Moved to ``done/`` or ``failed/`` before return.
+        voice: Backend, segmentation, and routing settings.
+        actor: Attribution for every event written.
+        at: Injected clock.
+        transcriber: Injected so no test needs a model.
+
+    Returns:
+        What was created, and where the audio ended up.
+
+    Raises:
+        CaptureError: the file is missing, the backend failed, or the
+            transcript held no speech.
+    """
+    audio = Path(audio)
+    if not audio.is_file():
+        raise CaptureError(f"{audio}: no such file")
+    ts = at or keys.now()
+
+    try:
+        transcript = transcriber(audio, voice=voice)
+        text = transcript.text.strip()
+        if not text:
+            raise transcribe.TranscribeError("no speech in the recording")
+    except transcribe.TranscribeError as exc:
+        kept = _move(audio, "failed")
+        raise CaptureError(f"{audio.name}: {exc} — audio kept at {kept}") from exc
+
+    kind, body = route(audio, text, prefixes=voice.prefixes)
+    note = docs.create_note(
+        conn,
+        title=_note_title(body or text, audio),
+        body=text,
+        kind="transcript",
+        actor=actor,
+        at=ts,
+    )
+
+    item_keys: tuple[str, ...] = ()
+    goal_slug: str | None = None
+    pieces = segment.segment(body, voice.min_words)
+
+    if kind in ("task", "event"):
+        keys_out: list[str] = []
+        for piece in pieces:
+            item = items.create_item(
+                conn,
+                kind="task",
+                title=piece,
+                project_slug=voice.project,
+                type="event" if kind == "event" else None,
+                actor=actor,
+                at=ts,
+            )
+            links.create_link(conn, note.slug, "documents", item.key, at=ts)
+            keys_out.append(item.key)
+        item_keys = tuple(keys_out)
+    elif kind == "goal":
+        goal = docs.create_goal(
+            conn,
+            title=pieces[0] if pieces else _note_title(body, audio),
+            body=body,
+            actor=actor,
+            at=ts,
+        )
+        links.create_link(conn, note.slug, "documents", goal.slug, at=ts)
+        goal_slug = goal.slug
+
+    return Result(
+        audio=audio,
+        kind=kind,
+        note_slug=note.slug,
+        item_keys=item_keys,
+        goal_slug=goal_slug,
+        moved_to=_move(audio, "done"),
+    )
