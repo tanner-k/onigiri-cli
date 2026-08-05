@@ -301,6 +301,26 @@ def test_brief_rejects_a_bad_date(capsys, home) -> None:
     assert "error:" in capsys.readouterr().err
 
 
+def test_export_md_writes_the_projection(capsys, home, tmp_path) -> None:
+    target = tmp_path / "vault"
+    assert run("export", "--md", str(target)) == 0
+    assert (target / "index.md").exists()
+    assert str(target / "index.md") in capsys.readouterr().out
+
+
+def test_export_commit_without_md_is_a_user_error(capsys, home) -> None:
+    assert run("export", "--commit") == 2
+    assert "--commit needs --md" in capsys.readouterr().err
+
+
+def test_export_md_into_a_managed_repo_exits_two(capsys, home, tmp_path) -> None:
+    code = tmp_path / "code"
+    code.mkdir()
+    assert run("repo", "add", str(code)) == 0
+    assert run("export", "--md", str(code)) == 2
+    assert "managed repo" in capsys.readouterr().err
+
+
 def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     # No config.toml exists, so there is no topic: the push fails and the
     # brief is still in the database.
