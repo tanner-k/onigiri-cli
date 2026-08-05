@@ -16,6 +16,8 @@ Use the CLI, not file reads. Every command takes `--json`.
     oni search "session expiry" --json
     oni brief --json                      what is due, moving, red, unfiled
     oni digest --json                     what closed today, what needs a look
+    oni capture memo.wav --json           voice memo → unfiled rows
+    oni doctor --json                     what is installed, what is missing
 
 Always pass `--actor agent:<name>` on mutations. Attribution is telemetry, and
 `oni` records who changed what.

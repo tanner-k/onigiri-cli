@@ -27,7 +27,7 @@ notes, goals, and links between any of them.
 
 ## Status
 
-Core (schema + CLI), the test gate, and the routines. Voice capture, the web UI,
+Core (schema + CLI), the test gate, the routines, and voice capture. The web UI
 and charts are separate plans.
 
 ## Routines
@@ -66,3 +66,12 @@ Overriding is possible and recorded:
 The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a
 managed repo has to satisfy.
+
+## Voice
+
+    oni capture memo.wav       # transcribe and file as unfiled rows
+    oni capture                # record from the mic first
+    oni doctor                 # what is installed, what is missing
+
+Backends are config command strings, so swapping one is an edit, not a code
+change. See [docs/voice.md](docs/voice.md).
