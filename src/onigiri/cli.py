@@ -16,7 +16,7 @@ import sys
 from typing import Any
 
 from onigiri import (
-    ci, config, db, docs, items, junit, links, query, repos, runner, search,
+    ci, config, db, docs, ics, items, junit, links, query, repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -189,6 +189,16 @@ def _build_parser() -> argparse.ArgumentParser:
                     help=f"JUnit artifact name (default: {ci.ARTIFACT_NAME})")
 
     sub.add_parser("triage", parents=[common], help="everything unfiled")
+
+    # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
+    # the default None, present-without-a-value gives the const "", and "" means
+    # "use the default path". Two flags instead of four.
+    ex = sub.add_parser("export", parents=[common], help="write derived artifacts")
+    ex.add_argument("--ics", nargs="?", const="", default=None, metavar="PATH",
+                    help="write the calendar; PATH defaults to $ONIGIRI_HOME/calendar.ics")
+
+    sv = sub.add_parser("serve-ics", parents=[common], help="serve the calendar on loopback")
+    sv.add_argument("--port", type=int, help="defaults to [ics].port in config.toml")
     return p
 
 
@@ -333,6 +343,23 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                       *(f"note  {n.slug:<12} {n.title}" for n in out["notes"]),
                       *(f"goal  {g.slug:<12} {g.title}" for g in out["goals"]),
                   ]))
+        case "export":
+            if args.ics is None:
+                print("error: nothing to export; pass --ics", file=sys.stderr)
+                return 2
+            written = [str(ics.write(conn, args.ics or None))]
+            _emit(written, j, "\n".join(written))
+        case "serve-ics":
+            port = args.port if args.port is not None else config.load().ics_port
+            server = ics.serve(db_path=config.db_path(), port=port)
+            host, bound = server.server_address[:2]
+            print(f"serving http://{host}:{bound}{ics.CALENDAR_PATH}", file=sys.stderr)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
     return 0
 
 

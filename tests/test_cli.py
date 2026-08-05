@@ -270,3 +270,26 @@ def test_sync_ci_without_gh_exits_2(home, capsys, tmp_path, monkeypatch) -> None
 
 def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
+
+
+def test_export_ics_writes_the_file(
+    capsys: pytest.CaptureFixture[str], home, tmp_path
+) -> None:
+    target = tmp_path / "out.ics"
+    assert cli.main(["export", "--ics", str(target)]) == 0
+    assert target.read_text(encoding="utf-8").startswith("BEGIN:VCALENDAR")
+    assert str(target) in capsys.readouterr().out
+
+
+def test_export_ics_with_no_path_uses_onigiri_home(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export", "--ics"]) == 0
+    assert (home / "calendar.ics").exists()
+
+
+def test_export_with_no_flag_is_a_user_error(
+    capsys: pytest.CaptureFixture[str], home
+) -> None:
+    assert cli.main(["export"]) == 2
+    assert "nothing to export" in capsys.readouterr().err
