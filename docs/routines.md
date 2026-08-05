@@ -90,17 +90,31 @@ every request, so there is no file to go stale. Subscribe in Calendar.app:
 
     File → New Calendar Subscription → http://127.0.0.1:8765/calendar.ics
 
+**Set Location to "On My Mac", not iCloud.** This is the one setting that decides
+whether the subscription works at all. An iCloud-located subscription is fetched
+by *Apple's servers*, not by this Mac — and `127.0.0.1` means nothing to them, so
+it fails silently: no error, no events, just an empty calendar that never
+refreshes. "On My Mac" makes this Mac do the fetching, which is the only way a
+loopback feed can work.
+
+The consequence is that **the calendar is Mac-only. Your iPhone cannot see it.**
+An iCloud subscription would sync to the phone but cannot reach loopback; a
+direct subscription on the phone would need this Mac reachable over the LAN,
+which `serve` refuses. That is the design working as intended, not a gap — for
+awareness away from the desk, use `oni brief --push`, which goes to your phone
+over ntfy.
+
 Set the refresh to 5 minutes. Subscribed calendars are read-only in Calendar.app,
 which is correct — this is a projection of the planning system, not a place to
 hand-edit. Items update in place rather than duplicating, because each event
 carries a stable `UID` derived from the item key and a `SEQUENCE` derived from
 its event count.
 
-**Google Calendar does not work this way, and the difference matters.** Apple
-fetches from this machine, so loopback is enough. Google fetches subscribed URLs
-*from Google's servers*, where `127.0.0.1` means nothing — it needs a publicly
-reachable URL, which puts your task titles on the open internet at a guessable
-address. `oni serve-ics` refuses a non-loopback bind for that reason. If you
+**Google Calendar does not work this way, and the difference matters.** An "On My
+Mac" subscription fetches from this machine, so loopback is enough. Google
+fetches subscribed URLs *from Google's servers* — as does iCloud — where
+`127.0.0.1` means nothing. Reaching either would need a publicly routable URL,
+which puts your task titles on the open internet at a guessable address. `oni serve-ics` refuses a non-loopback bind for that reason. If you
 want it anyway, put an authenticated tunnel in front of it deliberately;
 Onigiri will not hand you a flag that quietly publishes.
 
