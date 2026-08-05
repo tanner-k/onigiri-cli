@@ -91,13 +91,19 @@ def push(
             error=f"refusing ntfy server scheme {scheme!r}; must be http or https",
         )
 
-    request = _build_request(text, settings, title)
     try:
+        request = _build_request(text, settings, title)
         with opener(request, timeout=timeout) as response:
             return PushResult(ok=True, status=getattr(response, "status", None))
     except urllib.error.HTTPError as exc:
         return PushResult(ok=False, status=exc.code, error=f"ntfy returned {exc.code}")
-    except (OSError, ValueError) as exc:
+    except Exception as exc:  # noqa: BLE001
         # URLError, TimeoutError, and socket errors are all OSError subclasses;
-        # urlopen raises ValueError on a URL it cannot parse.
+        # urlopen raises ValueError on a URL it cannot parse. But request
+        # construction can also raise things that are neither (e.g.
+        # http.client.InvalidURL on a control character in the topic), and the
+        # caller must not depend on a never-raises contract holding for one
+        # narrow tuple of exception types. This runs from an unattended
+        # launchd job: a malformed config value must come back as a recorded
+        # failure, never a traceback nobody reads.
         return PushResult(ok=False, error=f"{type(exc).__name__}: {exc}")

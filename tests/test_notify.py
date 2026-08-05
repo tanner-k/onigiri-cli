@@ -1,4 +1,5 @@
 import dataclasses
+import http.client
 import urllib.error
 from typing import Any
 
@@ -159,6 +160,34 @@ def test_timeout_is_a_result_not_a_crash() -> None:
     result = notify.push("x", settings=SETTINGS, opener=opener)
     assert result.ok is False
     assert result.error is not None
+
+
+def test_topic_with_control_character_returns_a_result_instead_of_raising() -> None:
+    # A stray newline pasted into config.toml survives Request() construction
+    # unscathed (urllib does not validate the path), but the real http.client
+    # raises InvalidURL from inside putrequest() when the request is actually
+    # sent -- i.e. from inside the opener call. InvalidURL is an HTTPException,
+    # which is neither an OSError nor a ValueError, so the fake opener stands
+    # in for that real failure here.
+    opener = _Opener(raises=http.client.InvalidURL("URL can't contain control characters"))
+    settings = config.Settings(
+        ntfy_server="https://ntfy.example.invalid", ntfy_topic="topic\nwith-newline"
+    )
+    result = notify.push("x", settings=settings, opener=opener)
+    assert result.ok is False
+    assert result.error is not None
+    assert opener.calls == 1
+
+
+def test_malformed_ipv6_server_returns_a_result_instead_of_raising() -> None:
+    # Passes the scheme guard but the Request constructor raises ValueError
+    # on the unbalanced IPv6 literal before any opener call is made.
+    opener = _Opener()
+    settings = config.Settings(ntfy_server="https://[::1", ntfy_topic="t")
+    result = notify.push("x", settings=settings, opener=opener)
+    assert result.ok is False
+    assert result.error is not None
+    assert opener.calls == 0
 
 
 def test_push_result_is_frozen() -> None:
