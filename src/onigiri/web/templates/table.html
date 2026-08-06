@@ -13,6 +13,10 @@
     <button type="submit">Filter</button>
   </form>
 
+  {% if results_capped %}
+    <p class="notice">Results capped at {{ search_limit }} items. Refine filters to narrow further.</p>
+  {% endif %}
+
   <table class="table">
     <thead>
       <tr>
@@ -39,7 +43,11 @@
       {% else %}
         <tr>
           <td colspan="{{ columns | length }}" class="empty-state">
-            No items match these filters.
+            {% if unknown_under_key %}
+              No item with key '{{ unknown_under_key }}'.
+            {% else %}
+              No items match these filters.
+            {% endif %}
           </td>
         </tr>
       {% endfor %}

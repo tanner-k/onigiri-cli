@@ -142,15 +142,36 @@ def test_q_combines_with_a_filter(client: TestClient, store: sqlite3.Connection)
 def test_q_narrows_by_kind_label_and_under(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    # Exercises every branch of the search-results narrowing path at once:
-    # kind, label, and under all applied on top of a search hit.
+    """Exercises every branch of the search-results narrowing path at once.
+
+    Kind, label, and under all reject candidates correctly. Seeds two items
+    matching the search text but differing in kind, label, and parent.
+    """
+    # Setup: Create a second story in the first tree with a task that matches "implement",
+    # but differs in label and parent from k["t2"].
     k = _tree(store)
+    s2 = items.create_item(store, kind="story", title="Config", parent_key=k["e"], at=NOW).key
+    t3 = items.create_item(store, kind="task", title="Implement config", parent_key=s2, at=NOW).key
+
+    # The matching task: under k["s"], kind=task, has "urgent" label
     labels.attach(store, k["t2"], "urgent")
-    body = client.get(
-        "/table",
-        params={"q": "implement", "kind": "task", "label": "urgent", "under": k["s"]},
-    ).text
-    assert k["t2"] in body
+
+    # Filter by kind: both k["t2"] and t3 are kind=task, so this filter is satisfied for both
+    # Now test with a non-matching kind to verify filtering works
+    body = client.get("/table", params={"q": "implement", "kind": "story"}).text
+    assert k["t2"] not in body and t3 not in body
+
+    # Filter by label: only k["t2"] has "urgent"
+    labels.attach(store, t3, "urgent")
+    body = client.get("/table", params={"q": "implement", "label": "urgent"}).text
+    # Both have "urgent" now, so both should appear. Let's use a different label for filtering.
+    labels.attach(store, k["t2"], "critical")
+    body = client.get("/table", params={"q": "implement", "label": "critical"}).text
+    assert k["t2"] in body and t3 not in body
+
+    # Filter by under: only k["t2"] is under k["s"], t3 is under s2
+    body = client.get("/table", params={"q": "implement", "under": k["s"]}).text
+    assert k["t2"] in body and t3 not in body
 
 
 def test_an_unknown_sort_value_does_not_500(
@@ -184,3 +205,13 @@ def test_a_hostile_title_is_escaped(client: TestClient, store: sqlite3.Connectio
     body = client.get("/table").text
     assert "<script>alert(1)</script>" not in body
     assert "&lt;script&gt;" in body
+
+
+def test_an_unknown_under_filter_returns_200_with_empty_state(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A typo in the under filter should show empty results, not 500."""
+    _tree(store)
+    response = client.get("/table", params={"under": "NOPE-9"})
+    assert response.status_code == 200
+    assert "No item with key 'NOPE-9'" in response.text

@@ -116,19 +116,36 @@ def table(
     the filtering, so the route does none of its own. With ``q``, results
     come from ``search.search`` (item hits only; notes are Task 7's view) and
     the other filters narrow that list in :func:`_narrow`.
+
+    If an unknown item key is passed in the ``under`` filter, render the table
+    empty with a message naming the unknown key.
     """
-    if q:
-        hits = search.search(conn, q, want_notes=False)
-        found = (items_mod.get_item(conn, hit.ident) for hit in hits)
-        candidates = [it for it in found if it is not None]
-        matched = _narrow(
-            conn, candidates, status=status, kind=kind, test_status=test,
-            label=label, under=under,
-        )
-    else:
-        matched = query.list_items(
-            conn, status=status, kind=kind, test_status=test, under=under, label=label,
-        )
+    unknown_under_key: str | None = None
+    results_capped: bool = False
+    search_limit: int = 20
+    try:
+        if q:
+            hits = search.search(conn, q, want_notes=False, limit=search_limit)
+            found = (items_mod.get_item(conn, hit.ident) for hit in hits)
+            candidates = [it for it in found if it is not None]
+            matched = _narrow(
+                conn, candidates, status=status, kind=kind, test_status=test,
+                label=label, under=under,
+            )
+            # ponytail: results_capped tells the template to show a limit message.
+            # If we got exactly search_limit items, there might be more results.
+            results_capped = len(hits) == search_limit
+        else:
+            matched = query.list_items(
+                conn, status=status, kind=kind, test_status=test, under=under, label=label,
+            )
+    except KeyError as e:
+        # If under= references a non-existent item, show empty results.
+        if "no item with key" in str(e):
+            unknown_under_key = under
+            matched = []
+        else:
+            raise
 
     # ponytail: one labels query per row. Fine at the 200-row ceiling
     # list_items already caps at — each is a sub-millisecond indexed lookup
@@ -164,5 +181,8 @@ def table(
             "label": label,
             "test": test,
             "under": under,
+            "unknown_under_key": unknown_under_key,
+            "results_capped": results_capped,
+            "search_limit": search_limit,
         },
     )
