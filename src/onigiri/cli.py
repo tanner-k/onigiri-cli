@@ -19,7 +19,7 @@ from typing import Any
 
 from onigiri import (
     agents, brief, capture, ci, config, db, docs, export, ics, items, junit, keys,
-    links, query, repos, runner, search, transcribe,
+    labels, links, query, repos, runner, search, transcribe,
 )
 from onigiri.models import Item, Repo
 
@@ -136,6 +136,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--kind", choices=items.KINDS)
     ls.add_argument("--test", dest="test_status", choices=("none", "red", "green"))
     ls.add_argument("--under")
+    ls.add_argument("--label")
 
     tree = sub.add_parser("tree", parents=[common], help="indented subtree")
     tree.add_argument("key")
@@ -192,6 +193,12 @@ def _build_parser() -> argparse.ArgumentParser:
     lf = sub.add_parser("links", parents=[common], help="links touching a record")
     lf.add_argument("ident")
     lf.add_argument("--predicate", choices=links.PREDICATES)
+
+    lab = sub.add_parser(
+        "label", parents=[common],
+        help="attach or remove labels: oni label AUTH-1 +bug -wip")
+    lab.add_argument("ident", help="item key or note slug")
+    lab.add_argument("changes", nargs="+", metavar="+NAME|-NAME")
 
     # No parents=[common]: a subparser's own --json default would clobber the
     # global one, and `oni --json test KEY` is how an agent calls this.
@@ -350,7 +357,8 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 _emit(_d(it), j, _line(it))
         case "ls":
             found = query.list_items(conn, status=args.status, kind=args.kind,
-                                     test_status=args.test_status, under=args.under)
+                                     test_status=args.test_status, under=args.under,
+                                     label=args.label)
             _emit(_d(found), j, "\n".join(_line(i) for i in found))
         case "tree":
             rows = query.tree(conn, args.key, args.depth)
@@ -405,6 +413,19 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(_d(found), j,
                   "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
                             f"{x.dst_type}:{x.dst_id}" for x in found))
+        case "label":
+            for change in args.changes:
+                if change.startswith("+"):
+                    labels.attach(conn, args.ident, change[1:], actor=args.actor)
+                elif change.startswith("-"):
+                    labels.detach(conn, args.ident, change[1:], actor=args.actor)
+                else:
+                    raise ValueError(
+                        f"{change!r}: each change must start with + or -")
+            current = labels.for_ident(conn, args.ident)
+            _emit(_d(current), args.json,
+                  f"{args.ident}: {' '.join(lb.name for lb in current) or '(none)'}")
+            return 0
         case "test":
             it = items.require_item(conn, args.key)
             if not it.test_target:
@@ -595,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyError, ValueError, sqlite3.IntegrityError,
             repos.ConfigError, items.DoneGateError, junit.JUnitError,
             export.ExportError, capture.CaptureError,
-            transcribe.TranscribeError) as exc:
+            transcribe.TranscribeError, labels.LabelError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:

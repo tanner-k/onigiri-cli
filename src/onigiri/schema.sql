@@ -136,6 +136,29 @@ BEGIN
       OR (dst_type = 'goal' AND dst_id = OLD.id);
 END;
 
+-- Labels are flat and user-defined. The hierarchy already provides structure;
+-- a second tree in the labels would be two organizing systems competing.
+CREATE TABLE IF NOT EXISTS label (
+  id    INTEGER PRIMARY KEY,
+  name  TEXT UNIQUE NOT NULL,
+  color TEXT
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS item_label (
+  item_id  INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  label_id INTEGER NOT NULL REFERENCES label(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, label_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS note_label (
+  note_id  INTEGER NOT NULL REFERENCES note(id) ON DELETE CASCADE,
+  label_id INTEGER NOT NULL REFERENCES label(id) ON DELETE CASCADE,
+  PRIMARY KEY (note_id, label_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS item_label_label ON item_label(label_id);
+CREATE INDEX IF NOT EXISTS note_label_label ON note_label(label_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(
   title, body, key UNINDEXED,
   content='item', content_rowid='id', tokenize='porter unicode61'

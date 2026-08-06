@@ -22,6 +22,7 @@ def list_items(
     under: str | None = None,
     due_before: str | None = None,
     done_on: str | None = None,
+    label: str | None = None,
     limit: int = 200,
 ) -> list[Item]:
     """Filtered item list, ordered by priority then key."""
@@ -48,6 +49,12 @@ def list_items(
         parent = items_mod.require_item(conn, under)
         sql += " AND path LIKE ? || '/%'"
         params.append(parent.path)
+    if label:
+        sql += (
+            " AND id IN (SELECT j.item_id FROM item_label j"
+            " JOIN label l ON l.id = j.label_id WHERE l.name = ?)"
+        )
+        params.append(" ".join(label.split()).lower())
     sql += " ORDER BY priority DESC, key LIMIT ?"
     params.append(limit)
     return [Item.from_row(r) for r in conn.execute(sql, params)]
