@@ -27,8 +27,8 @@ notes, goals, and links between any of them.
 
 ## Status
 
-Core (schema + CLI), the test gate, the routines, and voice capture. The web UI
-and charts are separate plans.
+Core (schema + CLI), the test gate, the routines, voice capture, and the web
+UI with charts.
 
 ## Routines
 
@@ -75,3 +75,14 @@ managed repo has to satisfy.
 
 Backends are config command strings, so swapping one is an edit, not a code
 change. See [docs/voice.md](docs/voice.md).
+
+## Web UI
+
+    oni serve                  # http://127.0.0.1:8766/ — summary, table, board,
+                                # item, notes, charts
+    oni label AUTH-3 +bug -wip # attach or remove labels
+
+Server-rendered, no build step, loopback only. There is no login — the
+security model is the loopback bind plus a `Host` header check, not an
+account — and the board refuses to drag a task to Done while its test is
+red, same as the CLI. See [docs/web.md](docs/web.md).

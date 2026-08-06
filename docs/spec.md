@@ -602,7 +602,7 @@ oni serve-ics [--port 8765]            the calendar feed, loopback only
 oni install-agents [--write]           launchd plists; prints unless --write
 oni import TODO.md
 oni doctor                             what's installed, what's missing, what's stale
-oni serve [--port 8765]                the web UI
+oni serve [--port 8766]                the web UI
 ```
 
 `--actor` is accepted on every mutating command and defaults to `human`; agents pass
@@ -649,6 +649,13 @@ The markdown editor is a `textarea` plus a `marked`-rendered preview pane. Stora
 format is the edit format, so there is no round-trip to lose fidelity in, and the
 migration path to a real WYSIWYG (Milkdown, markdown-native) stays open precisely
 because markdown is what is stored.
+
+> `onigiri:` **as built, the board does not POST a `position`.** The client posts
+> `{status, after, before}` — the keys of the cards it dropped between — and the
+> server derives the position. A browser only knows its own, possibly stale, view
+> of the column; it cannot compute a `position` that is still valid by the time the
+> request arrives, but the server always has the current one. Same endpoint, same
+> effect, one less thing the client can get wrong. See `docs/web.md`.
 
 ---
 
@@ -924,6 +931,17 @@ hardware opts into, which is what makes it accessible rather than merely small.
 
 `polars` over `pl.read_database()` against the `event` table.
 
+> `onigiri:` **polars is not shipped, and the charts built without it.** Trace what
+> a chart actually does: a TOML file supplies SQL, SQLite returns rows, and
+> Vega-Lite's own `transform` block does the binning, the running totals, and the
+> quantiles — which is why §11.1 chose Vega-Lite over ECharts in the first place.
+> polars would sit in the middle converting a list of dicts into a list of dicts.
+> Charts run on `sqlite3` plus `json`; polars gets added the first time a chart
+> needs a rolling window SQL cannot express. §11.3's first trap — the date-only
+> ISO string parsing as UTC midnight — still applies and is still tested: it is an
+> ECMAScript parsing bug, not a polars one, so nothing about not shipping polars
+> makes it go away. See `docs/web.md`.
+
 - Cycle time (working → done), lead time (created → done)
 - Throughput per week, per project, per actor
 - Time-in-red distribution
@@ -1005,6 +1023,18 @@ sqlite3.connect("file:onigiri.db?mode=ro", uri=True)
 Plus: `mark` must be in an allowlist, and every `encoding.*.field` must appear in the
 result's column set. About 15 lines, and it produces better errors than schema
 validation because it validates against Onigiri's vocabulary rather than Vega-Lite's.
+
+> `onigiri:` **`mode=ro` alone is not the boundary — this line understated it.**
+> Opening the connection read-only does stop `INSERT`/`UPDATE`/`DELETE` against the
+> main database; verified, not assumed — SQLite raises `OperationalError: attempt
+> to write a readonly database`. It does **not** stop `ATTACH DATABASE '/path' AS
+> x`, which opens a *second*, ordinarily writable file that `mode=ro` says nothing
+> about, and it does not stop `PRAGMA writable_schema=ON`. The implementation adds
+> a `sqlite3` authorizer (`conn.set_authorizer`) that allows only `SELECT`, column
+> reads, and function calls, and denies every other action code outright — an
+> allowlist rather than a denylist, so a SQLite action nobody here has heard of
+> fails closed instead of being quietly admitted. The read-only connection stays;
+> it is necessary but was never sufficient on its own. See `docs/web.md`.
 
 ### 11.3 Serialization traps at the polars→JSON boundary
 
