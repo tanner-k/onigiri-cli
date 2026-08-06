@@ -237,13 +237,17 @@ def test_a_missing_file_is_a_clear_error(
 def test_a_partial_write_is_reported_and_leaves_the_audio_in_place(
     conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails on the *third* of four segments, so two items land before the
+    error — pinning that the reported count is what actually committed, not
+    the permanently-zero count `item_keys` held before the fix (it was only
+    assigned after the loop finished, so an exception mid-loop left it `()`)."""
     audio = _audio(tmp_path)
     real_create_item = items.create_item
     calls = {"n": 0}
 
     def flaky_create_item(*args: object, **kwargs: object) -> items.Item:
         calls["n"] += 1
-        if calls["n"] == 2:
+        if calls["n"] == 3:
             raise sqlite3.IntegrityError("boom")
         return real_create_item(*args, **kwargs)  # type: ignore[arg-type]
 
@@ -252,9 +256,12 @@ def test_a_partial_write_is_reported_and_leaves_the_audio_in_place(
     with pytest.raises(capture.CaptureError, match="memo.wav") as excinfo:
         capture.capture(
             conn, audio, voice=config.Voice(),
-            transcriber=_stub("wash the car, mow the lawn, walk the dog"),
+            transcriber=_stub(
+                "wash the car, mow the lawn, walk the dog, feed the cat"
+            ),
         )
     assert "partial" in str(excinfo.value)
+    assert "2 item(s) landed" in str(excinfo.value)
 
     # Not moved to done/ or failed/ — a human has to reconcile the rows first.
     assert audio.exists()
@@ -262,11 +269,13 @@ def test_a_partial_write_is_reported_and_leaves_the_audio_in_place(
     assert not (tmp_path / "inbox" / "done").exists()
     assert not (tmp_path / "inbox" / "failed").exists()
 
-    # The first item and the transcript note already committed and stay put.
-    assert [i.title for i in query.list_items(conn)] == ["wash the car"]
+    # The first two items and the transcript note already committed and stay put.
+    assert [i.title for i in query.list_items(conn)] == [
+        "wash the car", "mow the lawn",
+    ]
     notes = query.unfiled(conn)["notes"]
     assert len(notes) == 1
-    assert notes[0].body == "wash the car, mow the lawn, walk the dog"
+    assert notes[0].body == "wash the car, mow the lawn, walk the dog, feed the cat"
 
 
 def test_a_goal_route_creates_a_goal_titled_from_the_first_segment(

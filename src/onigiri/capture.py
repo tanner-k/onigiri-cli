@@ -144,6 +144,11 @@ def capture(
     if not audio.is_file():
         raise CaptureError(f"{audio}: no such file")
     ts = at or keys.now()
+    # Hoisted above the try so a failure partway through the item loop below
+    # still leaves an accurate count for the partial-write message — this is
+    # the whole mitigation for capture not being transactional, so it has to
+    # report what actually landed, not what would have landed on success.
+    keys_out: list[str] = []
 
     try:
         transcript = transcriber(audio, voice=voice)
@@ -173,7 +178,6 @@ def capture(
         pieces = segment.segment(body, voice.min_words)
 
         if kind in ("task", "event"):
-            keys_out: list[str] = []
             for piece in pieces:
                 item = items.create_item(
                     conn,
@@ -218,7 +222,7 @@ def capture(
             ) from exc
         raise CaptureError(
             f"{audio.name}: capture partially written (note {note_slug!r} and "
-            f"{len(item_keys)} item(s) landed) — {exc}. Audio left at {audio} "
+            f"{len(keys_out)} item(s) landed) — {exc}. Audio left at {audio} "
             f"pending manual cleanup of those rows."
         ) from exc
 
