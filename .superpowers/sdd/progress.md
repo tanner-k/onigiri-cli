@@ -29,3 +29,7 @@ Base: b9cb6c5
 Web Task 1: complete (commits ff8ffcd..447deac, review clean after one fix)
   Critical from my brief: `oni label KEY -wip` was unreachable (argparse read -wip as a flag). Fixed with REMAINDER + `--` guard, mutation-verified.
 Web Task 2: complete (commit 48bc9b7). Reviewed directly by controller: verified real minified JS at named versions with banners intact, LICENSES accurate, no sentry-sdk/fastapi-cloud-cli, wheel ships assets, diff minimal (pyproject/__init__/tests/uv.lock only).
+Web Task 3: complete (commits 48bc9b7..41047a4, review clean after fixes)
+  Implementer escalated BLOCKED on TestClient needing an HTTP client; controller added httpx2 to the DEV group (runtime deps unchanged) and fixed the brief brief test fixture (TestClient sends Host: testserver, which the guard correctly refuses).
+  Important x2 from my brief: guard failed open on empty Host and on localhost:8766@evil.com. Fixed, mutation-verified (5 of 8 hostile hosts passed the old guard).
+  Also: added missing static/app.js (base.html 404d on every page), closed serve() connection, dropped unused import.
