@@ -136,6 +136,58 @@ h1, h2, h3 {
   color: var(--red);
 }
 
+/* The table view: filters above a grid, sortable via header links. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.filters input {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.filters button {
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-alt);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.table th a {
+  color: var(--fg-muted);
+  text-decoration: none;
+}
+
+.table th a:hover {
+  color: var(--accent);
+}
+
+.table .empty-state {
+  color: var(--fg-muted);
+  text-align: center;
+  padding: 1.5rem 0.6rem;
+}
+
 .project-list {
   list-style: none;
   padding: 0;
