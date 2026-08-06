@@ -194,11 +194,14 @@ def _build_parser() -> argparse.ArgumentParser:
     lf.add_argument("ident")
     lf.add_argument("--predicate", choices=links.PREDICATES)
 
+    # No parents=[common]: a subparser's own --json default would clobber the
+    # global one. Label uses REMAINDER, which consumes all tokens after ident,
+    # so the subparser cannot inherit --json without breaking global flag parsing.
     lab = sub.add_parser(
-        "label", parents=[common],
+        "label",
         help="attach or remove labels: oni label AUTH-1 +bug -wip")
     lab.add_argument("ident", help="item key or note slug")
-    lab.add_argument("changes", nargs="+", metavar="+NAME|-NAME")
+    lab.add_argument("changes", nargs=argparse.REMAINDER, metavar="+NAME|-NAME")
 
     # No parents=[common]: a subparser's own --json default would clobber the
     # global one, and `oni --json test KEY` is how an agent calls this.
@@ -415,6 +418,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                             f"{x.dst_type}:{x.dst_id}" for x in found))
         case "label":
             for change in args.changes:
+                if change.startswith("--"):
+                    raise ValueError(
+                        f"{change!r}: put global flags before the subcommand"
+                        f" (oni {change} label ...) — after `label`, every argument is"
+                        f" read as a +name or -name change"
+                    )
                 if change.startswith("+"):
                     labels.attach(conn, args.ident, change[1:], actor=args.actor)
                 elif change.startswith("-"):
@@ -423,7 +432,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     raise ValueError(
                         f"{change!r}: each change must start with + or -")
             current = labels.for_ident(conn, args.ident)
-            _emit(_d(current), args.json,
+            _emit(_d(current), j,
                   f"{args.ident}: {' '.join(lb.name for lb in current) or '(none)'}")
             return 0
         case "test":

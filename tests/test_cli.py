@@ -638,3 +638,78 @@ def test_capture_with_no_file_records_first(
     assert recorded["dest"].suffix == ".wav"
     assert ":" not in recorded["dest"].name  # a colon is not a filename
     assert isinstance(payload["moved_to"], str)  # Paths serialize, not PosixPath
+
+
+def test_label_attach_single(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("label", "AUTH", "+bug") == 0
+    out = capsys.readouterr().out
+    assert "bug" in out
+
+
+def test_label_attach_multiple(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("label", "AUTH", "+bug", "+wip") == 0
+    capsys.readouterr()
+    run("--json", "label", "AUTH")
+    out = json.loads(capsys.readouterr().out)
+    assert len(out) == 2
+    assert {lb["name"] for lb in out} == {"bug", "wip"}
+
+
+def test_label_detach_single(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("label", "AUTH", "+bug", "+wip")
+    capsys.readouterr()
+    assert run("label", "AUTH", "-wip") == 0
+    out = capsys.readouterr().out
+    assert "bug" in out
+    assert "wip" not in out
+
+
+def test_label_mixed_attach_and_detach(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("label", "AUTH", "+bug", "+wip")
+    capsys.readouterr()
+    assert run("label", "AUTH", "+hotfix", "-wip") == 0
+    capsys.readouterr()
+    run("--json", "label", "AUTH")
+    out = json.loads(capsys.readouterr().out)
+    assert {lb["name"] for lb in out} == {"bug", "hotfix"}
+
+
+def test_label_invalid_token_without_prefix_exits_2(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("label", "AUTH", "invalid") == 2
+    assert "must start with + or -" in capsys.readouterr().err
+
+
+def test_label_global_flag_after_subcommand_exits_2(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("label", "AUTH", "+bug", "--json") == 2
+    assert "put global flags before the subcommand" in capsys.readouterr().err
+
+
+def test_label_json_output(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("--json", "label", "AUTH", "+bug", "+wip") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out) == 2
+    assert all("name" in lb for lb in out)
+
+
+def test_ls_filters_by_label(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+    run("label", "AUTH-2", "+bug")
+    capsys.readouterr()
+    assert run("ls", "--json", "--label", "bug") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert len(out) == 1
+    assert out[0]["key"] == "AUTH-2"

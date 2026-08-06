@@ -50,6 +50,12 @@ def test_attaching_twice_is_a_no_op(conn: sqlite3.Connection) -> None:
     labels.attach(conn, key, "wip")
     labels.attach(conn, key, "wip")
     assert len(labels.for_ident(conn, key)) == 1
+    # Verify no-op writes no event.
+    count = conn.execute(
+        "SELECT COUNT(*) c FROM event WHERE item_key = ? AND field = 'label'",
+        (key,),
+    ).fetchone()["c"]
+    assert count == 1
 
 
 def test_detach_removes_it_and_writes_an_event(conn: sqlite3.Connection) -> None:
@@ -66,6 +72,12 @@ def test_detach_removes_it_and_writes_an_event(conn: sqlite3.Connection) -> None
 def test_detaching_what_is_not_attached_is_a_no_op(conn: sqlite3.Connection) -> None:
     key = _task(conn)
     labels.detach(conn, key, "wip")  # must not raise
+    # Verify no-op writes no event.
+    count = conn.execute(
+        "SELECT COUNT(*) c FROM event WHERE item_key = ? AND field = 'label'",
+        (key,),
+    ).fetchone()["c"]
+    assert count == 0
 
 
 def test_labels_work_on_notes_too(conn: sqlite3.Connection) -> None:
