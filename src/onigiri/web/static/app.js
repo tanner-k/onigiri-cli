@@ -106,3 +106,65 @@ document.addEventListener("DOMContentLoaded", () => {
     Sortable.create(column, { group: "board", animation: 150, draggable: ".card", onEnd: onDrop });
   });
 });
+
+// The note editor: a textarea, a live markdown preview, and a save button.
+//
+// The preview pane is a sandboxed iframe with no `allow-scripts` token. Its
+// document is set via `.srcdoc`, a JS property, never through `| safe` in
+// the template. That is the security decision for this whole view: a note
+// body is untrusted (`oni capture` writes it from transcribed audio), and
+// `marked.parse` does not sanitize its output. Rather than walk the parsed
+// DOM stripping `<script>`, `on*` attributes, and `javascript:` URLs — a
+// list of vectors that has to be complete — the sandbox makes script
+// execution impossible full stop, whatever markup ends up inside it.
+document.addEventListener("DOMContentLoaded", () => {
+  const editor = document.querySelector(".note-editor");
+  if (!editor || typeof marked === "undefined") return;
+
+  const slug = editor.dataset.slug;
+  const textarea = document.getElementById("note-body");
+  const preview = document.getElementById("note-preview");
+  const saveButton = document.getElementById("note-save");
+
+  /** Re-render the preview from the textarea's current value. */
+  function renderPreview() {
+    const html = marked.parse(textarea.value);
+    // A minimal stylesheet, inlined because the sandboxed document cannot
+    // reach app.css — this is the "styling awkwardness" the sandbox costs.
+    preview.srcdoc =
+      "<style>body{font:15px/1.5 system-ui,-apple-system,sans-serif;" +
+      "margin:0.75rem 1rem;color:#1a1a1a;} img{max-width:100%;}" +
+      "pre{white-space:pre-wrap;word-wrap:break-word;}</style>" + html;
+  }
+
+  textarea.addEventListener("input", renderPreview);
+  renderPreview();
+
+  saveButton.addEventListener("click", async () => {
+    let response;
+    try {
+      response = await fetch(`/api/notes/${encodeURIComponent(slug)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ body: textarea.value }),
+      });
+    } catch (err) {
+      toast("Could not reach the server; the note was not saved.");
+      return;
+    }
+
+    if (response.ok) {
+      toast("Saved.");
+      return;
+    }
+
+    let message = `Save failed (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (body && body.error) message = body.error;
+    } catch (err) {
+      // No JSON body — keep the generic message.
+    }
+    toast(message);
+  });
+});

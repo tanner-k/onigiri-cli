@@ -65,6 +65,30 @@ def list_items(
     return [Item.from_row(r) for r in conn.execute(sql, params)]
 
 
+def list_notes(
+    conn: sqlite3.Connection,
+    *,
+    kind: str | None = None,
+    label: str | None = None,
+    limit: int = 200,
+) -> list[Note]:
+    """Filtered note list, most recently updated first."""
+    sql = "SELECT * FROM note WHERE 1=1"
+    params: list[object] = []
+    if kind:
+        sql += " AND kind = ?"
+        params.append(kind)
+    if label:
+        sql += (
+            " AND id IN (SELECT j.note_id FROM note_label j"
+            " JOIN label l ON l.id = j.label_id WHERE l.name = ?)"
+        )
+        params.append(" ".join(label.split()).lower())
+    sql += " ORDER BY updated_at DESC, slug LIMIT ?"
+    params.append(limit)
+    return [Note.from_row(r) for r in conn.execute(sql, params)]
+
+
 def tree(
     conn: sqlite3.Connection, key: str, depth: int | None = None
 ) -> list[tuple[int, Item]]:

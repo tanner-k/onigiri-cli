@@ -241,6 +241,49 @@ h1, h2, h3 {
   border-bottom: 1px solid var(--border);
 }
 
+/* The note editor: textarea beside a sandboxed preview iframe. */
+.note-editor {
+  display: flex;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.note-textarea,
+.note-preview {
+  flex: 1 1 50%;
+  min-height: 24rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.note-textarea {
+  padding: 0.75rem 1rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+  background: var(--bg-alt);
+  color: var(--fg);
+  resize: vertical;
+}
+
+.note-preview {
+  /* The iframe's own document sets its background inline (see app.js) —
+     this fills the frame element itself before content loads. */
+  background: #ffffff;
+}
+
+#note-save {
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-alt);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.empty-state {
+  color: var(--fg-muted);
+}
+
 #toast {
   position: fixed;
   left: 50%;

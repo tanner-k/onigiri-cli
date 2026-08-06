@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db, events, items
+from onigiri import db, docs, events, items
 from onigiri.web import app as web_app
 
 NOW = "2026-08-03T12:00:00"
@@ -209,3 +209,36 @@ def test_equal_neighbor_positions_land_strictly_after_the_after_card(
     )
     assert response.status_code == 200
     assert response.json()["position"] == 4.0
+
+
+def test_saving_a_note_persists_the_body(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    note = docs.create_note(store, title="Draft", body="v1", at=NOW)
+    response = client.post(f"/api/notes/{note.slug}", json={"body": "v2"})
+    assert response.status_code == 200
+    assert response.json()["body"] == "v2"
+    assert docs.get_note(store, note.slug).body == "v2"
+
+
+def test_saving_a_note_writes_an_event(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    # events.for_item only reads item_key; a note's history lives under
+    # note_slug, so this reads the event table directly rather than through
+    # a helper that does not cover notes.
+    note = docs.create_note(store, title="Draft", body="v1", at=NOW)
+    client.post(f"/api/notes/{note.slug}", json={"body": "v2"})
+    rows = store.execute(
+        "SELECT * FROM event WHERE note_slug = ? AND field = 'body'", (note.slug,)
+    ).fetchall()
+    assert len(rows) == 1
+    assert rows[0]["new"] == "v2"
+    assert rows[0]["actor"] == "human"
+
+
+def test_saving_an_unknown_note_slug_is_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    response = client.post("/api/notes/NOPE-9", json={"body": "v2"})
+    assert response.status_code == 404

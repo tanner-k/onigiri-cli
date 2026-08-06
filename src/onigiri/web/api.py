@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from onigiri import docs
 from onigiri import items as items_mod
 from onigiri.query import STATUSES
 from onigiri.web.app import get_writable_conn
@@ -97,3 +98,25 @@ def move_card(
     except items_mod.DoneGateError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
     return JSONResponse(asdict(item))
+
+
+class NoteEdit(BaseModel):
+    """The one field the editor lets you change: the body."""
+
+    body: str
+
+
+@router.post("/api/notes/{slug}")
+def save_note(
+    slug: str, edit: NoteEdit, conn: sqlite3.Connection = Depends(get_writable_conn)
+) -> JSONResponse:
+    """Save a note's body through ``docs.update_note`` — markdown in, markdown out.
+
+    Returns:
+        200 with the updated note; 404 for an unknown slug.
+    """
+    try:
+        note = docs.update_note(conn, slug, body=edit.body, actor="human")
+    except KeyError:
+        return JSONResponse({"error": f"no note with slug {slug!r}"}, status_code=404)
+    return JSONResponse(asdict(note))

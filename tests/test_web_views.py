@@ -10,10 +10,19 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db, items, labels
+from onigiri import db, docs, items, labels
 from onigiri.web import app as web_app
 
 NOW = "2026-08-03T12:00:00"
+
+#: A note body carrying every vector task-7-brief.md asks to be neutralised:
+#: a script tag, an onerror handler, and two spellings of a javascript: link.
+HOSTILE_BODY = (
+    "<script>window.__pwned = 1</script>\n"
+    '<img src=x onerror="window.__pwned = 1">\n'
+    "[click me](javascript:window.__pwned=1)\n"
+    '<a href="javascript:alert(1)">x</a>'
+)
 
 
 @pytest.fixture()
@@ -352,3 +361,65 @@ def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
     response = client.get("/board", params={"under": "NOPE-9"})
     assert response.status_code == 200
     assert "No item with key 'NOPE-9'" in response.text
+
+
+def test_the_notes_list_renders_notes(client: TestClient, store: sqlite3.Connection) -> None:
+    docs.create_note(store, title="Meeting notes", at=NOW)
+    docs.create_note(store, title="Design decision", at=NOW)
+    body = client.get("/notes").text
+    assert "Meeting notes" in body
+    assert "Design decision" in body
+
+
+def test_notes_kind_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    docs.create_note(store, title="An idea", kind="idea", at=NOW)
+    docs.create_note(store, title="A spec", kind="spec", at=NOW)
+    body = client.get("/notes", params={"kind": "idea"}).text
+    assert "An idea" in body
+    assert "A spec" not in body
+
+
+def test_notes_label_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    a = docs.create_note(store, title="Labelled", at=NOW)
+    docs.create_note(store, title="Unlabelled", at=NOW)
+    labels.attach(store, a.slug, "urgent")
+    body = client.get("/notes", params={"label": "urgent"}).text
+    assert "Labelled" in body
+    assert "Unlabelled" not in body
+
+
+def test_opening_a_note_shows_its_body_in_the_textarea(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    note = docs.create_note(store, title="Plan", body="the plan is this", at=NOW)
+    body = client.get(f"/notes/{note.slug}").text
+    assert "the plan is this" in body
+    assert "<textarea" in body
+
+
+def test_an_unknown_note_slug_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    response = client.get("/notes/NOPE-9")
+    assert response.status_code == 404
+
+
+def test_a_hostile_note_body_never_appears_as_live_markup(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The body reaches the page only as textarea text content.
+
+    Jinja autoescapes ``{{ note.body }}``, so ``<script>`` becomes
+    ``&lt;script&gt;`` and ``</textarea>`` cannot break out of the element —
+    the raw hostile markup must never appear verbatim in the response.
+    """
+    note = docs.create_note(store, title="Hostile", body=HOSTILE_BODY, at=NOW)
+    body = client.get(f"/notes/{note.slug}").text
+    assert "<script>window.__pwned" not in body
+    assert 'onerror="window.__pwned' not in body
+    assert 'href="javascript:alert(1)"' not in body
+    assert "&lt;script&gt;" in body

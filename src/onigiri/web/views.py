@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from onigiri import events
+from onigiri import docs, events
 from onigiri import items as items_mod
 from onigiri import labels, query, search
 from onigiri.models import Item, Label
@@ -262,4 +262,41 @@ def item_view(
             "item_labels": labels.for_ident(conn, key),
             "history": events.for_item(conn, key),
         },
+    )
+
+
+@router.get("/notes", response_class=HTMLResponse)
+def notes_list(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    kind: str | None = None,
+    label: str | None = None,
+) -> HTMLResponse:
+    """Every note, filterable by kind and label — the entry point to the editor."""
+    notes = query.list_notes(conn, kind=kind, label=label)
+    # ponytail: one labels query per row, same tradeoff /table already makes
+    # at the 200-row ceiling list_notes shares with list_items.
+    rows = [(note, labels.for_ident(conn, note.slug)) for note in notes]
+    return templates.TemplateResponse(
+        request, "notes.html", {"rows": rows, "kind": kind, "label": label},
+    )
+
+
+@router.get("/notes/{slug}", response_class=HTMLResponse)
+def note_view(
+    request: Request, slug: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    """One note: a textarea holding its body, and a live preview beside it.
+
+    An unknown slug renders the 404 page rather than raising, matching
+    ``item_view``'s degrade-don't-500 behaviour for a stale link.
+    """
+    note = docs.get_note(conn, slug)
+    if note is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"key": slug}, status_code=404
+        )
+    return templates.TemplateResponse(
+        request, "note.html",
+        {"note": note, "note_labels": labels.for_ident(conn, slug)},
     )
