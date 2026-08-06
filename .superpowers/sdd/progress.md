@@ -48,3 +48,5 @@ Web Task 6: complete (commits ed931eb..a6818f4, review clean after one fix round
 Web Task 7: complete (commits a6818f4..HEAD, review clean after fixes)
   XSS: preview is an <iframe sandbox> with a bare sandbox attribute, srcdoc set as a JS property, no |safe anywhere. Chosen over DOM scrubbing because a closed trust boundary beats an enumerated blocklist.
   Fixed: no regression guard on the sandbox attribute (now mutation-verified); NoteEdit silently ignored unknown fields (now 422).
+Web Task 8: complete (commit 48d4480). Verified live by controller: empty store renders a welcome page (200, no crash), populated store shows red/unfiled/goals/projects, HTML in a project title escaped. Full suite 650 passed, 96.35%.
+  Accepted: one query per goal for advancing epics, ponytail-commented.
