@@ -129,3 +129,36 @@ def test_the_label_filter_composes_with_the_others(conn: sqlite3.Connection) -> 
     assert [i.key for i in query.list_items(conn, label="bug", status="working")] == [
         two.key
     ]
+
+
+def test_a_note_and_a_goal_may_share_a_slug(conn: sqlite3.Connection) -> None:
+    # unique_slug only looks within one table, so this is reachable in normal
+    # use — and links.resolve checks goals before notes.
+    goal = docs.create_goal(conn, title="Exercise every day")
+    note = docs.create_note(conn, title="Exercise every day")
+    assert goal.slug == note.slug
+
+
+def test_labels_on_a_note_shadowed_by_a_goal(conn: sqlite3.Connection) -> None:
+    """The 500 on the notes page: a goal of the same slug hijacked the lookup.
+
+    Without `type_` this raises LabelError — links.resolve hands back the goal
+    and the note, which is perfectly labellable, gets refused.
+    """
+    docs.create_goal(conn, title="Exercise every day")
+    note = docs.create_note(conn, title="Exercise every day")
+    labels.attach(conn, note.slug, "health", type_="note")
+    assert [lb.name for lb in labels.for_ident(conn, note.slug, type_="note")] == [
+        "health"
+    ]
+
+
+def test_an_untyped_lookup_still_refuses_a_goal(conn: sqlite3.Connection) -> None:
+    goal = docs.create_goal(conn, title="Ship v1")
+    with pytest.raises(labels.LabelError, match="goal"):
+        labels.for_ident(conn, goal.slug)
+
+
+def test_a_typed_lookup_reports_a_missing_row(conn: sqlite3.Connection) -> None:
+    with pytest.raises(KeyError):
+        labels.for_ident(conn, "no-such-note", type_="note")

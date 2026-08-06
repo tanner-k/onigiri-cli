@@ -89,6 +89,11 @@ A capture becomes a task, a note, a goal, or an event. Two signals:
 The folder wins when both are present, because you chose it explicitly. A bare
 `inbox/` routes by prefix; anything unrouted becomes a task.
 
+Say the prefix naturally — a transcriber writes the punctuation your pause
+implies, and "Note to self, buy milk", "Note to self: buy milk", and "note to
+self buy milk" all route the same way. The prefix still has to be a whole
+word, so a memo opening "Notebook shopping" is a task, not a note.
+
 An `event` is a task carrying `type = "event"`. Spoken dates are **not** parsed
 — add the due date during triage. The `event` table is immutable telemetry and
 is never an inbox.

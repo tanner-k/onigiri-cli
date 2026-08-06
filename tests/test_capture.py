@@ -455,3 +455,44 @@ def test_the_sigint_handler_is_restored_after_a_failure() -> None:
         with capture._sigint_belongs_to_the_recorder():
             raise RuntimeError("boom")
     assert signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.mark.parametrize(
+    ("transcript", "kind", "body"),
+    [
+        # What a real transcriber produces: capitalised, with the comma the
+        # speaker's pause implies. A whitespace-only boundary sent every one
+        # of these down the task path.
+        ("Note to self, I am wanting to build a planner.", "note",
+         "I am wanting to build a planner."),
+        ("Note to self: the API is flaky.", "note", "the API is flaky."),
+        ("Todo, wash the car.", "task", "wash the car."),
+        ("Goal — ship the release.", "goal", "ship the release."),
+        # Still works unpunctuated.
+        ("note to self the API is flaky", "note", "the API is flaky"),
+    ],
+)
+def test_a_punctuated_spoken_prefix_still_routes(
+    tmp_path: Path, transcript: str, kind: str, body: str
+) -> None:
+    audio = tmp_path / "memo.wav"
+    assert capture.route(audio, transcript, prefixes=PREFIXES) == (kind, body)
+
+
+def test_punctuation_does_not_loosen_the_word_boundary(tmp_path: Path) -> None:
+    # "Notebook" must not match a "note"-style prefix just because the looser
+    # boundary now admits punctuation.
+    audio = tmp_path / "memo.wav"
+    kind, body = capture.route(
+        audio, "Notebook shopping, and a new desk.", prefixes=PREFIXES
+    )
+    assert kind == "task"
+    assert body == "Notebook shopping, and a new desk."
+
+
+def test_a_prefix_followed_only_by_punctuation_leaves_empty_text(
+    tmp_path: Path,
+) -> None:
+    assert capture.route(tmp_path / "m.wav", "Note to self.", prefixes=PREFIXES) == (
+        "note", "",
+    )

@@ -146,7 +146,7 @@ def _narrow(
         if under_path and not it.path.startswith(under_path + "/"):
             continue
         if label_clean:
-            names = {lbl.name for lbl in labels.for_ident(conn, it.key)}
+            names = {lbl.name for lbl in labels.for_ident(conn, it.key, type_="item")}
             if label_clean not in names:
                 continue
         out.append(it)
@@ -207,7 +207,7 @@ def table(
     # against a local SQLite file. If this view ever lists thousands of rows,
     # add a batched labels.for_idents(conn, idents) -> dict[str, list[Label]]
     # instead of looping here.
-    rows: list[_Row] = [(it, labels.for_ident(conn, it.key)) for it in matched]
+    rows: list[_Row] = [(it, labels.for_ident(conn, it.key, type_="item")) for it in matched]
 
     key_fn = _SORT_KEYS.get(sort or "")
     if key_fn is not None:
@@ -266,7 +266,7 @@ def board(
                 query.list_items(conn, status=status, under=under),
                 key=lambda it: (it.position, it.key),
             )
-            columns[status] = [(it, labels.for_ident(conn, it.key)) for it in matched]
+            columns[status] = [(it, labels.for_ident(conn, it.key, type_="item")) for it in matched]
     except KeyError as e:
         if "no item with key" in str(e):
             unknown_under_key = under
@@ -313,7 +313,7 @@ def item_view(
             "item": item,
             "ancestors": ancestors,
             "children": items_mod.children(conn, key),
-            "item_labels": labels.for_ident(conn, key),
+            "item_labels": labels.for_ident(conn, key, type_="item"),
             "history": events.for_item(conn, key),
         },
     )
@@ -330,7 +330,7 @@ def notes_list(
     notes = query.list_notes(conn, kind=kind, label=label)
     # ponytail: one labels query per row, same tradeoff /table already makes
     # at the 200-row ceiling list_notes shares with list_items.
-    rows = [(note, labels.for_ident(conn, note.slug)) for note in notes]
+    rows = [(note, labels.for_ident(conn, note.slug, type_="note")) for note in notes]
     return templates.TemplateResponse(
         request, "notes.html", {"rows": rows, "kind": kind, "label": label},
     )
@@ -352,7 +352,7 @@ def note_view(
         )
     return templates.TemplateResponse(
         request, "note.html",
-        {"note": note, "note_labels": labels.for_ident(conn, slug)},
+        {"note": note, "note_labels": labels.for_ident(conn, slug, type_="note")},
     )
 
 

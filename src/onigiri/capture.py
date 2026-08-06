@@ -30,6 +30,16 @@ class CaptureError(Exception):
     """A capture could not be filed. The audio is always still on disk."""
 
 
+#: What may follow a spoken routing prefix. Whitespace is the obvious case;
+#: the punctuation matters because a real transcriber writes one. Parakeet
+#: renders "note to self, buy milk" as "Note to self, buy milk" — with the
+#: comma the speaker's pause implies — so a boundary of whitespace-only sent
+#: every punctuated memo down the task path instead. The same characters are
+#: stripped off the front of what remains, so the title does not open with a
+#: dangling comma.
+_AFTER_PREFIX = " \t\n,.:;—-"
+
+
 def route(
     audio: Path, text: str, *, prefixes: tuple[tuple[str, str], ...]
 ) -> tuple[str, str]:
@@ -55,9 +65,9 @@ def route(
     for phrase, kind in sorted(prefixes, key=lambda pair: -len(pair[0])):
         head = body[: len(phrase)].lower()
         rest = body[len(phrase) :]
-        if head == phrase and (rest == "" or rest[0].isspace()):
+        if head == phrase and (rest == "" or rest[0] in _AFTER_PREFIX):
             spoken = kind
-            body = rest.strip()
+            body = rest.lstrip(_AFTER_PREFIX).strip()
             break
     folder = FOLDERS.get(audio.parent.name.lower())
     return (folder or spoken or "task"), body

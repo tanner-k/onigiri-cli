@@ -22,6 +22,10 @@ JOIN_TABLES: dict[str, tuple[str, str]] = {
     "note": ("note_label", "note_id"),
 }
 
+#: How each labellable type is addressed. An item goes by ``key``, a note by
+#: ``slug``. Used to look a row up when the caller already knows its type.
+IDENT_COLUMNS: dict[str, str] = {"item": "key", "note": "slug"}
+
 
 class LabelError(Exception):
     """A label could not be created or attached."""
@@ -57,9 +61,30 @@ def create(conn: sqlite3.Connection, name: str, *, color: str | None = None) -> 
     return existing
 
 
-def _target(conn: sqlite3.Connection, ident: str) -> tuple[str, int, str, str]:
-    """Resolve an identifier to its join table, or refuse."""
-    type_, row_id = links.resolve(conn, ident)
+def _target(
+    conn: sqlite3.Connection, ident: str, type_: str | None = None
+) -> tuple[str, int, str, str]:
+    """Resolve an identifier to its join table, or refuse.
+
+    ``type_`` skips the guess, and a caller that knows the answer should pass
+    it. Slugs are unique only *within* a table, so a note and a goal can share
+    one — and :func:`links.resolve` checks goals before notes, so it returns
+    the goal and this refuses a note that is perfectly labellable. That is a
+    500 on the notes page, not a hypothetical.
+
+    Raises:
+        KeyError: nothing of that type has this identifier.
+        LabelError: the identifier names a goal, which cannot take labels.
+    """
+    if type_ is None:
+        type_, row_id = links.resolve(conn, ident)
+    elif type_ in JOIN_TABLES:
+        row = conn.execute(
+            f"SELECT id FROM {type_} WHERE {IDENT_COLUMNS[type_]} = ?", (ident,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"no {type_} with identifier {ident!r}")
+        row_id = int(row["id"])
     if type_ not in JOIN_TABLES:
         raise LabelError(
             f"{ident!r} is a {type_}; only items and notes take labels"
@@ -80,6 +105,7 @@ def attach(
     name: str,
     *,
     color: str | None = None,
+    type_: str | None = None,
     actor: str = "human",
     at: str | None = None,
 ) -> Label:
@@ -91,7 +117,7 @@ def attach(
         KeyError: ``ident`` resolves to nothing.
         LabelError: ``ident`` is a goal, or ``name`` is blank.
     """
-    type_, row_id, table, column = _target(conn, ident)
+    type_, row_id, table, column = _target(conn, ident, type_)
     label = create(conn, name, color=color)
     cursor = conn.execute(
         f"INSERT OR IGNORE INTO {table} ({column}, label_id) VALUES (?,?)",
@@ -111,11 +137,12 @@ def detach(
     ident: str,
     name: str,
     *,
+    type_: str | None = None,
     actor: str = "human",
     at: str | None = None,
 ) -> None:
     """Remove a label. Removing one that is not attached is a no-op."""
-    type_, row_id, table, column = _target(conn, ident)
+    type_, row_id, table, column = _target(conn, ident, type_)
     label = get(conn, name)
     if label is None:
         return
@@ -130,9 +157,14 @@ def detach(
     conn.commit()
 
 
-def for_ident(conn: sqlite3.Connection, ident: str) -> list[Label]:
-    """Labels on one item or note, alphabetical."""
-    _, row_id, table, column = _target(conn, ident)
+def for_ident(
+    conn: sqlite3.Connection, ident: str, *, type_: str | None = None
+) -> list[Label]:
+    """Labels on one item or note, alphabetical.
+
+    Pass ``type_`` when you already know it — see :func:`_target` for why
+    guessing can pick the wrong row."""
+    _, row_id, table, column = _target(conn, ident, type_)
     return [
         Label.from_row(r)
         for r in conn.execute(
