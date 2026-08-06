@@ -50,3 +50,7 @@ Web Task 7: complete (commits a6818f4..HEAD, review clean after fixes)
   Fixed: no regression guard on the sandbox attribute (now mutation-verified); NoteEdit silently ignored unknown fields (now 422).
 Web Task 8: complete (commit 48d4480). Verified live by controller: empty store renders a welcome page (200, no crash), populated store shows red/unfiled/goals/projects, HTML in a project title escaped. Full suite 650 passed, 96.35%.
   Accepted: one query per goal for advancing epics, ponytail-commented.
+Web Task 9: complete (commits e5eeadd..HEAD, review clean after fixes)
+  IMPORTANT CORRECTION TO THE PLAN: mode=ro does NOT block ATTACH DATABASE or PRAGMA writable_schema. My plan asserted it did. Closed with a deny-by-default sqlite3 authorizer (reads only).
+  Fixed: hostile-label escaping test was vacuous (payload never reached the data); array-form encoding fields skipped validation.
+  Verified by controller: INSERT/UPDATE/DELETE/ATTACH/PRAGMA writable_schema all refused, db unchanged, no attached file; 3 charts render; script order vega->vega-lite->vega-embed; broken config does not 500 the page.
