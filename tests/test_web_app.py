@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -60,3 +61,37 @@ def test_each_request_gets_its_own_connection(client: TestClient) -> None:
     # endpoints in a threadpool, so a shared one is a latent ProgrammingError.
     assert client.get("/").status_code == 200
     assert client.get("/").status_code == 200
+
+
+# --- Findings from the task review -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",                          # absent or empty Host must not fail open
+        "evil.example.com",
+        "evil.com:8766",
+        "127.0.0.1.evil.com",
+        "localhost:8766@evil.com",   # naive rsplit(":") read this as "localhost"
+        "127.0.0.1:8766@evil.com",
+        "[::1]:8766@evil.com",
+        "[::1]junk",
+    ],
+)
+def test_a_host_that_is_not_this_machine_is_refused(
+    client: TestClient, host: str
+) -> None:
+    # This check is the whole security model, so it fails closed on anything it
+    # does not positively recognise — including a missing header.
+    assert client.get("/", headers={"Host": host}).status_code == 421
+
+
+def test_the_page_shell_references_only_assets_that_exist() -> None:
+    # base.html loading a 404 on every page view is the kind of thing nobody
+    # notices until they are debugging something else.
+    from onigiri.web import app as module
+
+    shell = (module.TEMPLATES / "base.html").read_text(encoding="utf-8")
+    for reference in re.findall(r'(?:src|href)="/static/([^"]+)"', shell):
+        assert (module.STATIC / reference).is_file(), f"missing /static/{reference}"

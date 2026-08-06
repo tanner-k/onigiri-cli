@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import uvicorn
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -28,18 +28,33 @@ TEMPLATES = HERE / "templates"
 STATIC = HERE / "static"
 
 #: Host header values that mean "this machine". Ports are stripped before the
-#: comparison, so 127.0.0.1:8766 and [::1]:8766 both pass.
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", ""})
+#: comparison, so 127.0.0.1:8766 and [::1]:8766 both pass. An empty or absent
+#: Host is deliberately **not** here: this check is the security model, and a
+#: model that fails open on a missing header is not one.
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 
 templates = Jinja2Templates(directory=str(TEMPLATES))
 
 
 def _hostname(header: str) -> str:
-    """Strip the port from a Host header, IPv6 brackets included."""
+    """Strip the port from a Host header, IPv6 brackets included.
+
+    A trailing ``:`` group is removed only when it is entirely digits. Stripping
+    whatever follows the last colon would accept ``localhost:8766@evil.com`` as
+    ``localhost`` — a browser cannot send that (``Host`` is a forbidden header
+    derived from the parsed URL authority), but a guard that is the whole
+    security model should not depend on the caller being a browser.
+    """
     host = header.strip().lower()
     if host.startswith("["):
-        return host.split("]", 1)[0] + "]"
-    return host.rsplit(":", 1)[0] if ":" in host else host
+        bracket, _, rest = host.partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return host  # junk after the literal — fail closed
+        return bracket + "]"
+    name, sep, port = host.rpartition(":")
+    if sep and port.isdigit():
+        return name
+    return host
 
 
 class HostGuard(BaseHTTPMiddleware):
@@ -102,5 +117,11 @@ def serve(*, host: str = ics.HOST, port: int = 8766) -> None:
             f"refusing to bind {host!r}: the web UI serves loopback only"
             f" ({', '.join(sorted(ics.LOOPBACK))})"
         )
-    db.init_schema(db.connect(config.db_path()))
+    # `oni serve` reaches here with the schema already applied, but serve() is
+    # also called directly, and a first run should not 500 on a missing table.
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+    finally:
+        conn.close()
     uvicorn.run(create_app(), host=host, port=port, log_level="warning")
