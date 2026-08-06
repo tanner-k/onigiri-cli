@@ -168,3 +168,62 @@ document.addEventListener("DOMContentLoaded", () => {
     toast(message);
   });
 });
+
+// Charts: each is a <script type="application/json"> block beside an empty
+// container div. Read with JSON.parse — never eval, never interpolated into
+// a runnable script — because the spec's data.values can carry an actor
+// name or a task title, both user text.
+//
+// The theme is vega-embed's third argument, never part of the spec: colour
+// is read from app.css's custom properties at render time, so that
+// stylesheet stays the one place colour is defined. Re-read on a
+// prefers-color-scheme flip and re-embed, finalizing the old view first —
+// vega-embed does not pick up a config change on an already-rendered view.
+document.addEventListener("DOMContentLoaded", () => {
+  if (typeof vegaEmbed === "undefined") return;
+
+  /** @returns {object} A Vega config built from app.css's custom properties. */
+  function chartTheme() {
+    const style = getComputedStyle(document.documentElement);
+    const colour = (name) => style.getPropertyValue(name).trim();
+    return {
+      background: "transparent",
+      axis: {
+        labelColor: colour("--fg-muted"),
+        titleColor: colour("--fg"),
+        gridColor: colour("--border"),
+        domainColor: colour("--border"),
+      },
+      legend: { labelColor: colour("--fg"), titleColor: colour("--fg") },
+      title: { color: colour("--fg") },
+      range: {
+        category: [colour("--accent"), colour("--green"), colour("--amber"), colour("--red")],
+      },
+    };
+  }
+
+  const containers = document.querySelectorAll(".chart[data-chart]");
+
+  function renderAll() {
+    const config = chartTheme();
+    containers.forEach((container) => {
+      const specEl = document.getElementById(`chart-spec-${container.dataset.chart}`);
+      if (!specEl) return;
+      let spec;
+      try {
+        spec = JSON.parse(specEl.textContent);
+      } catch (err) {
+        return; // Malformed JSON should not have reached the page; skip it.
+      }
+      if (container._view) container._view.finalize();
+      vegaEmbed(container, spec, { config, actions: false }).then((result) => {
+        container._view = result.view;
+      });
+    });
+  }
+
+  if (containers.length > 0) {
+    renderAll();
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAll);
+  }
+});

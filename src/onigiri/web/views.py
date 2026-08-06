@@ -14,10 +14,11 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from onigiri import brief, docs, events, links as links_mod
+from onigiri import brief, config, docs, events, links as links_mod
 from onigiri import items as items_mod
 from onigiri import labels, query, search
 from onigiri.models import Goal, Item, Label
+from onigiri.web import charts
 from onigiri.web.app import get_conn, templates
 
 router = APIRouter()
@@ -366,3 +367,33 @@ def note_view(
         request, "note.html",
         {"note": note, "note_labels": labels.for_ident(conn, slug)},
     )
+
+
+@router.get("/charts", response_class=HTMLResponse)
+def charts_view(request: Request) -> HTMLResponse:
+    """Every configured chart: the shipped examples, plus anything under
+    ``~/.config/onigiri/charts/``.
+
+    No `Depends(get_conn)` here — `charts.render` opens (and closes) its own
+    read-only connection per chart, because each one needs its own SQLite
+    authorizer for the life of exactly one query.
+
+    Each chart is rendered independently: a config that fails to parse, or
+    whose query fails, or whose mark or fields are wrong, shows its error
+    beside the charts that loaded fine rather than taking the whole page
+    down.
+    """
+    db_path = config.db_path()
+    results: list[tuple[charts.ChartConfig, dict[str, object] | None, str | None]] = []
+    for cfg in charts.load_all():
+        if cfg.error is not None:
+            results.append((cfg, None, cfg.error))
+            continue
+        try:
+            spec = charts.render(db_path, cfg)
+        except charts.ChartError as exc:
+            results.append((cfg, None, str(exc)))
+        else:
+            results.append((cfg, spec, None))
+
+    return templates.TemplateResponse(request, "charts.html", {"charts": results})

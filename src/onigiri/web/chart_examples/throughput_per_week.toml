@@ -1,0 +1,23 @@
+# Items closed per week. `date(done_at, 'weekday 0', '-6 days')` buckets
+# each `done_at` to the Monday that starts its week — SQLite does the
+# reshaping, no dataframe library required. The bucket comes back as a
+# date-only string ("2026-08-01"), which is exactly the shape render()
+# widens to local midnight before it reaches the browser.
+title = "Throughput per week"
+mark  = "bar"
+sql   = """
+SELECT date(done_at, 'weekday 0', '-6 days') AS week, COUNT(*) AS count
+FROM   item
+WHERE  done_at IS NOT NULL
+GROUP BY week
+ORDER BY week
+"""
+
+[encoding.x]
+field    = "week"
+type     = "temporal"
+timeUnit = "yearweek"
+
+[encoding.y]
+field = "count"
+type  = "quantitative"
