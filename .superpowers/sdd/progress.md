@@ -54,3 +54,7 @@ Web Task 9: complete (commits e5eeadd..HEAD, review clean after fixes)
   IMPORTANT CORRECTION TO THE PLAN: mode=ro does NOT block ATTACH DATABASE or PRAGMA writable_schema. My plan asserted it did. Closed with a deny-by-default sqlite3 authorizer (reads only).
   Fixed: hostile-label escaping test was vacuous (payload never reached the data); array-form encoding fields skipped validation.
   Verified by controller: INSERT/UPDATE/DELETE/ATTACH/PRAGMA writable_schema all refused, db unchanged, no attached file; 3 charts render; script order vega->vega-lite->vega-embed; broken config does not 500 the page.
+Web Task 10: complete (commit 5c32d3b). docs/web.md written; spec amended in 3 places (polars omitted, server-side ordering, mode=ro insufficiency); README + CLAUDE.md updated; AGENTS.md symlink intact.
+  Implementer caught 2 drafting errors (no --host flag; /charts is not purely event-table) and one spec/code mismatch (spec said port 8765, actual 8766).
+
+ALL 10 WEB TASKS COMPLETE. Final whole-branch review next.
