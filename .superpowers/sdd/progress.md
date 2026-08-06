@@ -58,3 +58,10 @@ Web Task 10: complete (commit 5c32d3b). docs/web.md written; spec amended in 3 p
   Implementer caught 2 drafting errors (no --host flag; /charts is not purely event-table) and one spec/code mismatch (spec said port 8765, actual 8766).
 
 ALL 10 WEB TASKS COMPLETE. Final whole-branch review next.
+
+Final whole-branch review (opus): 3 Important + 6 Minor, ALL FIXED in b4cc77a..18bc73a.
+  Important: partial-capture message always said 0 items; every goal link on the summary was a 404; summary rollup counts silently capped at 200.
+  All three were in Task 8 (summary view) -- the one task dispatched to a cheaper model, and the one with tautological tests. Signal worth remembering.
+  Minors fixed: CSRF defence pinned + documented (it rested on a FastAPI content-type detail); false "shell-quoted" claim corrected in config.py and docs/voice.md; dead index.html deleted; stale build-plan docstrings rewritten.
+
+BRANCH COMPLETE. 673 passing, 95.86%. Verified live: voice capture -> web UI end to end, all six routes 200, titles escaped, labels filter, Done gate holds.
