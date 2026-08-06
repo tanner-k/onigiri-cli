@@ -76,9 +76,12 @@ class Voice:
     """Voice capture settings.
 
     ``transcribe`` and ``record`` are command templates, not argv lists: a
-    backend swap is a config edit, never a code change. ``{audio}``,
-    ``{model}``, ``{outdir}``, ``{out}``, and ``{seconds}`` are substituted
-    and shell-quoted before the string is split; nothing reaches a shell.
+    backend swap is a config edit, never a code change. The template is split
+    into argv elements first, and ``{audio}``, ``{model}``, ``{outdir}``,
+    ``{out}``, and ``{seconds}`` are then swapped in whole-element, never
+    interpolated into the string — see :func:`onigiri.transcribe.build_argv`.
+    Nothing is quoted because nothing reaches a shell: ``subprocess.run`` is
+    called with the argv list directly, ``shell=False``.
     """
 
     backend: str = DEFAULT_VOICE_BACKEND

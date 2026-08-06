@@ -38,9 +38,11 @@ note = ["note to self", "idea"]
 goal = ["goal"]
 ```
 
-`{audio}`, `{model}`, `{outdir}`, and `{out}` are substituted and shell-quoted;
-nothing reaches a shell. **The backend must write JSON**, into `{outdir}` or to
-`{out}.json`.
+The template is split into a command line first, and `{audio}`, `{model}`,
+`{outdir}`, and `{out}` are then swapped in as whole argv elements — never
+interpolated into the string. Nothing is quoted because nothing reaches a
+shell: the result runs as an argv list, `shell=False`. **The backend must
+write JSON**, into `{outdir}` or to `{out}.json`.
 
 ### Backends
 
