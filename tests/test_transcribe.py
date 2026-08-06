@@ -280,3 +280,62 @@ def test_the_shape_guard_covers_every_reader_not_just_the_default(
             voice=config.Voice(backend="whisper-cpp"),
             runner=_fake_runner({"transcription": [{"offsets": "nope", "text": "x"}]}),
         )
+
+
+# --- Ground truth --------------------------------------------------------------
+
+#: Real output from `parakeet-mlx --output-format json` on the committed
+#: sample.wav, model mlx-community/parakeet-tdt-0.6b-v3, captured verbatim.
+#: The reader below was originally written from a design document's prose
+#: description of this shape, with no way to check it — the model was not
+#: installed. This file is what closes that gap: it is not a hand-written
+#: approximation of the payload, it is the payload.
+REAL_PARAKEET = (
+    Path(__file__).parent / "fixtures" / "audio" / "expected" / "sample.parakeet.json"
+)
+
+
+def test_the_parakeet_reader_handles_real_model_output() -> None:
+    raw = json.loads(REAL_PARAKEET.read_text(encoding="utf-8"))
+    result = transcribe.READERS["parakeet"](raw)
+
+    assert result.text.startswith("Hello, I am wanting to wash the car")
+    assert len(result.segments) == 2
+    first = result.segments[0]
+    assert first.text.startswith("Hello, I am wanting")
+    assert first.start == 8.32
+    assert first.end == 24.32
+    assert first.confidence == 0.992
+
+
+def test_real_output_carries_keys_the_reader_ignores() -> None:
+    # Parakeet also emits `duration` and a per-token array. The reader takes
+    # neither. This pins that ignoring them is deliberate — a future reader
+    # that started raising on unknown keys would break against real output.
+    raw = json.loads(REAL_PARAKEET.read_text(encoding="utf-8"))
+    assert {"duration", "tokens"} <= set(raw["sentences"][0])
+    assert transcribe.READERS["parakeet"](raw).segments[0].confidence == 0.992
+
+
+def test_parakeet_emits_nothing_for_leading_silence() -> None:
+    # The transducer property the backend was chosen for: the fixture has ~8s
+    # of lead-in and Parakeet starts at 8.32s rather than inventing text there,
+    # which is where Whisper's encoder-decoder routinely hallucinates.
+    raw = json.loads(REAL_PARAKEET.read_text(encoding="utf-8"))
+    assert transcribe.READERS["parakeet"](raw).segments[0].start > 8.0
+
+
+def test_the_real_transcript_segments_into_the_documented_five_tasks() -> None:
+    # The whole pipeline's contract, end to end from real model output:
+    # tests/fixtures/audio/README.md promises these five.
+    from onigiri.segment import segment
+
+    raw = json.loads(REAL_PARAKEET.read_text(encoding="utf-8"))
+    text = transcribe.READERS["parakeet"](raw).text
+    assert segment(text) == (
+        "wash the car",
+        "mow the lawn",
+        "email the recruiter",
+        "renew the registration",
+        "pay the bills",
+    )
