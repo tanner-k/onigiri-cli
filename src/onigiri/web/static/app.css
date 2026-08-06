@@ -1,0 +1,162 @@
+/* Onigiri web UI. Plain CSS, no build step.
+ *
+ * Every colour is a custom property on :root — Task 9 reads these at
+ * runtime (chart colours, label swatches), so this file stays the one
+ * place colour is defined. Keep it that way: no colour literal outside
+ * this block.
+ */
+:root {
+  --bg: #ffffff;
+  --bg-alt: #f4f4f5;
+  --fg: #1a1a1a;
+  --fg-muted: #6b6b6b;
+  --border: #d8d8d8;
+  --accent: #2563eb;
+  --red: #dc2626;
+  --green: #16a34a;
+  --amber: #d97706;
+  --card-bg: #ffffff;
+  --label-bg: #e5e7eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181a;
+    --bg-alt: #1f2023;
+    --fg: #e8e8e8;
+    --fg-muted: #9a9a9a;
+    --border: #34363a;
+    --accent: #60a5fa;
+    --red: #f87171;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --card-bg: #202124;
+    --label-bg: #2c2d31;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 system-ui, -apple-system, sans-serif;
+}
+
+nav {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+nav a {
+  color: var(--fg);
+  text-decoration: none;
+}
+
+nav a:hover {
+  color: var(--accent);
+}
+
+nav .search {
+  margin-left: auto;
+}
+
+nav .search input {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 4rem;
+}
+
+h1, h2, h3 {
+  font-weight: 600;
+}
+
+/* The board: a flex row of columns, each a status. */
+.board {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  overflow-x: auto;
+}
+
+.column {
+  flex: 1 0 14rem;
+  min-width: 14rem;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.75rem;
+}
+
+.column h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+}
+
+.card {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.6rem;
+  margin-bottom: 0.5rem;
+}
+
+.card:last-child {
+  margin-bottom: 0;
+}
+
+.label {
+  display: inline-block;
+  background: var(--label-bg);
+  color: var(--fg);
+  border-radius: 999px;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.8rem;
+  margin-right: 0.3rem;
+}
+
+.red {
+  color: var(--red);
+}
+
+.project-list {
+  list-style: none;
+  padding: 0;
+}
+
+.project-list li {
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.5rem;
+  transform: translateX(-50%);
+  background: var(--fg);
+  color: var(--bg);
+  padding: 0.5rem 1rem;
+  border-radius: 6px;
+}
+
+#toast[hidden] {
+  display: none;
+}

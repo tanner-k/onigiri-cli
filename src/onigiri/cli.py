@@ -262,6 +262,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sv = sub.add_parser("serve-ics", parents=[common], help="serve the calendar on loopback")
     sv.add_argument("--port", type=int, help="defaults to [ics].port in config.toml")
+
+    web = sub.add_parser("serve", parents=[common], help="the web UI, loopback only")
+    web.add_argument("--port", type=int, default=8766)
     return p
 
 
@@ -593,6 +596,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 pass
             finally:
                 server.server_close()
+        case "serve":
+            from onigiri.web import app as web_app
+
+            print(f"http://127.0.0.1:{args.port}/", file=sys.stderr)
+            web_app.serve(port=args.port)
+            return 0
     return 0
 
 
