@@ -41,3 +41,7 @@ Web Task 5: complete (commit ed931eb, review clean, minors only)
   Body renders as escaped plain text, not marked-parsed (marked does not sanitize, no sanitizer vendored). No |safe anywhere, no innerHTML.
   Reviewer verified the (item_key, ts) index claim with EXPLAIN QUERY PLAN.
   Rigor lapse: implementer reported 574 passing; real number was 610 (diff was additions-only, nothing deleted).
+Web Task 6: complete (commits ed931eb..a6818f4, review clean after one fix round)
+  Critical: revert() snapped cards back to the WRONG order on same-column drags (Sortable has already moved the node at onEnd). Fixed by removing the node before computing the reference; verified by simulation across all four drag cases.
+  Important x2: neighbour keys from the client were unvalidated; equal neighbour positions produced a tie. Both fixed with tests.
+  Design confirmed: the board cannot force a task to Done -- no --force path in the browser is deliberate. Task 10 MUST document it and point at `oni set --force --reason`.
