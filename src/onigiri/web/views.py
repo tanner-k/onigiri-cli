@@ -1,7 +1,9 @@
-"""HTML page routes. Tasks 4-8 fill this out one view at a time.
+"""HTML page routes: summary, table, board, item, notes, and charts.
 
-Task 4 adds the table view: the primary surface, a filterable grid over any
-item selection.
+Every route reads through :mod:`onigiri.query` (or another service module) —
+no raw SQL here — and renders a Jinja2 template from ``web/templates/``. An
+unknown key or slug degrades to a 200 with an empty/404 state rather than a
+500, so a stale bookmark or a mistyped URL never crashes the page.
 """
 
 from __future__ import annotations
@@ -31,21 +33,12 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     Shows every project with rollup counts by status, what is red, what is due,
     and what is unfiled across items, notes, and goals.
     """
-    # Gather all projects with their item counts
+    # Gather all projects with their item counts. status_counts is not capped
+    # at list_items' 200-row limit — a rollup has to answer the real total.
     projects = query.list_items(conn, kind="project")
-
-    # For each status, build a rollup count per project
-    project_counts: dict[str, dict[str, int]] = {p.key: {} for p in projects}
-    for status in query.STATUSES:
-        items_by_status = query.list_items(conn, status=status)
-        for item in items_by_status:
-            # Extract the project key from the item path (first segment)
-            if "/" in item.path:
-                project_key = item.path.split("/")[0]
-                if project_key in project_counts:
-                    project_counts[project_key][status] = (
-                        project_counts[project_key].get(status, 0) + 1
-                    )
+    project_counts: dict[str, dict[str, int]] = {
+        p.key: query.status_counts(conn, under=p.key) for p in projects
+    }
 
     # Get the brief: due, red, working, and unfiled counts
     brief_data = brief.build_brief(conn)
@@ -58,22 +51,16 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
     # batch this into a single query that joins link → epic.
     goals: list[tuple[Goal, list[Item]]] = []
-    all_goals = [
-        Goal.from_row(r)
-        for r in conn.execute("SELECT * FROM goal ORDER BY created_at")
-    ]
     # Only show goals that either have advancing epics or are triaged
-    for goal in all_goals:
+    for goal in query.all_goals(conn):
         goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
         advancing_epics: list[Item] = []
         for link in goal_links:
             # The link points from epic to goal, so src is the epic
             if link.src_type == "item":
-                epic_row = conn.execute(
-                    "SELECT * FROM item WHERE id = ?", (link.src_id,)
-                ).fetchone()
-                if epic_row is not None:
-                    advancing_epics.append(Item.from_row(epic_row))
+                epic = query.item_by_id(conn, link.src_id)
+                if epic is not None:
+                    advancing_epics.append(epic)
         # Only include goals that have advancing epics (goals with links section)
         if advancing_epics:
             goals.append((goal, advancing_epics))

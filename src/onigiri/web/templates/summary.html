@@ -111,7 +111,12 @@
             {% for goal in unfiled_goals %}
               {% if goal.slug not in goal_slugs_with_links %}
                 <li>
-                  <a href="/notes/{{ goal.slug }}">{{ goal.title }}</a>
+                  <span class="label">{{ goal.slug }}</span>
+                  <strong>{{ goal.title }}</strong>
+                  <span class="goal-status">{{ goal.status }}</span>
+                  {% if goal.target %}
+                    <span class="goal-target">{{ goal.target }}</span>
+                  {% endif %}
                 </li>
               {% endif %}
             {% endfor %}
@@ -127,7 +132,12 @@
       <ul class="goal-list">
         {% for goal, advancing_epics in goals %}
           <li>
-            <a href="/notes/{{ goal.slug }}">{{ goal.title }}</a>
+            <span class="label">{{ goal.slug }}</span>
+            <strong>{{ goal.title }}</strong>
+            <span class="goal-status">{{ goal.status }}</span>
+            {% if goal.target %}
+              <span class="goal-target">{{ goal.target }}</span>
+            {% endif %}
             {% if advancing_epics %}
               <span class="advances-section">
                 <span class="advances-label">advanced by:</span>

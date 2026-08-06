@@ -89,6 +89,35 @@ def list_notes(
     return [Note.from_row(r) for r in conn.execute(sql, params)]
 
 
+def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict[str, int]:
+    """Item counts by status, optionally scoped to a subtree.
+
+    Same ``under`` semantics as :func:`list_items` — the named item itself is
+    excluded, only its descendants count — but unlike ``list_items`` this is
+    never capped: a rollup count has to answer the real total, not a page of
+    it, so it does the counting in SQL rather than counting a limited list.
+    """
+    sql = "SELECT status, COUNT(*) AS n FROM item WHERE 1=1"
+    params: list[object] = []
+    if under:
+        parent = items_mod.require_item(conn, under)
+        sql += " AND path LIKE ? || '/%'"
+        params.append(parent.path)
+    sql += " GROUP BY status"
+    return {r["status"]: r["n"] for r in conn.execute(sql, params)}
+
+
+def all_goals(conn: sqlite3.Connection) -> list[Goal]:
+    """Every goal, oldest first."""
+    return [Goal.from_row(r) for r in conn.execute("SELECT * FROM goal ORDER BY created_at")]
+
+
+def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
+    """One item by its internal row id, for resolving a link's endpoint."""
+    row = conn.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
+    return Item.from_row(row) if row else None
+
+
 def tree(
     conn: sqlite3.Connection, key: str, depth: int | None = None
 ) -> list[tuple[int, Item]]:

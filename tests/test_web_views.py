@@ -463,71 +463,93 @@ def test_the_summary_shows_every_project(
 def test_the_summary_shows_project_rollup_counts_by_status(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Each project shows counts of items by status."""
+    """Each project shows a specific count for a specific status."""
     k = _tree(store)
     items.update_item(store, k["t1"], status="working", at=NOW)
     items.update_item(store, k["t2"], status="waiting", at=NOW)
     body = client.get("/").text
-    # The response should contain counts, e.g. "backlog: 0" or similar.
-    # We verify the project key is there and counts are shown.
     assert k["p"] in body
-    # Check that status information is present for the project section
-    assert "working" in body.lower() or "waiting" in body.lower() or "backlog" in body.lower()
+    assert "working: 1" in body
+    assert "waiting: 1" in body
+
+
+def test_the_summary_rollup_count_is_not_capped_at_200(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """`query.list_items` caps at 200 rows by default; a rollup *count* has to
+    answer the real total or it is silently wrong, not just short a page —
+    unlike a truncated list, nothing here signals the truncation to the user.
+    250 backlog tasks plus the epic and story above them (also backlog by
+    default) is 252 descendants of one project; the old code, capped at 200
+    total backlog items *across the whole store*, would render 200."""
+    p = items.create_item(store, kind="project", title="Bulk", project_slug="BULK", at=NOW).key
+    e = items.create_item(store, kind="epic", title="e", parent_key=p, at=NOW).key
+    s = items.create_item(store, kind="story", title="s", parent_key=e, at=NOW).key
+    for n in range(250):
+        items.create_item(store, kind="task", title=f"task {n}", parent_key=s, at=NOW)
+    body = client.get("/").text
+    assert "backlog: 252" in body
 
 
 def test_the_summary_shows_red_items(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Items with test_status='red' appear in a red section."""
+    """A red item's key appears inside the red section specifically, not just
+    somewhere on the page (the heading itself contains "Red")."""
     k = _tree(store)
     items.update_item(store, k["t1"], test_status="red", at=NOW)
     body = client.get("/").text
-    assert k["t1"] in body
-    # Verify there's a red section (heading or similar)
-    assert "red" in body.lower()
+    red_section = body.split('class="red-section"')[1].split("</section>")[0]
+    assert k["t1"] in red_section
+    assert k["t2"] not in red_section
 
 
 def test_the_summary_shows_due_items(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Items due today or earlier appear in a due section."""
+    """A due item's key and date appear inside the due section specifically."""
     k = _tree(store)
     items.update_item(store, k["t1"], due="2026-08-03", at=NOW)
     body = client.get("/").text
-    assert k["t1"] in body
-    assert "due" in body.lower() or "2026-08-03" in body
+    due_section = body.split('class="due-section"')[1].split("</section>")[0]
+    assert k["t1"] in due_section
+    assert "2026-08-03" in due_section
+    assert k["t2"] not in due_section
 
 
 def test_the_summary_shows_unfiled_items(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Unfiled items (no parent) appear on the summary."""
+    """An unfiled item's key and title appear inside the unfiled section."""
     unfiled = items.create_item(
         store, kind="task", title="Loose task", project_slug="INBOX", at=NOW
     )
     body = client.get("/").text
-    assert unfiled.key in body
-    assert "unfiled" in body.lower()
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert unfiled.key in unfiled_section
+    assert "Loose task" in unfiled_section
 
 
 def test_the_summary_shows_unfiled_notes(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Unfiled notes (triaged_at is NULL) appear on the summary."""
+    """A specific unfiled note's slug and title appear in the unfiled section."""
     note = docs.create_note(store, title="Loose note", body="Notes without triage", at=NOW)
     body = client.get("/").text
-    assert note.slug in body
-    assert "unfiled" in body.lower()
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert note.slug in unfiled_section
+    assert "Loose note" in unfiled_section
 
 
 def test_the_summary_shows_unfiled_goals(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Unfiled goals (triaged_at is NULL) appear on the summary."""
+    """A specific unfiled goal's slug and title appear in the unfiled section."""
     goal = docs.create_goal(store, title="Loose goal", body="Goals without triage", at=NOW)
     body = client.get("/").text
-    assert goal.slug in body
-    assert "unfiled" in body.lower()
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert goal.slug in unfiled_section
+    assert "Loose goal" in unfiled_section
 
 
 def test_the_summary_shows_goals_with_advances_links(
@@ -545,6 +567,31 @@ def test_the_summary_shows_goals_with_advances_links(
     assert goal.slug in body
     # The epic key should appear in the context of goals
     assert k["e"] in body
+
+
+def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Goals live in the `goal` table, read by `docs.get_goal`, but there is
+    no `/notes/{slug}` route for a goal slug — `docs.get_note` would 404 on
+    it. A goal's slug, status, and title must still render, just not as a
+    link to a route that does not exist."""
+    from onigiri import links as links_mod
+
+    k = _tree(store)
+    unfiled_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
+    linked_goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
+    links_mod.create_link(store, k["e"], "advances", linked_goal.slug, at=NOW)
+
+    body = client.get("/").text
+    assert f'href="/notes/{unfiled_goal.slug}"' not in body
+    assert f'href="/notes/{linked_goal.slug}"' not in body
+    # The goal still renders — slug, title, status — just not as a link.
+    assert unfiled_goal.slug in body
+    assert linked_goal.slug in body
+    assert "Loose goal" in body
+    assert "Auth complete" in body
+    assert "active" in body  # docs.create_goal's default status
 
 
 def test_the_summary_escapes_project_html_titles(
