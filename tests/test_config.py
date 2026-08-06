@@ -199,3 +199,9 @@ def test_the_record_command_hides_ffmpegs_banner() -> None:
     # run_cmd keeps of stderr, so the actual cause — "no audio device", the
     # unglamorous reality of a missing Microphone grant — never surfaces.
     assert "-hide_banner" in config.DEFAULT_RECORD
+
+
+def test_the_record_command_lets_ffmpeg_read_the_terminal() -> None:
+    # -nostdin makes ffmpeg ignore the keyboard, so `q` — the documented way
+    # to stop a recording — did nothing at all.
+    assert "-nostdin" not in config.DEFAULT_RECORD

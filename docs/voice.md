@@ -17,7 +17,27 @@ backend is a program you install; `oni doctor` tells you whether it is there.
     brew install ffmpeg                   # only for `oni capture` with no file
 
 `ffmpeg` needs Microphone permission the first time, granted once in System
-Settings → Privacy & Security → Microphone.
+Settings → Privacy & Security → Microphone. Until that is granted, `oni
+capture` with no file fails with ffmpeg's `Input/output error`.
+
+## Stopping a recording
+
+`oni capture` with no file records until you stop it, with `record_seconds`
+(default 300) as a runaway guard so a forgotten session cannot fill the disk.
+
+| Key | What happens |
+|---|---|
+| `q` | Stops the recorder. The recording so far is transcribed and filed. |
+| Ctrl-C | Same — SIGINT is handed to the recorder and the capture continues. |
+
+Either way the audio is kept. A recording you just made is never discarded
+because of how you chose to end it.
+
+**One caveat: Ctrl-C does not survive `uv run`.** `uv` takes the signal first
+and kills the command before Onigiri sees it, so `uv run oni capture` plus
+Ctrl-C ends with a traceback — the audio is still in the drop folder, and
+`oni capture <that file>` files it. Press `q` instead, or run an installed
+`oni` rather than going through `uv run`.
 
 ## Configuration
 

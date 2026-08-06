@@ -8,8 +8,10 @@ attributable to a specific stage.
 
 from __future__ import annotations
 
+import contextlib
+import signal
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -236,6 +238,35 @@ def capture(
     )
 
 
+@contextlib.contextmanager
+def _sigint_belongs_to_the_recorder() -> Iterator[None]:
+    """Let Ctrl-C stop the recording without killing the capture.
+
+    Ctrl-C reaches every process in the foreground group, so ``ffmpeg`` gets a
+    SIGINT — which is what stops it, and what we want — and so does this
+    process, where Python turns it into a ``KeyboardInterrupt``. Catching that
+    around the recorder is not enough: the flag is set by a C-level handler and
+    the exception surfaces at the next bytecode boundary, which in practice was
+    *after* the recorder returned, inside the transcription subprocess. The
+    recording was made and then thrown away with a traceback.
+
+    So for the duration of the recording, SIGINT is ignored here and handled
+    only by the recorder. The previous handler is always restored.
+
+    Falls back to doing nothing off the main thread, where ``signal.signal``
+    raises — only tests call it from there, and they inject a fake recorder.
+    """
+    try:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 #: Grace on top of the runaway guard before the subprocess itself is killed.
 RECORD_GRACE_S = 30
 
@@ -248,24 +279,32 @@ def record(
 ) -> Path:
     """Record from the microphone into ``dest``.
 
-    Recording runs until you stop it, with ``record_seconds`` as a runaway
-    guard so a forgotten session cannot fill the disk.
+    Stop it with ``q`` or with Ctrl-C; ``record_seconds`` is a runaway guard so
+    a forgotten session cannot fill the disk. Either way the recording so far
+    is kept and filed — the two keys a person actually presses both have to
+    mean "stop and use it", not "throw it away".
 
-    A nonzero exit that still left audio on disk is treated as success:
-    interrupting ``ffmpeg`` with Ctrl-C writes a complete file and returns 255,
-    and discarding that would lose a recording the user just made.
+    Both arrive as failures and are treated as success when audio survived:
+    Ctrl-C reaches ``ffmpeg`` as SIGINT, which finalises the file and exits
+    255, and also reaches this process as ``KeyboardInterrupt``. Discarding
+    either would lose a recording the user just made, which is the one thing
+    this module promises never to do.
 
     Raises:
         CaptureError: the recorder failed and left no usable audio.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        runner(
-            voice.record,
-            {"audio": str(dest), "seconds": str(voice.record_seconds)},
-            voice.record_seconds + RECORD_GRACE_S,
-        )
-    except transcribe.TranscribeError as exc:
-        if not (dest.exists() and dest.stat().st_size > 0):
-            raise CaptureError(f"recording failed: {exc}") from exc
+    with _sigint_belongs_to_the_recorder():
+        try:
+            runner(
+                voice.record,
+                {"audio": str(dest), "seconds": str(voice.record_seconds)},
+                voice.record_seconds + RECORD_GRACE_S,
+            )
+        except (transcribe.TranscribeError, KeyboardInterrupt) as exc:
+            # KeyboardInterrupt is a BaseException and needs naming explicitly.
+            # It should not arrive here at all while the context manager is
+            # active, but an injected runner in a test can still raise it.
+            if not (dest.exists() and dest.stat().st_size > 0):
+                raise CaptureError(f"recording failed: {exc}") from exc
     return dest

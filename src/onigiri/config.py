@@ -32,7 +32,11 @@ DEFAULT_VOICE_TIMEOUT = 300
 DEFAULT_VOICE_MIN_WORDS = 3
 DEFAULT_VOICE_PROJECT = "INBOX"
 DEFAULT_RECORD = (
-    "ffmpeg -hide_banner -nostdin -f avfoundation -i :0 -ar 16000 -ac 1"
+    # No -nostdin: ffmpeg has to read the terminal for `q` to stop a
+    # recording. This command is only ever run interactively, by
+    # `oni capture` with no file, so there is no unattended caller whose
+    # stdin it could steal.
+    "ffmpeg -hide_banner -f avfoundation -i :0 -ar 16000 -ac 1"
     " -t {seconds} -y {audio}"
 )
 DEFAULT_RECORD_SECONDS = 300

@@ -401,3 +401,57 @@ def test_a_failure_before_any_row_lands_does_not_claim_a_partial_write(
             conn, audio, voice=config.Voice(), transcriber=_stub("wash the car"))
     assert "partially written" not in str(caught.value)
     assert audio.exists()
+
+
+def test_ctrl_c_during_recording_keeps_what_was_captured(tmp_path: Path) -> None:
+    """Ctrl-C must mean "stop and file it", not "throw it away".
+
+    It arrives here as KeyboardInterrupt, which is a BaseException — so
+    `except Exception` does not catch it and the whole capture died with a
+    traceback, leaving the audio in the drop folder unfiled.
+    """
+    dest = tmp_path / "memo.wav"
+
+    def interrupted(template: str, subs: dict[str, str], timeout: int) -> str:
+        Path(subs["audio"]).write_bytes(b"RIFFdata")
+        raise KeyboardInterrupt
+
+    assert capture.record(dest, voice=config.Voice(), runner=interrupted) == dest
+    assert dest.read_bytes() == b"RIFFdata"
+
+
+def test_ctrl_c_before_any_audio_is_still_an_error(tmp_path: Path) -> None:
+    dest = tmp_path / "memo.wav"
+
+    def interrupted(template: str, subs: dict[str, str], timeout: int) -> str:
+        raise KeyboardInterrupt
+
+    with pytest.raises(capture.CaptureError, match="recording failed"):
+        capture.record(dest, voice=config.Voice(), runner=interrupted)
+
+
+def test_sigint_is_the_recorders_during_a_recording() -> None:
+    """Ctrl-C must stop the recorder without killing the capture.
+
+    Catching KeyboardInterrupt around the recorder was not enough: the flag is
+    set by a C-level handler and the exception surfaces at the next bytecode
+    boundary, which in practice was after the recorder returned, inside the
+    transcription subprocess — so the recording was made and then discarded
+    with a traceback.
+    """
+    import signal
+
+    before = signal.getsignal(signal.SIGINT)
+    with capture._sigint_belongs_to_the_recorder():
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_the_sigint_handler_is_restored_after_a_failure() -> None:
+    import signal
+
+    before = signal.getsignal(signal.SIGINT)
+    with pytest.raises(RuntimeError):
+        with capture._sigint_belongs_to_the_recorder():
+            raise RuntimeError("boom")
+    assert signal.getsignal(signal.SIGINT) is before
