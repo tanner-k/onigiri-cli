@@ -423,3 +423,20 @@ def test_a_hostile_note_body_never_appears_as_live_markup(
     assert 'onerror="window.__pwned' not in body
     assert 'href="javascript:alert(1)"' not in body
     assert "&lt;script&gt;" in body
+
+
+def test_the_preview_iframe_is_maximally_sandboxed(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The whole XSS mitigation for the preview is one HTML attribute.
+
+    Nothing else in the suite would catch someone widening it later — an
+    `allow-scripts` added "just to fix the preview" would silently restore
+    every vector the sandbox exists to close.
+    """
+    docs.create_note(store, title="Sandbox check", body="# hi")
+    body = client.get("/notes/sandbox-check").text
+    assert 'id="note-preview"' in body
+    iframe = body[body.index('<iframe id="note-preview"') :].split(">", 1)[0]
+    assert "sandbox" in iframe
+    assert "allow-" not in iframe, f"the sandbox has been widened: {iframe}"

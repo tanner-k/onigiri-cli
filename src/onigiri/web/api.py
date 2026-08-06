@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from onigiri import docs
 from onigiri import items as items_mod
@@ -101,7 +101,15 @@ def move_card(
 
 
 class NoteEdit(BaseModel):
-    """The one field the editor lets you change: the body."""
+    """The one field the editor lets you change: the body.
+
+    ``extra="forbid"`` because the clients here are not all human. Pydantic's
+    default is to ignore an unknown field, so a caller posting a ``title``
+    would get a 200 and silently never change the title — and an automated
+    caller has no way to notice. A 422 naming the field is the honest answer.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     body: str
 
