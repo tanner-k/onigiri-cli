@@ -343,3 +343,52 @@ def test_record_reports_a_failure_that_left_an_empty_file(tmp_path: Path) -> Non
 
     with pytest.raises(capture.CaptureError, match="no audio device"):
         capture.record(dest, voice=config.Voice(), runner=runner)
+
+
+# --- Findings from the whole-branch review -----------------------------------
+
+
+def test_a_misshapen_backend_payload_moves_the_audio_to_failed(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    # Before the boundary guard, a reader raising AttributeError escaped
+    # `except TranscribeError` here and stranded the audio in the inbox.
+    audio = _audio(tmp_path)
+
+    def bad_json(a: Path, *, voice: config.Voice, runner: object = None) -> None:
+        Path(tmp_path, "out.json").write_text("[1,2,3]", encoding="utf-8")
+        raise transcribe.TranscribeError("memo.json holds a JSON list")
+
+    with pytest.raises(capture.CaptureError):
+        capture.capture(conn, audio, voice=config.Voice(), transcriber=bad_json)
+    assert (audio.parent / "failed" / "memo.wav").exists()
+    assert query.list_items(conn) == []
+
+
+def test_a_second_capture_reuses_the_namespace_without_colliding(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    # The bug config._project now prevents: a namespace keys.next_key cannot
+    # scan issues the same key twice, so capture two fails on item.key.
+    first = _audio(tmp_path, name="one.wav")
+    capture.capture(conn, first, voice=config.Voice(), transcriber=_stub("wash the car"))
+    second = _audio(tmp_path, name="two.wav")
+    result = capture.capture(
+        conn, second, voice=config.Voice(), transcriber=_stub("mow the lawn"))
+    assert result.item_keys == ("INBOX-2",)
+
+
+def test_a_failure_before_any_row_lands_does_not_claim_a_partial_write(
+    conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = _audio(tmp_path)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise sqlite3.IntegrityError("no such table: note")
+
+    monkeypatch.setattr(capture.docs, "create_note", boom)
+    with pytest.raises(capture.CaptureError, match="nothing was filed") as caught:
+        capture.capture(
+            conn, audio, voice=config.Voice(), transcriber=_stub("wash the car"))
+    assert "partially written" not in str(caught.value)
+    assert audio.exists()

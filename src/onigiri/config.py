@@ -7,9 +7,18 @@ together — which is also what makes every test in this package hermetic.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: A key namespace has to be alphanumeric, because ``keys.next_key`` scans
+#: existing keys with ``^([A-Za-z0-9]+)(?:-(\d+))?$`` and a namespace outside
+#: that shape makes every existing key invisible to it — so the counter stays
+#: at zero and the same key is issued twice. Duplicated here rather than
+#: imported because this module depends on nothing inside onigiri; the copy is
+#: kept honest by ``test_voice_project_shape_matches_keys_next_key``.
+_PROJECT_RE = re.compile(r"^[A-Za-z0-9]+$")
 
 DEFAULT_NTFY_SERVER = "https://ntfy.sh"
 DEFAULT_ICS_PORT = 8765
@@ -148,6 +157,24 @@ def _prefixes(table: dict[str, object], source: Path) -> tuple[tuple[str, str], 
     return tuple(pairs)
 
 
+def _project(table: dict[str, object], source: Path) -> str:
+    """The key namespace voice captures land in, checked for shape.
+
+    Rejected at load rather than at the second capture: a namespace like
+    ``voice-memos`` files the first item fine and then collides forever, which
+    surfaces as a capture failure hours later and nowhere near its cause.
+    """
+    value = _typed(table, "voice", "project", str, DEFAULT_VOICE_PROJECT, source)
+    if not _PROJECT_RE.match(str(value)):
+        raise ValueError(
+            f"{source}: [voice].project must be letters and digits only, got"
+            f" {value!r} — a key namespace becomes a key prefix like"
+            f" {DEFAULT_VOICE_PROJECT}-1, so it cannot contain a hyphen, a"
+            f" space, or an underscore"
+        )
+    return str(value)
+
+
 def _voice(raw: dict[str, object], source: Path) -> Voice:
     table = raw.get("voice", {})
     if not isinstance(table, dict):
@@ -163,8 +190,7 @@ def _voice(raw: dict[str, object], source: Path) -> Voice:
             table, "voice", "timeout", int, DEFAULT_VOICE_TIMEOUT, source),
         min_words=_typed(  # type: ignore[arg-type]
             table, "voice", "min_words", int, DEFAULT_VOICE_MIN_WORDS, source),
-        project=_typed(  # type: ignore[arg-type]
-            table, "voice", "project", str, DEFAULT_VOICE_PROJECT, source),
+        project=_project(table, source),
         record=_typed(  # type: ignore[arg-type]
             table, "voice", "record", str, DEFAULT_RECORD, source),
         record_seconds=_typed(  # type: ignore[arg-type]

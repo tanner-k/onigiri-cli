@@ -67,7 +67,12 @@ TITLE_CHARS = 60
 
 @dataclass(frozen=True, slots=True)
 class Result:
-    """What one capture produced."""
+    """What one capture produced.
+
+    ``audio`` is where the recording came *from* and no longer exists by the
+    time this is returned; ``moved_to`` is where it is now. Both are reported
+    because the source path is what a drop-folder routing decision was made on.
+    """
 
     audio: Path
     kind: str
@@ -206,10 +211,15 @@ def capture(
         # `failed/` — this isn't a transcription failure, the transcript is
         # fine, and a human needs to reconcile the partial rows before the
         # file is safe to re-drop.
-        slug_note = f" (note {note_slug!r} was created)" if note_slug else ""
+        if note_slug is None:
+            # Nothing reached the store, so there is nothing to reconcile.
+            raise CaptureError(
+                f"{audio.name}: nothing was filed — {exc}. Audio left at {audio}."
+            ) from exc
         raise CaptureError(
-            f"{audio.name}: capture partially written{slug_note} — {exc}. "
-            f"Audio left at {audio} pending manual cleanup of the rows above."
+            f"{audio.name}: capture partially written (note {note_slug!r} and "
+            f"{len(item_keys)} item(s) landed) — {exc}. Audio left at {audio} "
+            f"pending manual cleanup of those rows."
         ) from exc
 
     return Result(

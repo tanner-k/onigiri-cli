@@ -160,3 +160,35 @@ def test_voice_min_words_must_be_an_int(tmp_path):
     path.write_text("[voice]\nmin_words = 'three'\n", encoding="utf-8")
     with pytest.raises(ValueError, match="min_words must be int"):
         config.load(path)
+
+
+def test_voice_project_accepts_an_alphanumeric_namespace(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[voice]\nproject = 'VOICE2'\n", encoding="utf-8")
+    assert config.load(path).voice.project == "VOICE2"
+
+
+@pytest.mark.parametrize("bad", ["voice-memos", "voice memos", "in_box", ""])
+def test_voice_project_rejects_a_namespace_keys_cannot_scan(
+    tmp_path: Path, bad: str
+) -> None:
+    # keys.next_key scans with ^([A-Za-z0-9]+)(?:-(\d+))?$. A namespace outside
+    # that shape makes every existing key invisible, so the counter stays at 0
+    # and the second capture collides on item.key. Caught at load instead.
+    path = tmp_path / "config.toml"
+    path.write_text(f"[voice]\nproject = '{bad}'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[voice\].project"):
+        config.load(path)
+
+
+def test_voice_project_shape_matches_keys_next_key() -> None:
+    # config duplicates the pattern rather than importing keys, because config
+    # depends on nothing inside onigiri. This is what keeps the copy honest.
+    from onigiri import keys
+
+    for good in ("INBOX", "VOICE2", "abc"):
+        assert config._PROJECT_RE.match(good)
+        assert keys._KEY_RE.match(f"{good}-1")
+    for bad in ("voice-memos", "in_box", "voice memos"):
+        assert not config._PROJECT_RE.match(bad)
+        assert not keys._KEY_RE.match(f"{bad}-1")

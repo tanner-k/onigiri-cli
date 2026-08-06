@@ -260,6 +260,7 @@ def _doctor(as_json: bool) -> int:
     settings = config.load()
     voice = settings.voice
     resolved = transcribe.available(voice.transcribe)
+    recorder = transcribe.available(voice.record)
     known = voice.backend in transcribe.READERS
     report = {
         "home": str(config.home()),
@@ -274,8 +275,8 @@ def _doctor(as_json: bool) -> int:
         },
         "record": {
             "command": voice.record,
-            "path": transcribe.available(voice.record),
-            "available": transcribe.available(voice.record) is not None,
+            "path": recorder,
+            "available": recorder is not None,
         },
     }
     if as_json:

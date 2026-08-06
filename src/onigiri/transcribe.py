@@ -56,22 +56,77 @@ class Transcript:
     language: str | None = None
 
 
-def run_cmd(template: str, subs: Mapping[str, str], timeout: int) -> str:
-    """Format a command template and run it, returning stdout.
+#: Slots whose value must land as its own argv element rather than being
+#: interpolated into a larger one. A voice memo's filename is chosen by whoever
+#: can drop a file in the inbox, so it is substituted the way
+#: :func:`runner.build_argv` substitutes ``{target}``: swapped for a whole
+#: token, never parsed.
+STANDALONE_SLOTS = frozenset({"audio"})
 
-    Substituted values are shell-quoted before the string is split, so a path
-    with spaces survives and nothing reaches a shell (``shell=False``).
+
+def build_argv(template: str, subs: Mapping[str, str]) -> list[str]:
+    """Split a command template, then swap placeholders element by element.
+
+    Splitting **first** is the whole point. Interpolating into the string and
+    splitting afterwards — which is what this used to do — has two failure
+    modes that quoting does not close: one value's text gets scanned for
+    another value's placeholder, so an audio path containing ``{model}`` comes
+    back with the model spliced into it; and the result depends on the order of
+    ``subs``, so ``{outdir}`` silently becomes ``<out>ir}`` when ``out`` is
+    substituted first. Swapping whole elements makes both impossible, and a
+    filename containing ``;`` or ``$()`` stays one inert argument.
+
+    Args:
+        template: Command line with ``{name}`` placeholders.
+        subs: Values to substitute, by placeholder name.
+
+    Returns:
+        The argv to execute.
 
     Raises:
-        TranscribeError: empty template, missing program, non-zero exit, or
-            timeout. The message always names the program.
+        TranscribeError: the template is empty, unparseable, or embeds a
+            standalone-only slot inside a larger argument.
     """
-    formatted = template
-    for key, value in subs.items():
-        formatted = formatted.replace("{" + key + "}", shlex.quote(value))
-    argv = shlex.split(formatted)
-    if not argv:
+    try:
+        parts = shlex.split(template)
+    except ValueError as exc:
+        raise TranscribeError(
+            f"command template {template!r} could not be parsed: {exc}"
+        ) from exc
+    if not parts:
         raise TranscribeError(f"empty command: {template!r}")
+
+    for slot in STANDALONE_SLOTS:
+        marker = "{" + slot + "}"
+        if slot in subs and marker not in parts and any(marker in p for p in parts):
+            raise TranscribeError(
+                f"command template {template!r} embeds {marker} inside another"
+                f" argument; it has to stand alone, because Onigiri substitutes"
+                f" an argv element and does not interpolate strings"
+            )
+
+    argv: list[str] = []
+    for part in parts:
+        whole = next((k for k in subs if part == "{" + k + "}"), None)
+        if whole is not None:
+            argv.append(subs[whole])
+            continue
+        for key, value in subs.items():
+            if key not in STANDALONE_SLOTS:
+                part = part.replace("{" + key + "}", value)
+        argv.append(part)
+    return argv
+
+
+def run_cmd(template: str, subs: Mapping[str, str], timeout: int) -> str:
+    """Substitute a command template and run it, returning stdout.
+
+    Raises:
+        TranscribeError: unparseable or empty template, missing program,
+            non-zero exit, or timeout. The message always names the program or
+            the template.
+    """
+    argv = build_argv(template, subs)
     # Expand `~` on the program itself, not only on the arguments. Without this
     # a config value like `~/.venvs/voice/bin/parakeet-mlx` raises an uncaught
     # FileNotFoundError instead of running.
@@ -92,8 +147,15 @@ def run_cmd(template: str, subs: Mapping[str, str], timeout: int) -> str:
 
 
 def available(cmd: str) -> str | None:
-    """Resolved path to a command template's program, or None if absent."""
-    argv = shlex.split(cmd)
+    """Resolved path to a command template's program, or None if absent.
+
+    A probe never raises: an unparseable template has no program to find, and
+    ``oni doctor`` exists to report that rather than die of it.
+    """
+    try:
+        argv = shlex.split(cmd)
+    except ValueError:
+        return None
     if not argv:
         return None
     return shutil.which(os.path.expanduser(argv[0]))
@@ -204,10 +266,28 @@ def transcribe(
                 f"{voice.backend}: produced no JSON in {outdir}. Does "
                 f"[voice].transcribe write JSON to {{outdir}} or {{out}}?"
             )
+        name = written[0].name
         try:
             raw = json.loads(written[0].read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise TranscribeError(
-                f"{voice.backend}: {written[0].name} is not valid JSON: {exc}"
+                f"{voice.backend}: {name} is not valid JSON: {exc}"
             ) from exc
-    return reader(raw)
+
+    # The readers are deliberately dumb about shape — they are six lines each,
+    # and a plugin protocol was rejected precisely so they could stay that way.
+    # The guard belongs here, at the boundary: whatever an external program
+    # wrote is untrusted, and a reader raising AttributeError would escape
+    # `except TranscribeError` upstream and strand the audio in the inbox.
+    if not isinstance(raw, dict):
+        raise TranscribeError(
+            f"{voice.backend}: {name} holds a JSON {type(raw).__name__},"
+            f" expected an object"
+        )
+    try:
+        return reader(raw)
+    except (AttributeError, TypeError, ValueError, KeyError) as exc:
+        raise TranscribeError(
+            f"{voice.backend}: {name} is not shaped like {voice.backend}"
+            f" output: {type(exc).__name__}: {exc}"
+        ) from exc

@@ -169,3 +169,114 @@ def test_transcribe_errors_on_malformed_json(tmp_path: Path) -> None:
 
     with pytest.raises(transcribe.TranscribeError, match="not valid JSON"):
         transcribe.transcribe(audio, voice=config.Voice(), runner=broken)
+
+
+# --- Findings from the whole-branch review -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [1, 2, 3],
+        "hello",
+        None,
+        42,
+    ],
+)
+def test_transcribe_rejects_json_that_is_not_an_object(
+    tmp_path: Path, payload: object
+) -> None:
+    # Whatever an external program wrote is untrusted. A reader raising
+    # AttributeError here would escape `except TranscribeError` upstream and
+    # strand the audio in the inbox instead of moving it to failed/.
+    audio = tmp_path / "memo.wav"
+    audio.write_bytes(b"RIFF")
+    with pytest.raises(transcribe.TranscribeError, match="expected an object"):
+        transcribe.transcribe(
+            audio, voice=config.Voice(), runner=_fake_runner(payload)
+        )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"sentences": "nope"},
+        {"sentences": ["abc"]},
+        {"sentences": [{"start": "zz", "end": 1.0}]},
+        {"sentences": [None]},
+    ],
+)
+def test_transcribe_reports_a_misshapen_payload_as_a_transcribe_error(
+    tmp_path: Path, payload: dict
+) -> None:
+    audio = tmp_path / "memo.wav"
+    audio.write_bytes(b"RIFF")
+    with pytest.raises(transcribe.TranscribeError, match="not shaped like"):
+        transcribe.transcribe(
+            audio, voice=config.Voice(), runner=_fake_runner(payload)
+        )
+
+
+def test_run_cmd_reports_an_unparseable_template_by_name() -> None:
+    # `oni doctor` exists to report a misconfiguration, so a stray quote must
+    # not escape as a bare ValueError naming neither the file nor the key.
+    with pytest.raises(transcribe.TranscribeError, match="could not be parsed"):
+        transcribe.run_cmd("whisper-cli -f 'unclosed {audio}", {"audio": "x"}, 10)
+
+
+def test_available_returns_none_for_an_unparseable_template() -> None:
+    assert transcribe.available("whisper-cli 'unclosed") is None
+
+
+def test_build_argv_does_not_reexpand_a_placeholder_inside_a_value() -> None:
+    # Substituting into the string first let one value's text be scanned for
+    # another value's placeholder.
+    argv = transcribe.build_argv(
+        "asr --model {model} {audio}",
+        {"audio": "/inbox/{model}.wav", "model": "/models/m"},
+    )
+    assert argv == ["asr", "--model", "/models/m", "/inbox/{model}.wav"]
+
+
+def test_build_argv_is_order_independent() -> None:
+    # `{outdir}` used to become `<out>ir}` whenever `out` was substituted first.
+    forward = transcribe.build_argv(
+        "asr --output-dir {outdir} -of {out}", {"outdir": "/d", "out": "/d/memo"}
+    )
+    reverse = transcribe.build_argv(
+        "asr --output-dir {outdir} -of {out}", {"out": "/d/memo", "outdir": "/d"}
+    )
+    assert forward == reverse == ["asr", "--output-dir", "/d", "-of", "/d/memo"]
+
+
+def test_build_argv_keeps_shell_metacharacters_inert() -> None:
+    # shell=False is the invariant; this is the test that would fail if a
+    # future refactor reintroduced string interpolation into a shell.
+    hostile = "/inbox/; rm -rf ~/$(whoami)`id`.wav"
+    argv = transcribe.build_argv("asr {audio}", {"audio": hostile})
+    assert argv == ["asr", hostile]
+
+
+def test_build_argv_refuses_an_embedded_audio_slot() -> None:
+    with pytest.raises(transcribe.TranscribeError, match="stand alone"):
+        transcribe.build_argv("asr --file={audio}", {"audio": "/inbox/memo.wav"})
+
+
+def test_build_argv_interpolates_the_slots_onigiri_generates() -> None:
+    # outdir and out are paths this module made, so embedding them is fine.
+    assert transcribe.build_argv(
+        "asr --output-dir={outdir}", {"outdir": "/d"}
+    ) == ["asr", "--output-dir=/d"]
+
+
+def test_the_shape_guard_covers_every_reader_not_just_the_default(
+    tmp_path: Path,
+) -> None:
+    audio = tmp_path / "memo.wav"
+    audio.write_bytes(b"RIFF")
+    with pytest.raises(transcribe.TranscribeError, match="not shaped like"):
+        transcribe.transcribe(
+            audio,
+            voice=config.Voice(backend="whisper-cpp"),
+            runner=_fake_runner({"transcription": [{"offsets": "nope", "text": "x"}]}),
+        )

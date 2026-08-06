@@ -1,4 +1,5 @@
 import json
+import pathlib
 
 import pytest
 
@@ -605,3 +606,35 @@ def test_d_stringifies_paths_inside_dataclasses() -> None:
         where: pathlib.Path
 
     assert cli._d(Holder(pathlib.Path("/tmp/x"))) == {"where": "/tmp/x"}
+
+
+def test_capture_with_no_file_records_first(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The only wiring in the feature the suite did not reach: the mic branch.
+    from onigiri import capture as capture_mod
+    from onigiri import transcribe as transcribe_mod
+
+    recorded: dict[str, pathlib.Path] = {}
+
+    def fake_record(dest: pathlib.Path, *, voice: object,
+                    runner: object = None) -> pathlib.Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"RIFF")
+        recorded["dest"] = dest
+        return dest
+
+    monkeypatch.setattr(cli.capture, "record", fake_record)
+    monkeypatch.setattr(
+        cli.transcribe, "transcribe",
+        lambda a, *, voice, runner=None: transcribe_mod.Transcript(
+            text="wash the car"),
+    )
+    assert run("capture", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["item_keys"] == ["INBOX-1"]
+    assert recorded["dest"].parent == home / "inbox"
+    assert recorded["dest"].suffix == ".wav"
+    assert ":" not in recorded["dest"].name  # a colon is not a filename
+    assert isinstance(payload["moved_to"], str)  # Paths serialize, not PosixPath
