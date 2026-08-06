@@ -37,3 +37,7 @@ Web Task 4: complete (commits 41047a4..9af5f01, review clean after one fix round
   Important: a typo in the free-text under= filter 500d the page (uncaught KeyError). Fixed -> 200 with an explanatory empty state.
   Minors fixed: silent search truncation now surfaced; a test that overclaimed its coverage now mutation-verified.
   Accepted: N+1 on labels.for_ident per row, ponytail-commented with a real 200-row ceiling and a named upgrade path (labels.for_idents).
+Web Task 5: complete (commit ed931eb, review clean, minors only)
+  Body renders as escaped plain text, not marked-parsed (marked does not sanitize, no sanitizer vendored). No |safe anywhere, no innerHTML.
+  Reviewer verified the (item_key, ts) index claim with EXPLAIN QUERY PLAN.
+  Rigor lapse: implementer reported 574 passing; real number was 610 (diff was additions-only, nothing deleted).
