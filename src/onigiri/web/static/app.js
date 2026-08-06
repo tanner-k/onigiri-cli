@@ -1,10 +1,10 @@
-// Shared page behaviour. Loaded by base.html on every view.
+// Shared page behaviour. Loaded by base.html on every view: the toast, the
+// board's drag handling, the note editor's live preview and save, and the
+// chart theme/render pass.
 //
-// The board's drag handling lives here too, added in the board task; for now
-// this is the toast, which is how the server's refusals reach the user. A
-// refused move has to be visible: a card left sitting in Done while the
-// database says backlog is the two-sources-of-truth failure this whole
-// project exists to avoid.
+// The toast is how the server's refusals reach the user. A refused move has
+// to be visible: a card left sitting in Done while the database says backlog
+// is the two-sources-of-truth failure this whole project exists to avoid.
 
 /**
  * Show a message to the user.

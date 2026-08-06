@@ -1,4 +1,6 @@
-"""JSON/mutation routes. Tasks 4-8 fill this out one endpoint at a time."""
+"""JSON mutation routes: the board's drag-and-drop move, and the note editor's
+save. Both take a writable connection and a Pydantic body, and both return
+404 for an unknown key/slug rather than raising."""
 
 from __future__ import annotations
 
