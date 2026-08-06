@@ -12,6 +12,11 @@ from onigiri.models import Goal, Item, Note
 
 ACTIONABLE: tuple[str, ...] = ("backlog", "working")
 
+#: Every status the schema's CHECK constraint allows, in board column order.
+#: The single source of truth for both the board's columns and the move
+#: endpoint's validation — keep in sync with schema.sql if that ever changes.
+STATUSES: tuple[str, ...] = ("backlog", "working", "waiting", "done", "dropped")
+
 
 def list_items(
     conn: sqlite3.Connection,

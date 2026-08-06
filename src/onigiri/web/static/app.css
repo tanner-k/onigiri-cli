@@ -116,6 +116,7 @@ h1, h2, h3 {
   border-radius: 6px;
   padding: 0.5rem 0.6rem;
   margin-bottom: 0.5rem;
+  cursor: grab;
 }
 
 .card:last-child {

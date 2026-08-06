@@ -189,6 +189,47 @@ def table(
     )
 
 
+@router.get("/board", response_class=HTMLResponse)
+def board(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    under: str | None = None,
+) -> HTMLResponse:
+    """The kanban board: one column per status, optionally scoped to a subtree.
+
+    Each column is `query.list_items` filtered by that status (and `under`,
+    when given), sorted by position — the drag order — with key as the
+    tiebreak for items that share a position (new items all default to 0).
+
+    An unknown `under` key renders the board with every column empty and a
+    message, matching /table's degrade-don't-500 behaviour for the same case.
+    """
+    unknown_under_key: str | None = None
+    columns: dict[str, list[tuple[Item, list[Label]]]] = {status: [] for status in query.STATUSES}
+    try:
+        for status in query.STATUSES:
+            matched = sorted(
+                query.list_items(conn, status=status, under=under),
+                key=lambda it: (it.position, it.key),
+            )
+            columns[status] = [(it, labels.for_ident(conn, it.key)) for it in matched]
+    except KeyError as e:
+        if "no item with key" in str(e):
+            unknown_under_key = under
+        else:
+            raise
+
+    return templates.TemplateResponse(
+        request, "board.html",
+        {
+            "statuses": query.STATUSES,
+            "columns": columns,
+            "under": under,
+            "unknown_under_key": unknown_under_key,
+        },
+    )
+
+
 @router.get("/item/{key}", response_class=HTMLResponse)
 def item_view(
     request: Request, key: str, conn: sqlite3.Connection = Depends(get_conn)

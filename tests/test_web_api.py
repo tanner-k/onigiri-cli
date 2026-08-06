@@ -1,0 +1,155 @@
+"""Tests for the board's move endpoint — the Done gate enforced over HTTP.
+
+Mirrors the fixture pattern in test_web_views.py: `store` is a writable
+handle to the same file the app's read-only routes serve, `client` drives the
+app itself. The move endpoint uses the app's writable connection, so `client`
+alone is enough to mutate — `store` is here for the assertions that must
+outlive the response (event rows, position, status unchanged on a refusal).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from onigiri import db, events, items
+from onigiri.web import app as web_app
+
+NOW = "2026-08-03T12:00:00"
+
+
+@pytest.fixture()
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    """Writable handle to the same database the app's connections open."""
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    conn = db.connect(tmp_path / "onigiri.db")
+    db.init_schema(conn)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture()
+def client(store: sqlite3.Connection) -> TestClient:
+    """A TestClient against the app backed by ``store``.
+
+    ``base_url`` must be loopback — TestClient otherwise sends ``Host:
+    testserver``, which the app's DNS-rebinding guard correctly refuses (421).
+    """
+    return TestClient(web_app.create_app(), base_url="http://127.0.0.1:8766")
+
+
+def _tree(conn: sqlite3.Connection) -> dict[str, str]:
+    """A project -> epic -> story -> three tasks chain, satisfying the
+    hierarchy triggers (a task's parent must be a story, not a project
+    directly)."""
+    p = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW).key
+    e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
+    s = items.create_item(conn, kind="story", title="Login", parent_key=e, at=NOW).key
+    t1 = items.create_item(conn, kind="task", title="Write tests", parent_key=s, at=NOW).key
+    t2 = items.create_item(conn, kind="task", title="Implement", parent_key=s, at=NOW).key
+    t3 = items.create_item(conn, kind="task", title="Review", parent_key=s, at=NOW).key
+    return {"p": p, "e": e, "s": s, "t1": t1, "t2": t2, "t3": t3}
+
+
+def test_dragging_a_card_moves_it(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "working"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["key"] == k["t1"]
+    assert body["status"] == "working"
+    assert items.get_item(store, k["t1"]).status == "working"
+
+
+def test_dropping_into_an_empty_column_lands_at_zero(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "waiting"})
+    assert response.status_code == 200
+    assert response.json()["position"] == 0
+
+
+def test_dropping_between_two_cards_lands_between_them(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    # Two cards already in "working" with distinct positions.
+    items.update_item(store, k["t1"], status="working", position=1.0, at=NOW)
+    items.update_item(store, k["t2"], status="working", position=2.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t3']}/move",
+        json={"status": "working", "after": k["t1"], "before": k["t2"]},
+    )
+    assert response.status_code == 200
+    position = response.json()["position"]
+    assert 1.0 < position < 2.0
+
+
+def test_dropping_at_the_top_of_a_column(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t2']}/move",
+        json={"status": "working", "before": k["t1"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] < 5.0
+
+
+def test_dropping_at_the_bottom_of_a_column(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t2']}/move",
+        json={"status": "working", "after": k["t1"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] > 5.0
+
+
+def test_the_done_gate_refuses_a_red_task_with_409(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_target="tests/t.py::x", at=NOW)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+
+    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "done"})
+    assert response.status_code == 409
+    assert "test" in response.json()["error"].lower()
+    assert items.get_item(store, k["t1"]).status != "done"
+
+
+def test_an_unknown_key_is_404(client: TestClient, store: sqlite3.Connection) -> None:
+    response = client.post("/api/items/NOPE-9/move", json={"status": "working"})
+    assert response.status_code == 404
+
+
+def test_an_unknown_status_is_422(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "bogus"})
+    assert response.status_code == 422
+
+
+def test_a_move_writes_an_event_attributed_to_the_browser(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    client.post(f"/api/items/{k['t1']}/move", json={"status": "working"})
+    history = events.for_item(store, k["t1"])
+    status_events = [e for e in history if e.field == "status"]
+    assert len(status_events) == 1
+    assert status_events[0].new == "working"
+    assert status_events[0].actor == "human"

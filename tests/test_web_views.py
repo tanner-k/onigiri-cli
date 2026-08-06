@@ -1,4 +1,5 @@
-"""Tests for the table view — the filterable grid over any item selection."""
+"""Tests for the table and board views — the filterable grid and the kanban
+board over any item selection."""
 
 from __future__ import annotations
 
@@ -290,3 +291,64 @@ def test_a_hostile_title_and_body_render_escaped(
     assert "<img src=x onerror=alert(2)>" not in body
     assert "&lt;script&gt;" in body
     assert "&lt;img" in body
+
+
+def test_the_board_renders_a_column_per_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get("/board").text
+    for status in ("backlog", "working", "waiting", "done", "dropped"):
+        assert f'data-status="{status}"' in body
+    assert f'data-key="{k["t1"]}"' in body
+    assert f'href="/item/{k["t1"]}"' in body
+
+
+def test_the_board_places_cards_in_their_status_column(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    body = client.get("/board").text
+    working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
+    backlog_column = body.split('data-status="backlog"')[1].split('data-status="working"')[0]
+    assert k["t1"] in working_column
+    assert k["t1"] not in backlog_column
+
+
+def test_the_board_orders_cards_within_a_column_by_position(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=2.0, at=NOW)
+    items.update_item(store, k["t2"], status="working", position=1.0, at=NOW)
+    body = client.get("/board").text
+    working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
+    assert working_column.index(k["t2"]) < working_column.index(k["t1"])
+
+
+def test_the_board_marks_a_red_test(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_target="tests/t.py::x", at=NOW)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    body = client.get("/board").text
+    card = body.split(f'data-key="{k["t1"]}"')[1].split("</div>")[0]
+    assert 'class="red"' in card
+
+
+def test_the_board_under_filter_scopes_to_a_subtree(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    body = client.get("/board", params={"under": k["s"]}).text
+    assert k["t1"] in body and "Loose" not in body
+
+
+def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    _tree(store)
+    response = client.get("/board", params={"under": "NOPE-9"})
+    assert response.status_code == 200
+    assert "No item with key 'NOPE-9'" in response.text

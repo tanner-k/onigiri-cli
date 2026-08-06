@@ -2,6 +2,74 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+import sqlite3
+from dataclasses import asdict
+from typing import Literal
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from onigiri import items as items_mod
+from onigiri.query import STATUSES
+from onigiri.web.app import get_writable_conn
 
 router = APIRouter()
+
+
+class Move(BaseModel):
+    """A drag-and-drop move: the new column, and the cards it landed between.
+
+    ``after``/``before`` are the keys of the cards immediately above/below the
+    drop point in the destination column — either or both may be absent (an
+    empty column, or the top/bottom of one).
+    """
+
+    status: Literal[STATUSES]
+    after: str | None = None
+    before: str | None = None
+
+
+def _resolve_position(
+    conn: sqlite3.Connection, after: str | None, before: str | None
+) -> float:
+    """The float position for a card dropped between ``after`` and ``before``.
+
+    # ponytail: float midpoints, ~50 inserts between the same pair before
+    # precision runs out; renumber the column if that ever happens.
+    """
+    after_item = items_mod.get_item(conn, after) if after else None
+    before_item = items_mod.get_item(conn, before) if before else None
+    if after_item is not None and before_item is not None:
+        return (after_item.position + before_item.position) / 2
+    if after_item is not None:
+        return after_item.position + 1
+    if before_item is not None:
+        return before_item.position - 1
+    return 0.0
+
+
+@router.post("/api/items/{key}/move")
+def move_card(
+    key: str, move: Move, conn: sqlite3.Connection = Depends(get_writable_conn)
+) -> JSONResponse:
+    """Drag a card to a new column/position.
+
+    One service call: `items.update_item` writes the event and enforces the
+    Done gate, so this route re-implements neither.
+
+    Returns:
+        200 with the updated item; 409 when the Done gate refuses a task whose
+        test is not green; 404 for an unknown key. An unknown status never
+        reaches here — Pydantic rejects it at the boundary with a 422.
+    """
+    position = _resolve_position(conn, move.after, move.before)
+    try:
+        item = items_mod.update_item(
+            conn, key, status=move.status, position=position, actor="human",
+        )
+    except KeyError:
+        return JSONResponse({"error": f"no item with key {key!r}"}, status_code=404)
+    except items_mod.DoneGateError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+    return JSONResponse(asdict(item))
