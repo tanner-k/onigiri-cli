@@ -33,3 +33,7 @@ Web Task 3: complete (commits 48bc9b7..41047a4, review clean after fixes)
   Implementer escalated BLOCKED on TestClient needing an HTTP client; controller added httpx2 to the DEV group (runtime deps unchanged) and fixed the brief brief test fixture (TestClient sends Host: testserver, which the guard correctly refuses).
   Important x2 from my brief: guard failed open on empty Host and on localhost:8766@evil.com. Fixed, mutation-verified (5 of 8 hostile hosts passed the old guard).
   Also: added missing static/app.js (base.html 404d on every page), closed serve() connection, dropped unused import.
+Web Task 4: complete (commits 41047a4..9af5f01, review clean after one fix round)
+  Important: a typo in the free-text under= filter 500d the page (uncaught KeyError). Fixed -> 200 with an explanatory empty state.
+  Minors fixed: silent search truncation now surfaced; a test that overclaimed its coverage now mutation-verified.
+  Accepted: N+1 on labels.for_ident per row, ponytail-commented with a real 200-row ceiling and a named upgrade path (labels.for_idents).
