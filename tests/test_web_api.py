@@ -153,3 +153,59 @@ def test_a_move_writes_an_event_attributed_to_the_browser(
     assert len(status_events) == 1
     assert status_events[0].new == "working"
     assert status_events[0].actor == "human"
+
+
+def test_a_neighbor_key_that_does_not_exist_is_ignored(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    response = client.post(
+        f"/api/items/{k['t1']}/move",
+        json={"status": "working", "after": "NOPE-9"},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] == 0.0
+
+
+def test_a_neighbor_key_naming_the_moved_card_itself_is_ignored(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t1']}/move",
+        json={"status": "working", "after": k["t1"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] == 0.0
+
+
+def test_a_neighbor_in_a_different_column_is_ignored(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    # t1 sits in "waiting", not the "working" column the drop targets.
+    items.update_item(store, k["t1"], status="waiting", position=5.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t2']}/move",
+        json={"status": "working", "after": k["t1"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] == 0.0
+
+
+def test_equal_neighbor_positions_land_strictly_after_the_after_card(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=3.0, at=NOW)
+    items.update_item(store, k["t2"], status="working", position=3.0, at=NOW)
+
+    response = client.post(
+        f"/api/items/{k['t3']}/move",
+        json={"status": "working", "after": k["t1"], "before": k["t2"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["position"] == 4.0

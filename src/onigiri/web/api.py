@@ -30,17 +30,41 @@ class Move(BaseModel):
     before: str | None = None
 
 
-def _resolve_position(
-    conn: sqlite3.Connection, after: str | None, before: str | None
-) -> float:
-    """The float position for a card dropped between ``after`` and ``before``.
+def _resolve_neighbor(
+    conn: sqlite3.Connection, neighbor_key: str | None, moving_key: str, status: str
+) -> items_mod.Item | None:
+    """Look up a client-supplied neighbour key, or ``None`` if it's not usable.
 
-    # ponytail: float midpoints, ~50 inserts between the same pair before
-    # precision runs out; renumber the column if that ever happens.
+    ``after``/``before`` come straight from the browser, unvalidated. They
+    only ever affect visual ordering — the Done gate and status validation
+    happen independently in `items.update_item` — so a bad neighbour is
+    ignored rather than treated as a reason to fail the whole move.
+
+    Returns:
+        The neighbour's item, or None if the key is absent, unknown, the
+        card being moved, or not in the destination column.
     """
-    after_item = items_mod.get_item(conn, after) if after else None
-    before_item = items_mod.get_item(conn, before) if before else None
+    if neighbor_key is None:
+        return None
+    neighbor = items_mod.get_item(conn, neighbor_key)
+    if neighbor is None or neighbor.key == moving_key or neighbor.status != status:
+        return None
+    return neighbor
+
+
+def _resolve_position(
+    conn: sqlite3.Connection, moving_key: str, status: str, after: str | None, before: str | None
+) -> float:
+    """The float position for a card dropped between ``after`` and ``before``."""
+    # ponytail: float midpoints, ~50 inserts between the same pair before
+    # precision runs out; renumber the column if that ever happens. Also
+    # falls back to after+1 when after/before are equal or out of order —
+    # an existing tie, not just accumulated precision loss.
+    after_item = _resolve_neighbor(conn, after, moving_key, status)
+    before_item = _resolve_neighbor(conn, before, moving_key, status)
     if after_item is not None and before_item is not None:
+        if after_item.position >= before_item.position:
+            return after_item.position + 1
         return (after_item.position + before_item.position) / 2
     if after_item is not None:
         return after_item.position + 1
@@ -63,7 +87,7 @@ def move_card(
         test is not green; 404 for an unknown key. An unknown status never
         reaches here — Pydantic rejects it at the boundary with a 422.
     """
-    position = _resolve_position(conn, move.after, move.before)
+    position = _resolve_position(conn, key, move.status, move.after, move.before)
     try:
         item = items_mod.update_item(
             conn, key, status=move.status, position=position, actor="human",

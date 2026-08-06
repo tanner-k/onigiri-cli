@@ -50,9 +50,15 @@ document.addEventListener("DOMContentLoaded", () => {
    * the element in the DOM by the time onEnd fires, so undoing a refused
    * move means re-inserting it at its original index in its original list.
    *
+   * For a same-column drag the item is still among `evt.from.children` at
+   * this point, which would throw off `oldIndex` by one. Removing it first
+   * makes `oldIndex` refer to the list without it, matching a cross-column
+   * drag where the item is already gone from `evt.from`.
+   *
    * @param {object} evt  Sortable's onEnd event.
    */
   function revert(evt) {
+    evt.item.remove();
     const ref = evt.from.children[evt.oldIndex];
     if (ref) {
       evt.from.insertBefore(evt.item, ref);
