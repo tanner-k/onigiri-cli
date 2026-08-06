@@ -192,3 +192,10 @@ def test_voice_project_shape_matches_keys_next_key() -> None:
     for bad in ("voice-memos", "in_box", "voice memos"):
         assert not config._PROJECT_RE.match(bad)
         assert not keys._KEY_RE.match(f"{bad}-1")
+
+
+def test_the_record_command_hides_ffmpegs_banner() -> None:
+    # Without -hide_banner, ffmpeg's build configuration fills the 400 chars
+    # run_cmd keeps of stderr, so the actual cause — "no audio device", the
+    # unglamorous reality of a missing Microphone grant — never surfaces.
+    assert "-hide_banner" in config.DEFAULT_RECORD

@@ -32,7 +32,8 @@ DEFAULT_VOICE_TIMEOUT = 300
 DEFAULT_VOICE_MIN_WORDS = 3
 DEFAULT_VOICE_PROJECT = "INBOX"
 DEFAULT_RECORD = (
-    "ffmpeg -nostdin -f avfoundation -i :0 -ar 16000 -ac 1 -t {seconds} -y {audio}"
+    "ffmpeg -hide_banner -nostdin -f avfoundation -i :0 -ar 16000 -ac 1"
+    " -t {seconds} -y {audio}"
 )
 DEFAULT_RECORD_SECONDS = 300
 
