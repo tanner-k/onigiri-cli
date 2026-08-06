@@ -28,3 +28,4 @@ Base: b9cb6c5
 
 Web Task 1: complete (commits ff8ffcd..447deac, review clean after one fix)
   Critical from my brief: `oni label KEY -wip` was unreachable (argparse read -wip as a flag). Fixed with REMAINDER + `--` guard, mutation-verified.
+Web Task 2: complete (commit 48bc9b7). Reviewed directly by controller: verified real minified JS at named versions with banners intact, LICENSES accurate, no sentry-sdk/fastapi-cloud-cli, wheel ships assets, diff minimal (pyproject/__init__/tests/uv.lock only).
