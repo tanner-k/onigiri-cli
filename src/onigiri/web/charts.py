@@ -18,11 +18,13 @@ dicts into a list of dicts.
 **The trust boundary.** A chart's ``sql`` is user-authored (it lives in a
 TOML file the user can edit) and runs against Onigiri's real database, so
 :func:`render` opens the connection ``read_only=True`` — SQLite itself then
-refuses INSERT/UPDATE/DELETE against the main database. That alone does not
-stop ``ATTACH DATABASE ... AS x``, though: ATTACH opens a *second*, ordinarily
-writable file, and ``mode=ro`` on the first connection says nothing about it.
-:func:`render` installs a `sqlite3` authorizer that denies ``SQLITE_ATTACH``
-outright, closing that gap. On top of both of those, ``mark`` must be one of
+refuses INSERT/UPDATE/DELETE against the main database. **That alone is not
+enough**, which is the non-obvious part: ``ATTACH DATABASE ... AS x`` opens a
+*second*, ordinarily writable file that ``mode=ro`` says nothing about, and
+``PRAGMA writable_schema=ON`` is accepted outright. So :func:`render` also
+installs a `sqlite3` authorizer that allows only reads and denies everything
+else — an allowlist, so a SQLite action code nobody here has heard of fails
+closed instead of being admitted. On top of both of those, ``mark`` must be one of
 :data:`MARKS` and every ``encoding.*.field`` must be a column the query
 actually returned — checked against Onigiri's own vocabulary, which produces
 a far more useful error than bouncing the spec off a JSON Schema would.
@@ -172,21 +174,38 @@ def load_all() -> list[ChartConfig]:
     return list(by_name.values())
 
 
-def _deny_attach(
+#: Everything a chart query legitimately needs: read a table, read a column,
+#: call a function, and the SELECT itself. Anything else — ATTACH, PRAGMA,
+#: any DDL, any write — is denied. An allowlist rather than a denylist because
+#: SQLite adds action codes over time, and a denylist silently admits each new
+#: one; this fails closed on a code nobody here has heard of.
+_ALLOWED_ACTIONS = frozenset({
+    sqlite3.SQLITE_SELECT,
+    sqlite3.SQLITE_READ,
+    sqlite3.SQLITE_FUNCTION,
+    sqlite3.SQLITE_RECURSIVE,
+})
+
+
+def _read_only(
     action: int, arg1: str | None, arg2: str | None, dbname: str | None, source: str | None
 ) -> int:
-    """SQLite authorizer: refuse ATTACH.
+    """SQLite authorizer: allow reads, refuse everything else.
 
-    ``mode=ro`` on the connection already makes SQLite refuse INSERT, UPDATE,
-    and DELETE against the main database — verified directly (this is not a
-    guess): those raise ``OperationalError: attempt to write a readonly
-    database``. ATTACH DATABASE does not go through that path at all — it
-    opens a *second*, ordinarily read-write file — so mode=ro alone lets it
-    through. This callback is the only thing that closes that gap.
+    ``mode=ro`` alone is not enough, which is worth stating because it is the
+    obvious assumption. It does make SQLite refuse INSERT, UPDATE, and DELETE
+    against the main database — verified, not guessed: those raise
+    ``OperationalError: attempt to write a readonly database``. But **ATTACH
+    DATABASE never goes through that path** — it opens a *second*, ordinarily
+    writable file — and ``PRAGMA writable_schema=ON`` is likewise accepted.
+
+    The second one is only harmless today because ``Connection.execute`` runs
+    exactly one statement, so the follow-up write that would exploit it cannot
+    be sent in the same call. That is a thin thing to rest on: swapping in
+    ``executescript`` to support multi-statement configs would silently remove
+    it. This allowlist means the guarantee does not depend on that detail.
     """
-    if action == sqlite3.SQLITE_ATTACH:
-        return sqlite3.SQLITE_DENY
-    return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_OK if action in _ALLOWED_ACTIONS else sqlite3.SQLITE_DENY
 
 
 def _localize(value: object) -> object:
@@ -197,11 +216,26 @@ def _localize(value: object) -> object:
 
 
 def _fields(encoding: dict[str, object]) -> set[str]:
-    """Every ``field`` named across the encoding's channels."""
+    """Every ``field`` named across the encoding's channels.
+
+    A channel may be a single field definition or a list of them — ``tooltip``
+    is routinely written as a list. Walking only the dict form let a field
+    named solely inside a list skip the "must exist in the result" check and
+    reach Vega-Lite as a silently empty column.
+    """
     names: set[str] = set()
+
+    def collect(channel: object) -> None:
+        if isinstance(channel, dict):
+            field = channel.get("field")
+            if isinstance(field, str):
+                names.add(field)
+        elif isinstance(channel, list):
+            for entry in channel:
+                collect(entry)
+
     for channel in encoding.values():
-        if isinstance(channel, dict) and isinstance(channel.get("field"), str):
-            names.add(channel["field"])  # type: ignore[arg-type]
+        collect(channel)
     return names
 
 
@@ -235,7 +269,7 @@ def render(
         raise ChartError(f"{cfg.source}: cannot open the database: {exc}") from exc
 
     try:
-        conn.set_authorizer(_deny_attach)
+        conn.set_authorizer(_read_only)
         try:
             cursor = conn.execute(cfg.sql, params or {})
             columns = {d[0] for d in cursor.description} if cursor.description else set()

@@ -316,21 +316,43 @@ def test_a_chart_is_embedded_as_json_not_executable_js(client: TestClient) -> No
 
 
 def test_a_hostile_label_cannot_break_out_of_the_json_script_block(
-    client: TestClient, store: sqlite3.Connection
+    db_path: Path, tmp_path: Path
 ) -> None:
-    # A chart's data.values can carry an actor name or a task title, both
-    # user text. `| tojson` must escape `<`, `>`, `&`, and `'` so
-    # `</script><script>...` cannot end the JSON block early.
-    from onigiri import items
+    """A label carrying `</script>` must not end the JSON block early.
 
-    items.create_item(
-        store, kind="project", title="</script><script>window.__pwned=1</script>",
-        project_slug="EVIL", at=NOW,
+    Built through a config whose SQL actually selects the hostile text. The
+    earlier version of this test went through the three shipped charts, none
+    of which select a title — so the payload never reached `data.values` and
+    the test passed even with the escaping removed entirely.
+    """
+    from jinja2 import Environment
+
+    payload = "</script><script>window.__pwned=1</script>"
+    conn = db.connect(db_path)
+    conn.execute(
+        "INSERT INTO item (key, kind, path, title, created_at, updated_at)"
+        " VALUES ('EVIL-1','task','EVIL-1',?,?,?)",
+        (payload, NOW, NOW),
     )
-    store.commit()
-    body = client.get("/charts").text
-    assert "__pwned" not in body or "&lt;/script&gt;" in body
-    assert "</script><script>window.__pwned" not in body
+    conn.commit()
+    conn.close()
+
+    cfg = _cfg(
+        source=tmp_path / "hostile.toml",
+        sql="SELECT title AS label, 1 AS n FROM item WHERE key = 'EVIL-1'",
+        encoding={"x": {"field": "label", "type": "nominal"},
+                  "y": {"field": "n", "type": "quantitative"}},
+    )
+    spec = charts.render(db_path, cfg)
+
+    # If the payload is not actually in the data, this test proves nothing.
+    assert spec["data"]["values"][0]["label"] == payload
+
+    rendered = Environment(autoescape=True).from_string(
+        '<script type="application/json">{{ spec | tojson }}</script>'
+    ).render(spec=spec)
+    assert "</script><script>window.__pwned" not in rendered
+    assert "\\u003c" in rendered.lower()
 
 
 def test_a_broken_user_config_does_not_take_down_the_page(
