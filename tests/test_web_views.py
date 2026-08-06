@@ -215,3 +215,78 @@ def test_an_unknown_under_filter_returns_200_with_empty_state(
     response = client.get("/table", params={"under": "NOPE-9"})
     assert response.status_code == 200
     assert "No item with key 'NOPE-9'" in response.text
+
+
+def test_the_item_view_renders_title_and_body(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], body="the plan", at=NOW)
+    body = client.get(f"/item/{k['t1']}").text
+    assert "Write tests" in body
+    assert "the plan" in body
+
+
+def test_the_item_view_shows_its_parent_chain(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get(f"/item/{k['t1']}").text
+    assert f'href="/item/{k["p"]}"' in body
+    assert f'href="/item/{k["e"]}"' in body
+    assert f'href="/item/{k["s"]}"' in body
+
+
+def test_the_item_view_shows_children(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get(f"/item/{k['s']}").text
+    assert f'href="/item/{k["t1"]}"' in body
+    assert f'href="/item/{k["t2"]}"' in body
+
+
+def test_the_item_view_shows_labels(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    labels.attach(store, k["t1"], "urgent")
+    body = client.get(f"/item/{k['t1']}").text
+    assert "urgent" in body
+
+
+def test_the_item_view_shows_event_history_newest_first_with_actors(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", actor="human", at="2026-08-03T12:00:00")
+    items.update_item(
+        store, k["t1"], priority=5, actor="agent:claude", at="2026-08-03T13:00:00",
+    )
+    body = client.get(f"/item/{k['t1']}").text
+    assert "agent:claude" in body
+    assert 'class="actor actor-agent"' in body
+    assert 'class="actor actor-human"' in body
+    # Newest event (the done transition) appears before the older one.
+    assert body.index("agent:claude") < body.index('class="actor actor-human"')
+
+
+def test_an_unknown_item_key_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    response = client.get("/item/NOPE-9")
+    assert response.status_code == 404
+
+
+def test_a_hostile_title_and_body_render_escaped(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    it = items.create_item(
+        store, kind="task", title="<script>alert(1)</script>",
+        body="<img src=x onerror=alert(2)>", project_slug="XSS", at=NOW,
+    )
+    body = client.get(f"/item/{it.key}").text
+    assert "<script>alert(1)</script>" not in body
+    assert "<img src=x onerror=alert(2)>" not in body
+    assert "&lt;script&gt;" in body
+    assert "&lt;img" in body

@@ -48,3 +48,21 @@ def test_since_filters_and_orders(conn: sqlite3.Connection) -> None:
     events.record(conn, field="c", new="3", item_key="K", at="2026-08-02T00:00:00")
     got = [e.field for e in events.since(conn, "2026-08-02T00:00:00")]
     assert got == ["c", "b"]
+
+
+def test_for_item_orders_newest_first_and_ignores_other_keys(
+    conn: sqlite3.Connection,
+) -> None:
+    events.record(conn, field="a", new="1", item_key="K", at="2026-08-01T00:00:00")
+    events.record(conn, field="b", new="2", item_key="K", at="2026-08-03T00:00:00")
+    events.record(conn, field="c", new="3", item_key="OTHER", at="2026-08-02T00:00:00")
+    got = [e.field for e in events.for_item(conn, "K")]
+    assert got == ["b", "a"]
+
+
+def test_for_item_respects_limit(conn: sqlite3.Connection) -> None:
+    for i in range(3):
+        events.record(conn, field=f"f{i}", new=str(i), item_key="K",
+                       at=f"2026-08-0{i + 1}T00:00:00")
+    got = [e.field for e in events.for_item(conn, "K", limit=2)]
+    assert got == ["f2", "f1"]

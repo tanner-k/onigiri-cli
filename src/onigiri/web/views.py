@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
+from onigiri import events
 from onigiri import items as items_mod
 from onigiri import labels, query, search
 from onigiri.models import Item, Label
@@ -184,5 +185,40 @@ def table(
             "unknown_under_key": unknown_under_key,
             "results_capped": results_capped,
             "search_limit": search_limit,
+        },
+    )
+
+
+@router.get("/item/{key}", response_class=HTMLResponse)
+def item_view(
+    request: Request, key: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    """One item in full: its ancestry, children, labels, and event history.
+
+    The event history is the point of this view — it is what makes
+    human-versus-agent attribution visible.
+
+    An unknown key renders the 404 page rather than raising — a stale
+    bookmark or a mistyped key in the address bar should degrade, not 500.
+    """
+    item = items_mod.get_item(conn, key)
+    if item is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"key": key}, status_code=404
+        )
+
+    # `path` is the `/`-joined key chain from root to self, so the ancestor
+    # keys are everything but the last segment — no recursive parent walk.
+    ancestor_keys = item.path.split("/")[:-1]
+    ancestors = [items_mod.require_item(conn, k) for k in ancestor_keys]
+
+    return templates.TemplateResponse(
+        request, "item.html",
+        {
+            "item": item,
+            "ancestors": ancestors,
+            "children": items_mod.children(conn, key),
+            "item_labels": labels.for_ident(conn, key),
+            "history": events.for_item(conn, key),
         },
     )

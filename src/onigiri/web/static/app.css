@@ -188,6 +188,48 @@ h1, h2, h3 {
   padding: 1.5rem 0.6rem;
 }
 
+/* The item view: ancestry breadcrumb, body, children, event history. */
+.ancestry {
+  color: var(--fg-muted);
+}
+
+.ancestry a {
+  color: var(--fg-muted);
+}
+
+.fg-muted {
+  color: var(--fg-muted);
+}
+
+.item-body {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  font-family: inherit;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+}
+
+.item-children {
+  list-style: none;
+  padding: 0;
+}
+
+.item-children li {
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.actor-agent {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.actor-human {
+  color: var(--fg);
+}
+
 .project-list {
   list-style: none;
   padding: 0;

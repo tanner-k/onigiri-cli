@@ -46,3 +46,21 @@ def since(conn: sqlite3.Connection, ts: str) -> list[Event]:
         "SELECT * FROM event WHERE ts >= ? ORDER BY ts, id", (ts,)
     ).fetchall()
     return [Event.from_row(r) for r in rows]
+
+
+def for_item(
+    conn: sqlite3.Connection, key: str, *, limit: int = 200
+) -> list[Event]:
+    """One item's history, newest first.
+
+    ``(item_key, ts)`` is already indexed, because this is the query the
+    history view and the digest both want.
+    """
+    return [
+        Event.from_row(r)
+        for r in conn.execute(
+            "SELECT * FROM event WHERE item_key = ? ORDER BY ts DESC, id DESC"
+            " LIMIT ?",
+            (key, limit),
+        )
+    ]
