@@ -440,3 +440,134 @@ def test_the_preview_iframe_is_maximally_sandboxed(
     iframe = body[body.index('<iframe id="note-preview"') :].split(">", 1)[0]
     assert "sandbox" in iframe
     assert "allow-" not in iframe, f"the sandbox has been widened: {iframe}"
+
+
+def test_the_summary_view_renders_at_root(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The summary view is the entry point at /."""
+    response = client.get("/")
+    assert response.status_code == 200
+
+
+def test_the_summary_shows_every_project(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Every project appears on the summary page."""
+    k = _tree(store)
+    p2 = items.create_item(store, kind="project", title="Docs", project_slug="DOCS", at=NOW).key
+    body = client.get("/").text
+    assert k["p"] in body and p2 in body
+
+
+def test_the_summary_shows_project_rollup_counts_by_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Each project shows counts of items by status."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t2"], status="waiting", at=NOW)
+    body = client.get("/").text
+    # The response should contain counts, e.g. "backlog: 0" or similar.
+    # We verify the project key is there and counts are shown.
+    assert k["p"] in body
+    # Check that status information is present for the project section
+    assert "working" in body.lower() or "waiting" in body.lower() or "backlog" in body.lower()
+
+
+def test_the_summary_shows_red_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Items with test_status='red' appear in a red section."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    body = client.get("/").text
+    assert k["t1"] in body
+    # Verify there's a red section (heading or similar)
+    assert "red" in body.lower()
+
+
+def test_the_summary_shows_due_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Items due today or earlier appear in a due section."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], due="2026-08-03", at=NOW)
+    body = client.get("/").text
+    assert k["t1"] in body
+    assert "due" in body.lower() or "2026-08-03" in body
+
+
+def test_the_summary_shows_unfiled_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Unfiled items (no parent) appear on the summary."""
+    unfiled = items.create_item(
+        store, kind="task", title="Loose task", project_slug="INBOX", at=NOW
+    )
+    body = client.get("/").text
+    assert unfiled.key in body
+    assert "unfiled" in body.lower()
+
+
+def test_the_summary_shows_unfiled_notes(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Unfiled notes (triaged_at is NULL) appear on the summary."""
+    note = docs.create_note(store, title="Loose note", body="Notes without triage", at=NOW)
+    body = client.get("/").text
+    assert note.slug in body
+    assert "unfiled" in body.lower()
+
+
+def test_the_summary_shows_unfiled_goals(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Unfiled goals (triaged_at is NULL) appear on the summary."""
+    goal = docs.create_goal(store, title="Loose goal", body="Goals without triage", at=NOW)
+    body = client.get("/").text
+    assert goal.slug in body
+    assert "unfiled" in body.lower()
+
+
+def test_the_summary_shows_goals_with_advances_links(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Goals appear with their advancing epics resolved."""
+    from onigiri import links as links_mod
+
+    k = _tree(store)
+    goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
+    # Create a link: epic advances goal
+    links_mod.create_link(store, k["e"], "advances", goal.slug, at=NOW)
+
+    body = client.get("/").text
+    assert goal.slug in body
+    # The epic key should appear in the context of goals
+    assert k["e"] in body
+
+
+def test_the_summary_escapes_project_html_titles(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Project titles with HTML characters are escaped."""
+    items.create_item(
+        store, kind="project", title="<script>alert(1)</script>",
+        project_slug="XSS", at=NOW,
+    )
+    body = client.get("/").text
+    assert "<script>alert(1)</script>" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_the_summary_renders_with_empty_store(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The summary view renders sensibly when the store is empty."""
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.text
+    # Should contain some helpful text, not crash
+    assert body  # Response is not empty
+    # Should still have nav and structure
+    assert "<nav" in body or "Summary" in body

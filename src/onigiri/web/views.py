@@ -14,10 +14,10 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from onigiri import docs, events
+from onigiri import brief, docs, events, links as links_mod
 from onigiri import items as items_mod
 from onigiri import labels, query, search
-from onigiri.models import Item, Label
+from onigiri.models import Goal, Item, Label
 from onigiri.web.app import get_conn, templates
 
 router = APIRouter()
@@ -25,10 +25,76 @@ router = APIRouter()
 
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
-    """The summary page: every project, so there's somewhere to click into."""
+    """The summary page: executive view with projects, red items, due items, and unfiled.
+
+    Shows every project with rollup counts by status, what is red, what is due,
+    and what is unfiled across items, notes, and goals.
+    """
+    # Gather all projects with their item counts
     projects = query.list_items(conn, kind="project")
+
+    # For each status, build a rollup count per project
+    project_counts: dict[str, dict[str, int]] = {p.key: {} for p in projects}
+    for status in query.STATUSES:
+        items_by_status = query.list_items(conn, status=status)
+        for item in items_by_status:
+            # Extract the project key from the item path (first segment)
+            if "/" in item.path:
+                project_key = item.path.split("/")[0]
+                if project_key in project_counts:
+                    project_counts[project_key][status] = (
+                        project_counts[project_key].get(status, 0) + 1
+                    )
+
+    # Get the brief: due, red, working, and unfiled counts
+    brief_data = brief.build_brief(conn)
+
+    # Get unfiled items, notes, goals
+    unfiled_data = query.unfiled(conn)
+
+    # Get goals with their advancing epics (both triaged and unfiled)
+    # ponytail: one query per goal to find advancing epics. At typical goal counts
+    # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
+    # batch this into a single query that joins link → epic.
+    goals: list[tuple[Goal, list[Item]]] = []
+    all_goals = [
+        Goal.from_row(r)
+        for r in conn.execute("SELECT * FROM goal ORDER BY created_at")
+    ]
+    # Only show goals that either have advancing epics or are triaged
+    for goal in all_goals:
+        goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
+        advancing_epics: list[Item] = []
+        for link in goal_links:
+            # The link points from epic to goal, so src is the epic
+            if link.src_type == "item":
+                epic_row = conn.execute(
+                    "SELECT * FROM item WHERE id = ?", (link.src_id,)
+                ).fetchone()
+                if epic_row is not None:
+                    advancing_epics.append(Item.from_row(epic_row))
+        # Only include goals that have advancing epics (goals with links section)
+        if advancing_epics:
+            goals.append((goal, advancing_epics))
+
+    # Collect goal slugs that have advancing epics (to avoid showing them twice)
+    goal_slugs_with_links = {goal.slug for goal, _ in goals}
+
     return templates.TemplateResponse(
-        request, "index.html", {"projects": projects}
+        request, "summary.html",
+        {
+            "projects": projects,
+            "project_counts": project_counts,
+            "red_items": brief_data.red,
+            "due_items": brief_data.due,
+            "working_items": brief_data.working,
+            "unfiled_items": unfiled_data["items"],
+            "unfiled_notes": unfiled_data["notes"],
+            "unfiled_goals": unfiled_data["goals"],
+            "goal_slugs_with_links": goal_slugs_with_links,
+            "goals": goals,
+            "statuses": query.STATUSES,
+        },
     )
 
 
