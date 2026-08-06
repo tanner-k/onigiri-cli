@@ -242,3 +242,31 @@ def test_saving_an_unknown_note_slug_is_404(
 ) -> None:
     response = client.post("/api/notes/NOPE-9", json={"body": "v2"})
     assert response.status_code == 404
+
+
+def test_a_form_encoded_move_is_rejected_and_does_not_mutate(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The third, accidental layer of `docs/web.md`'s security model: a
+    cross-origin form POST arrives as `application/x-www-form-urlencoded`,
+    which Pydantic cannot parse as the `Move` model, so it never reaches
+    `items.update_item`."""
+    k = _tree(store)
+    response = client.post(f"/api/items/{k['t1']}/move", data={"status": "working"})
+    assert response.status_code == 422
+    assert items.get_item(store, k["t1"]).status == "backlog"
+
+
+def test_a_text_plain_move_is_rejected_and_does_not_mutate(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Same defence, the other shape a form submission can take: valid JSON
+    text, but a Content-Type FastAPI does not parse as JSON."""
+    k = _tree(store)
+    response = client.post(
+        f"/api/items/{k['t1']}/move",
+        content=b'{"status": "working"}',
+        headers={"Content-Type": "text/plain"},
+    )
+    assert response.status_code == 422
+    assert items.get_item(store, k["t1"]).status == "backlog"

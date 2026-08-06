@@ -51,6 +51,19 @@ local user, any other process running as you — can reach `127.0.0.1:8766`
 exactly as you can. There is no login screen and no per-user separation.
 Onigiri is a single-user tool for a machine you already trust.
 
+There is a third layer past the two above, and it is honest to name it as
+what it is: a property of how the mutating routes accept input, not a check
+Onigiri performs. `/api/items/{key}/move` and `/api/notes/{slug}` both take a
+Pydantic model as the request body, and FastAPI parses a body as JSON only
+when the Content-Type is `application/*+json`. A cross-origin form POST — the
+CSRF shape the `Host` check does not stop, since the `Host` header really is
+`127.0.0.1:8766` — sends `application/x-www-form-urlencoded` or `text/plain`,
+which Pydantic rejects with `422` before any handler runs. A `fetch` with an
+explicit `application/json` header would parse, but no CORS headers are set,
+so the browser preflights it and blocks the response before it lands. Neither
+of those is a defence Onigiri wrote; both would evaporate the day an endpoint
+reads its body with `Form(...)` instead of a Pydantic model.
+
 ## The board cannot force a task to Done
 
 Dragging a task with a red or missing test into the Done column does not

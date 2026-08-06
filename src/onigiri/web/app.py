@@ -85,6 +85,19 @@ def get_writable_conn() -> Iterator[sqlite3.Connection]:
 
     Separate from :func:`get_conn` so a GET route cannot write by accident —
     the route's own signature declares which it needs.
+
+    There is a third, unenforced defence on every route using this
+    connection, beyond the loopback bind and the Host check documented in
+    ``docs/web.md``: each takes a Pydantic ``BaseModel`` body, and FastAPI
+    only parses a request body as JSON for an ``application/*+json``
+    Content-Type. A cross-origin form POST sends
+    ``application/x-www-form-urlencoded`` or ``text/plain``, which Pydantic
+    then rejects with 422 before any handler code runs — no CORS headers are
+    set, so a `fetch` with an explicit `application/json` header is
+    preflighted and blocked instead. This is a property of how these routes
+    accept input, not a check Onigiri performs: a future endpoint that reads
+    its body with ``Form(...)`` instead of a Pydantic model opts back into
+    exactly what a form POST can already do.
     """
     conn = db.connect(config.db_path())
     try:
