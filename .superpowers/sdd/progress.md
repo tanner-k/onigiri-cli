@@ -19,3 +19,10 @@ Final review: 4 Important + 3 Minor findings, all fixed in 8cf6f14 (done inline;
   NOT fixed, surfaced to user: Transcript.segments/language/Segment.confidence have no consumer yet (~45 lines). Plan-mandated by spec 9.2/9.3; the web UI plan is the intended consumer.
   Accepted as-is: test_config/test_segment cosmetics, _note_title mid-word cut.
 BRANCH COMPLETE.
+
+
+# Web plan progress
+
+Plan: docs/plans/2026-08-05-onigiri-web.md
+Base: b9cb6c5
+
