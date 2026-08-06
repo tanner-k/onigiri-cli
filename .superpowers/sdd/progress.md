@@ -26,3 +26,5 @@ BRANCH COMPLETE.
 Plan: docs/plans/2026-08-05-onigiri-web.md
 Base: b9cb6c5
 
+Web Task 1: complete (commits ff8ffcd..447deac, review clean after one fix)
+  Critical from my brief: `oni label KEY -wip` was unreachable (argparse read -wip as a flag). Fixed with REMAINDER + `--` guard, mutation-verified.
