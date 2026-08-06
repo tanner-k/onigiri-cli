@@ -45,3 +45,6 @@ Web Task 6: complete (commits ed931eb..a6818f4, review clean after one fix round
   Critical: revert() snapped cards back to the WRONG order on same-column drags (Sortable has already moved the node at onEnd). Fixed by removing the node before computing the reference; verified by simulation across all four drag cases.
   Important x2: neighbour keys from the client were unvalidated; equal neighbour positions produced a tie. Both fixed with tests.
   Design confirmed: the board cannot force a task to Done -- no --force path in the browser is deliberate. Task 10 MUST document it and point at `oni set --force --reason`.
+Web Task 7: complete (commits a6818f4..HEAD, review clean after fixes)
+  XSS: preview is an <iframe sandbox> with a bare sandbox attribute, srcdoc set as a JS property, no |safe anywhere. Chosen over DOM scrubbing because a closed trust boundary beats an enumerated blocklist.
+  Fixed: no regression guard on the sandbox attribute (now mutation-verified); NoteEdit silently ignored unknown fields (now 422).
