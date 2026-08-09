@@ -1,0 +1,33 @@
+Vendored frontend assets. Onigiri itself is MIT; the files below are
+third-party and retain their own licenses. Nothing here is modified from
+what was fetched at the URL listed.
+
+sortable.min.js
+  Package: sortablejs
+  Version: 1.15.6
+  License: MIT
+  URL: https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js
+
+marked.min.js
+  Package: marked
+  Version: 14.1.3
+  License: MIT
+  URL: https://cdn.jsdelivr.net/npm/marked@14.1.3/marked.min.js
+
+vega.min.js
+  Package: vega
+  Version: 5.30.0
+  License: BSD-3-Clause
+  URL: https://cdn.jsdelivr.net/npm/vega@5.30.0/build/vega.min.js
+
+vega-lite.min.js
+  Package: vega-lite
+  Version: 5.21.0
+  License: BSD-3-Clause
+  URL: https://cdn.jsdelivr.net/npm/vega-lite@5.21.0/build/vega-lite.min.js
+
+vega-embed.min.js
+  Package: vega-embed
+  Version: 6.26.0
+  License: BSD-3-Clause
+  URL: https://cdn.jsdelivr.net/npm/vega-embed@6.26.0/build/vega-embed.min.js

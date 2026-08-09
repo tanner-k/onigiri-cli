@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Notes{% endblock %}
+{% block content %}
+  <h1>Notes</h1>
+
+  <form action="/notes" method="get" class="filters">
+    <input type="text" name="kind" placeholder="kind" value="{{ kind or '' }}">
+    <input type="text" name="label" placeholder="label" value="{{ label or '' }}">
+    <button type="submit">Filter</button>
+  </form>
+
+  <ul class="item-children">
+    {% for note, note_labels in rows %}
+      <li>
+        <a href="/notes/{{ note.slug }}">{{ note.title }}</a>
+        {% if note.kind %}<span class="label">{{ note.kind }}</span>{% endif %}
+        {% for lbl in note_labels %}
+          <span class="label">{{ lbl.name }}</span>
+        {% endfor %}
+      </li>
+    {% else %}
+      <li class="empty-state">No notes match these filters.</li>
+    {% endfor %}
+  </ul>
+{% endblock %}

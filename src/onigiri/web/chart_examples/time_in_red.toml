@@ -1,0 +1,28 @@
+# Hours each item spent with a red test, derived from the append-only event
+# log: pair every `test_status = 'red'` event with the item's *next*
+# test_status event (LEAD, windowed per item) and take the gap between them.
+# An item currently red has no next event, so it is excluded rather than
+# shown with a made-up end time.
+title = "Time in red, by item"
+mark  = "bar"
+sql   = """
+WITH transitions AS (
+  SELECT item_key, ts, new AS status,
+         LEAD(ts) OVER (PARTITION BY item_key ORDER BY ts) AS next_ts
+  FROM   event
+  WHERE  field = 'test_status'
+)
+SELECT item_key, (julianday(next_ts) - julianday(ts)) * 24 AS hours_red
+FROM   transitions
+WHERE  status = 'red' AND next_ts IS NOT NULL
+ORDER BY hours_red DESC
+"""
+
+[encoding.x]
+field = "item_key"
+type  = "nominal"
+sort  = "-y"
+
+[encoding.y]
+field = "hours_red"
+type  = "quantitative"

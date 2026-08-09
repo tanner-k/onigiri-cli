@@ -12,6 +12,11 @@ from onigiri.models import Goal, Item, Note
 
 ACTIONABLE: tuple[str, ...] = ("backlog", "working")
 
+#: Every status the schema's CHECK constraint allows, in board column order.
+#: The single source of truth for both the board's columns and the move
+#: endpoint's validation — keep in sync with schema.sql if that ever changes.
+STATUSES: tuple[str, ...] = ("backlog", "working", "waiting", "done", "dropped")
+
 
 def list_items(
     conn: sqlite3.Connection,
@@ -22,6 +27,7 @@ def list_items(
     under: str | None = None,
     due_before: str | None = None,
     done_on: str | None = None,
+    label: str | None = None,
     limit: int = 200,
 ) -> list[Item]:
     """Filtered item list, ordered by priority then key."""
@@ -48,9 +54,68 @@ def list_items(
         parent = items_mod.require_item(conn, under)
         sql += " AND path LIKE ? || '/%'"
         params.append(parent.path)
+    if label:
+        sql += (
+            " AND id IN (SELECT j.item_id FROM item_label j"
+            " JOIN label l ON l.id = j.label_id WHERE l.name = ?)"
+        )
+        params.append(" ".join(label.split()).lower())
     sql += " ORDER BY priority DESC, key LIMIT ?"
     params.append(limit)
     return [Item.from_row(r) for r in conn.execute(sql, params)]
+
+
+def list_notes(
+    conn: sqlite3.Connection,
+    *,
+    kind: str | None = None,
+    label: str | None = None,
+    limit: int = 200,
+) -> list[Note]:
+    """Filtered note list, most recently updated first."""
+    sql = "SELECT * FROM note WHERE 1=1"
+    params: list[object] = []
+    if kind:
+        sql += " AND kind = ?"
+        params.append(kind)
+    if label:
+        sql += (
+            " AND id IN (SELECT j.note_id FROM note_label j"
+            " JOIN label l ON l.id = j.label_id WHERE l.name = ?)"
+        )
+        params.append(" ".join(label.split()).lower())
+    sql += " ORDER BY updated_at DESC, slug LIMIT ?"
+    params.append(limit)
+    return [Note.from_row(r) for r in conn.execute(sql, params)]
+
+
+def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict[str, int]:
+    """Item counts by status, optionally scoped to a subtree.
+
+    Same ``under`` semantics as :func:`list_items` — the named item itself is
+    excluded, only its descendants count — but unlike ``list_items`` this is
+    never capped: a rollup count has to answer the real total, not a page of
+    it, so it does the counting in SQL rather than counting a limited list.
+    """
+    sql = "SELECT status, COUNT(*) AS n FROM item WHERE 1=1"
+    params: list[object] = []
+    if under:
+        parent = items_mod.require_item(conn, under)
+        sql += " AND path LIKE ? || '/%'"
+        params.append(parent.path)
+    sql += " GROUP BY status"
+    return {r["status"]: r["n"] for r in conn.execute(sql, params)}
+
+
+def all_goals(conn: sqlite3.Connection) -> list[Goal]:
+    """Every goal, oldest first."""
+    return [Goal.from_row(r) for r in conn.execute("SELECT * FROM goal ORDER BY created_at")]
+
+
+def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
+    """One item by its internal row id, for resolving a link's endpoint."""
+    row = conn.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
+    return Item.from_row(row) if row else None
 
 
 def tree(

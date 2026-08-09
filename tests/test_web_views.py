@@ -1,0 +1,620 @@
+"""Tests for the table and board views — the filterable grid and the kanban
+board over any item selection."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from onigiri import db, docs, items, labels
+from onigiri.web import app as web_app
+
+NOW = "2026-08-03T12:00:00"
+
+#: A note body carrying every vector task-7-brief.md asks to be neutralised:
+#: a script tag, an onerror handler, and two spellings of a javascript: link.
+HOSTILE_BODY = (
+    "<script>window.__pwned = 1</script>\n"
+    '<img src=x onerror="window.__pwned = 1">\n'
+    "[click me](javascript:window.__pwned=1)\n"
+    '<a href="javascript:alert(1)">x</a>'
+)
+
+
+@pytest.fixture()
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlite3.Connection]:
+    """Writable handle to the same database the app's read-only ``get_conn`` serves.
+
+    Same file the ``client`` fixture's app will open read-only, so writes made
+    here are visible to requests without going through the HTTP layer.
+    """
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path))
+    conn = db.connect(tmp_path / "onigiri.db")
+    db.init_schema(conn)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture()
+def client(store: sqlite3.Connection) -> TestClient:
+    """A TestClient against the app backed by ``store``.
+
+    ``base_url`` must be loopback — TestClient otherwise sends ``Host:
+    testserver``, which the app's DNS-rebinding guard correctly refuses (421).
+    """
+    return TestClient(web_app.create_app(), base_url="http://127.0.0.1:8766")
+
+
+def _tree(conn: sqlite3.Connection) -> dict[str, str]:
+    """A project → epic → story → two tasks chain, satisfying the hierarchy
+    triggers (a task's parent must be a story, not a project directly)."""
+    p = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW).key
+    e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
+    s = items.create_item(conn, kind="story", title="Login", parent_key=e, at=NOW).key
+    t1 = items.create_item(conn, kind="task", title="Write tests", parent_key=s, at=NOW).key
+    t2 = items.create_item(conn, kind="task", title="Implement", parent_key=s, at=NOW).key
+    return {"p": p, "e": e, "s": s, "t1": t1, "t2": t2}
+
+
+def test_the_table_renders_everything_unfiltered(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get("/table").text
+    assert k["p"] in body and k["t1"] in body and k["t2"] in body
+
+
+def test_the_key_links_to_the_item_route(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get("/table").text
+    assert f'href="/item/{k["t1"]}"' in body
+
+
+def test_status_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    body = client.get("/table", params={"status": "working"}).text
+    assert k["t1"] in body and k["t2"] not in body
+
+
+def test_kind_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get("/table", params={"kind": "task"}).text
+    # k["p"] ("AUTH") is a substring of k["t1"] ("AUTH-3"), so check the exact
+    # link rather than plain containment.
+    assert k["t1"] in body and k["t2"] in body
+    assert f'href="/item/{k["p"]}"' not in body
+
+
+def test_label_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    labels.attach(store, k["t1"], "urgent")
+    body = client.get("/table", params={"label": "urgent"}).text
+    assert k["t1"] in body and k["t2"] not in body
+
+
+def test_test_status_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    body = client.get("/table", params={"test": "red"}).text
+    assert k["t1"] in body and k["t2"] not in body
+
+
+def test_under_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    body = client.get("/table", params={"under": k["s"]}).text
+    assert k["t1"] in body and k["t2"] in body and "Loose" not in body
+
+
+def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t2"], status="working", at=NOW)
+    labels.attach(store, k["t1"], "urgent")
+    body = client.get("/table", params={"status": "working", "label": "urgent"}).text
+    assert k["t1"] in body and k["t2"] not in body
+
+
+def test_q_searches_by_title(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    body = client.get("/table", params={"q": "implement"}).text
+    assert k["t2"] in body and k["t1"] not in body
+
+
+def test_q_combines_with_a_filter(client: TestClient, store: sqlite3.Connection) -> None:
+    # This exercises the Python-side narrowing path — search first, then
+    # filter — rather than list_items' SQL WHERE clauses.
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t2"], status="working", at=NOW)
+    body = client.get("/table", params={"q": "implement", "status": "backlog"}).text
+    assert k["t2"] not in body and k["t1"] not in body
+    assert "No items match" in body
+
+
+def test_q_narrows_by_kind_label_and_under(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Exercises every branch of the search-results narrowing path at once.
+
+    Kind, label, and under all reject candidates correctly. Seeds two items
+    matching the search text but differing in kind, label, and parent.
+    """
+    # Setup: Create a second story in the first tree with a task that matches "implement",
+    # but differs in label and parent from k["t2"].
+    k = _tree(store)
+    s2 = items.create_item(store, kind="story", title="Config", parent_key=k["e"], at=NOW).key
+    t3 = items.create_item(store, kind="task", title="Implement config", parent_key=s2, at=NOW).key
+
+    # The matching task: under k["s"], kind=task, has "urgent" label
+    labels.attach(store, k["t2"], "urgent")
+
+    # Filter by kind: both k["t2"] and t3 are kind=task, so this filter is satisfied for both
+    # Now test with a non-matching kind to verify filtering works
+    body = client.get("/table", params={"q": "implement", "kind": "story"}).text
+    assert k["t2"] not in body and t3 not in body
+
+    # Filter by label: only k["t2"] has "urgent"
+    labels.attach(store, t3, "urgent")
+    body = client.get("/table", params={"q": "implement", "label": "urgent"}).text
+    # Both have "urgent" now, so both should appear. Let's use a different label for filtering.
+    labels.attach(store, k["t2"], "critical")
+    body = client.get("/table", params={"q": "implement", "label": "critical"}).text
+    assert k["t2"] in body and t3 not in body
+
+    # Filter by under: only k["t2"] is under k["s"], t3 is under s2
+    body = client.get("/table", params={"q": "implement", "under": k["s"]}).text
+    assert k["t2"] in body and t3 not in body
+
+
+def test_an_unknown_sort_value_does_not_500(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    _tree(store)
+    response = client.get("/table", params={"sort": "not-a-real-column"})
+    assert response.status_code == 200
+
+
+def test_sorting_by_key_orders_rows(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    body = client.get("/table", params={"sort": "key"}).text
+    assert body.index(k["t1"]) < body.index(k["t2"])
+
+
+def test_an_empty_result_renders_an_empty_state(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    _tree(store)
+    response = client.get("/table", params={"status": "dropped"})
+    assert response.status_code == 200
+    assert "<table" in response.text  # headers still present, not a blank page
+    assert "No items match" in response.text
+
+
+def test_a_hostile_title_is_escaped(client: TestClient, store: sqlite3.Connection) -> None:
+    items.create_item(
+        store, kind="task", title="<script>alert(1)</script>", project_slug="XSS", at=NOW
+    )
+    body = client.get("/table").text
+    assert "<script>alert(1)</script>" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_an_unknown_under_filter_returns_200_with_empty_state(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A typo in the under filter should show empty results, not 500."""
+    _tree(store)
+    response = client.get("/table", params={"under": "NOPE-9"})
+    assert response.status_code == 200
+    assert "No item with key 'NOPE-9'" in response.text
+
+
+def test_the_item_view_renders_title_and_body(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], body="the plan", at=NOW)
+    body = client.get(f"/item/{k['t1']}").text
+    assert "Write tests" in body
+    assert "the plan" in body
+
+
+def test_the_item_view_shows_its_parent_chain(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get(f"/item/{k['t1']}").text
+    assert f'href="/item/{k["p"]}"' in body
+    assert f'href="/item/{k["e"]}"' in body
+    assert f'href="/item/{k["s"]}"' in body
+
+
+def test_the_item_view_shows_children(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get(f"/item/{k['s']}").text
+    assert f'href="/item/{k["t1"]}"' in body
+    assert f'href="/item/{k["t2"]}"' in body
+
+
+def test_the_item_view_shows_labels(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    labels.attach(store, k["t1"], "urgent")
+    body = client.get(f"/item/{k['t1']}").text
+    assert "urgent" in body
+
+
+def test_the_item_view_shows_event_history_newest_first_with_actors(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", actor="human", at="2026-08-03T12:00:00")
+    items.update_item(
+        store, k["t1"], priority=5, actor="agent:claude", at="2026-08-03T13:00:00",
+    )
+    body = client.get(f"/item/{k['t1']}").text
+    assert "agent:claude" in body
+    assert 'class="actor actor-agent"' in body
+    assert 'class="actor actor-human"' in body
+    # Newest event (the done transition) appears before the older one.
+    assert body.index("agent:claude") < body.index('class="actor actor-human"')
+
+
+def test_an_unknown_item_key_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    response = client.get("/item/NOPE-9")
+    assert response.status_code == 404
+
+
+def test_a_hostile_title_and_body_render_escaped(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    it = items.create_item(
+        store, kind="task", title="<script>alert(1)</script>",
+        body="<img src=x onerror=alert(2)>", project_slug="XSS", at=NOW,
+    )
+    body = client.get(f"/item/{it.key}").text
+    assert "<script>alert(1)</script>" not in body
+    assert "<img src=x onerror=alert(2)>" not in body
+    assert "&lt;script&gt;" in body
+    assert "&lt;img" in body
+
+
+def test_the_board_renders_a_column_per_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    body = client.get("/board").text
+    for status in ("backlog", "working", "waiting", "done", "dropped"):
+        assert f'data-status="{status}"' in body
+    assert f'data-key="{k["t1"]}"' in body
+    assert f'href="/item/{k["t1"]}"' in body
+
+
+def test_the_board_places_cards_in_their_status_column(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    body = client.get("/board").text
+    working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
+    backlog_column = body.split('data-status="backlog"')[1].split('data-status="working"')[0]
+    assert k["t1"] in working_column
+    assert k["t1"] not in backlog_column
+
+
+def test_the_board_orders_cards_within_a_column_by_position(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", position=2.0, at=NOW)
+    items.update_item(store, k["t2"], status="working", position=1.0, at=NOW)
+    body = client.get("/board").text
+    working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
+    assert working_column.index(k["t2"]) < working_column.index(k["t1"])
+
+
+def test_the_board_marks_a_red_test(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_target="tests/t.py::x", at=NOW)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    body = client.get("/board").text
+    card = body.split(f'data-key="{k["t1"]}"')[1].split("</div>")[0]
+    assert 'class="red"' in card
+
+
+def test_the_board_under_filter_scopes_to_a_subtree(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    body = client.get("/board", params={"under": k["s"]}).text
+    assert k["t1"] in body and "Loose" not in body
+
+
+def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    _tree(store)
+    response = client.get("/board", params={"under": "NOPE-9"})
+    assert response.status_code == 200
+    assert "No item with key 'NOPE-9'" in response.text
+
+
+def test_the_notes_list_renders_notes(client: TestClient, store: sqlite3.Connection) -> None:
+    docs.create_note(store, title="Meeting notes", at=NOW)
+    docs.create_note(store, title="Design decision", at=NOW)
+    body = client.get("/notes").text
+    assert "Meeting notes" in body
+    assert "Design decision" in body
+
+
+def test_notes_kind_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    docs.create_note(store, title="An idea", kind="idea", at=NOW)
+    docs.create_note(store, title="A spec", kind="spec", at=NOW)
+    body = client.get("/notes", params={"kind": "idea"}).text
+    assert "An idea" in body
+    assert "A spec" not in body
+
+
+def test_notes_label_filter_narrows_results(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    a = docs.create_note(store, title="Labelled", at=NOW)
+    docs.create_note(store, title="Unlabelled", at=NOW)
+    labels.attach(store, a.slug, "urgent")
+    body = client.get("/notes", params={"label": "urgent"}).text
+    assert "Labelled" in body
+    assert "Unlabelled" not in body
+
+
+def test_opening_a_note_shows_its_body_in_the_textarea(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    note = docs.create_note(store, title="Plan", body="the plan is this", at=NOW)
+    body = client.get(f"/notes/{note.slug}").text
+    assert "the plan is this" in body
+    assert "<textarea" in body
+
+
+def test_an_unknown_note_slug_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    response = client.get("/notes/NOPE-9")
+    assert response.status_code == 404
+
+
+def test_a_hostile_note_body_never_appears_as_live_markup(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The body reaches the page only as textarea text content.
+
+    Jinja autoescapes ``{{ note.body }}``, so ``<script>`` becomes
+    ``&lt;script&gt;`` and ``</textarea>`` cannot break out of the element —
+    the raw hostile markup must never appear verbatim in the response.
+    """
+    note = docs.create_note(store, title="Hostile", body=HOSTILE_BODY, at=NOW)
+    body = client.get(f"/notes/{note.slug}").text
+    assert "<script>window.__pwned" not in body
+    assert 'onerror="window.__pwned' not in body
+    assert 'href="javascript:alert(1)"' not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_the_preview_iframe_is_maximally_sandboxed(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The whole XSS mitigation for the preview is one HTML attribute.
+
+    Nothing else in the suite would catch someone widening it later — an
+    `allow-scripts` added "just to fix the preview" would silently restore
+    every vector the sandbox exists to close.
+    """
+    docs.create_note(store, title="Sandbox check", body="# hi")
+    body = client.get("/notes/sandbox-check").text
+    assert 'id="note-preview"' in body
+    iframe = body[body.index('<iframe id="note-preview"') :].split(">", 1)[0]
+    assert "sandbox" in iframe
+    assert "allow-" not in iframe, f"the sandbox has been widened: {iframe}"
+
+
+def test_the_summary_view_renders_at_root(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The summary view is the entry point at /."""
+    response = client.get("/")
+    assert response.status_code == 200
+
+
+def test_the_summary_shows_every_project(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Every project appears on the summary page."""
+    k = _tree(store)
+    p2 = items.create_item(store, kind="project", title="Docs", project_slug="DOCS", at=NOW).key
+    body = client.get("/").text
+    assert k["p"] in body and p2 in body
+
+
+def test_the_summary_shows_project_rollup_counts_by_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Each project shows a specific count for a specific status."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t2"], status="waiting", at=NOW)
+    body = client.get("/").text
+    assert k["p"] in body
+    assert "working: 1" in body
+    assert "waiting: 1" in body
+
+
+def test_the_summary_rollup_count_is_not_capped_at_200(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """`query.list_items` caps at 200 rows by default; a rollup *count* has to
+    answer the real total or it is silently wrong, not just short a page —
+    unlike a truncated list, nothing here signals the truncation to the user.
+    250 backlog tasks plus the epic and story above them (also backlog by
+    default) is 252 descendants of one project; the old code, capped at 200
+    total backlog items *across the whole store*, would render 200."""
+    p = items.create_item(store, kind="project", title="Bulk", project_slug="BULK", at=NOW).key
+    e = items.create_item(store, kind="epic", title="e", parent_key=p, at=NOW).key
+    s = items.create_item(store, kind="story", title="s", parent_key=e, at=NOW).key
+    for n in range(250):
+        items.create_item(store, kind="task", title=f"task {n}", parent_key=s, at=NOW)
+    body = client.get("/").text
+    assert "backlog: 252" in body
+
+
+def test_the_summary_shows_red_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A red item's key appears inside the red section specifically, not just
+    somewhere on the page (the heading itself contains "Red")."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    body = client.get("/").text
+    red_section = body.split('class="red-section"')[1].split("</section>")[0]
+    assert k["t1"] in red_section
+    assert k["t2"] not in red_section
+
+
+def test_the_summary_shows_due_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A due item's key and date appear inside the due section specifically."""
+    k = _tree(store)
+    items.update_item(store, k["t1"], due="2026-08-03", at=NOW)
+    body = client.get("/").text
+    due_section = body.split('class="due-section"')[1].split("</section>")[0]
+    assert k["t1"] in due_section
+    assert "2026-08-03" in due_section
+    assert k["t2"] not in due_section
+
+
+def test_the_summary_shows_unfiled_items(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """An unfiled item's key and title appear inside the unfiled section."""
+    unfiled = items.create_item(
+        store, kind="task", title="Loose task", project_slug="INBOX", at=NOW
+    )
+    body = client.get("/").text
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert unfiled.key in unfiled_section
+    assert "Loose task" in unfiled_section
+
+
+def test_the_summary_shows_unfiled_notes(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A specific unfiled note's slug and title appear in the unfiled section."""
+    note = docs.create_note(store, title="Loose note", body="Notes without triage", at=NOW)
+    body = client.get("/").text
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert note.slug in unfiled_section
+    assert "Loose note" in unfiled_section
+
+
+def test_the_summary_shows_unfiled_goals(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """A specific unfiled goal's slug and title appear in the unfiled section."""
+    goal = docs.create_goal(store, title="Loose goal", body="Goals without triage", at=NOW)
+    body = client.get("/").text
+    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
+    assert goal.slug in unfiled_section
+    assert "Loose goal" in unfiled_section
+
+
+def test_the_summary_shows_goals_with_advances_links(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Goals appear with their advancing epics resolved."""
+    from onigiri import links as links_mod
+
+    k = _tree(store)
+    goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
+    # Create a link: epic advances goal
+    links_mod.create_link(store, k["e"], "advances", goal.slug, at=NOW)
+
+    body = client.get("/").text
+    assert goal.slug in body
+    # The epic key should appear in the context of goals
+    assert k["e"] in body
+
+
+def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Goals live in the `goal` table, read by `docs.get_goal`, but there is
+    no `/notes/{slug}` route for a goal slug — `docs.get_note` would 404 on
+    it. A goal's slug, status, and title must still render, just not as a
+    link to a route that does not exist."""
+    from onigiri import links as links_mod
+
+    k = _tree(store)
+    unfiled_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
+    linked_goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
+    links_mod.create_link(store, k["e"], "advances", linked_goal.slug, at=NOW)
+
+    body = client.get("/").text
+    assert f'href="/notes/{unfiled_goal.slug}"' not in body
+    assert f'href="/notes/{linked_goal.slug}"' not in body
+    # The goal still renders — slug, title, status — just not as a link.
+    assert unfiled_goal.slug in body
+    assert linked_goal.slug in body
+    assert "Loose goal" in body
+    assert "Auth complete" in body
+    assert "active" in body  # docs.create_goal's default status
+
+
+def test_the_summary_escapes_project_html_titles(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """Project titles with HTML characters are escaped."""
+    items.create_item(
+        store, kind="project", title="<script>alert(1)</script>",
+        project_slug="XSS", at=NOW,
+    )
+    body = client.get("/").text
+    assert "<script>alert(1)</script>" not in body
+    assert "&lt;script&gt;" in body
+
+
+def test_the_summary_renders_with_empty_store(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    """The summary view renders sensibly when the store is empty."""
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.text
+    # Should contain some helpful text, not crash
+    assert body  # Response is not empty
+    # Should still have nav and structure
+    assert "<nav" in body or "Summary" in body

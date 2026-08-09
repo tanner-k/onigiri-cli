@@ -96,6 +96,17 @@ class Link:
 
 
 @dataclass(frozen=True, slots=True)
+class Label:
+    id: int
+    name: str
+    color: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> Self:
+        return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
 class Event:
     id: int
     ts: str

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — {{ note.title }}{% endblock %}
+{% block content %}
+  <p class="ancestry"><a href="/notes">Notes</a> / {{ note.slug }}</p>
+
+  <h1>{{ note.title }}</h1>
+  <p>
+    {% if note.kind %}<span class="label">{{ note.kind }}</span>{% endif %}
+    {% for lbl in note_labels %}
+      <span class="label">{{ lbl.name }}</span>
+    {% endfor %}
+  </p>
+
+  {# The body is untrusted (oni capture writes it from transcribed audio).
+     `{{ note.body }}` is Jinja-autoescaped, so it lands here as inert text —
+     `<` becomes `&lt;`, so nothing can close the textarea early or inject a
+     sibling element. The rendered *markdown* preview is a separate concern,
+     handled entirely client-side in a sandboxed iframe (see app.js); this
+     element never receives parsed HTML. #}
+  <div class="note-editor" data-slug="{{ note.slug }}">
+    <textarea id="note-body" class="note-textarea" spellcheck="false">{{ note.body }}</textarea>
+    {# `sandbox` with no tokens is the strictest setting: scripts, forms, and
+       top-navigation are all refused. The preview HTML is assigned to
+       `.srcdoc` from JS (never through Jinja's `| safe`), so a hostile body
+       cannot execute even though it is real markup inside the iframe's
+       document — the sandbox refuses to run it, not a filter that has to
+       have anticipated every payload. #}
+    <iframe id="note-preview" class="note-preview" sandbox title="Preview"></iframe>
+  </div>
+  <button id="note-save" type="button">Save</button>
+{% endblock %}
+{% block scripts %}
+  <script src="/static/vendor/marked.min.js"></script>
+{% endblock %}

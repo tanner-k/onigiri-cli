@@ -27,8 +27,8 @@ notes, goals, and links between any of them.
 
 ## Status
 
-Core (schema + CLI), the test gate, and the routines. Voice capture, the web UI,
-and charts are separate plans.
+Core (schema + CLI), the test gate, the routines, voice capture, and the web
+UI with charts.
 
 ## Routines
 
@@ -66,3 +66,23 @@ Overriding is possible and recorded:
 The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a
 managed repo has to satisfy.
+
+## Voice
+
+    oni capture memo.wav       # transcribe and file as unfiled rows
+    oni capture                # record from the mic first
+    oni doctor                 # what is installed, what is missing
+
+Backends are config command strings, so swapping one is an edit, not a code
+change. See [docs/voice.md](docs/voice.md).
+
+## Web UI
+
+    oni serve                  # http://127.0.0.1:8766/ — summary, table, board,
+                                # item, notes, charts
+    oni label AUTH-3 +bug -wip # attach or remove labels
+
+Server-rendered, no build step, loopback only. There is no login — the
+security model is the loopback bind plus a `Host` header check, not an
+account — and the board refuses to drag a task to Done while its test is
+red, same as the CLI. See [docs/web.md](docs/web.md).

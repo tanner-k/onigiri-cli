@@ -142,7 +142,8 @@ def publish(
         # notify.push is contracted never to raise, but publish must not depend
         # on that holding: an unattended launchd job losing the brief to a
         # surprise exception is the failure this whole ordering exists to stop.
-        # Not swallowed — recorded as an event the digest surfaces (spec §14).
+        # Not swallowed — recorded as an event the digest surfaces
+        # (``docs/spec.md`` §14).
         result = notify.PushResult(ok=False, error=f"{type(exc).__name__}: {exc}")
 
     events.record(
