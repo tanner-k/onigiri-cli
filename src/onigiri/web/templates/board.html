@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Board{% endblock %}
+{% block content %}
+  <h1>Board</h1>
+
+  <form action="/board" method="get" class="filters">
+    <input type="text" name="under" placeholder="under (key)" value="{{ under or '' }}">
+    <button type="submit">Filter</button>
+  </form>
+
+  {% if unknown_under_key %}
+    <p class="notice">No item with key '{{ unknown_under_key }}'.</p>
+  {% endif %}
+
+  <div class="board">
+    {% for status in statuses %}
+      <div class="column" data-status="{{ status }}">
+        <h2>{{ status }}</h2>
+        {% for item, item_labels in columns[status] %}
+          <div class="card" data-key="{{ item.key }}">
+            <a href="/item/{{ item.key }}">{{ item.key }}</a>
+            {% if item.test_status == "red" %}
+              <span class="red" title="test is red">&#9679;</span>
+            {% endif %}
+            <div>{{ item.title }}</div>
+            {% for lbl in item_labels %}
+              <span class="label">{{ lbl.name }}</span>
+            {% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+    {% endfor %}
+  </div>
+{% endblock %}
+{% block scripts %}
+  <script src="/static/vendor/sortable.min.js"></script>
+{% endblock %}

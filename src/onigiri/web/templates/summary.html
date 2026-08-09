@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Summary{% endblock %}
+{% block content %}
+  <h1>Summary</h1>
+
+  {% if projects %}
+    <section class="projects-section">
+      <h2>Projects</h2>
+      <ul class="project-list">
+        {% for project in projects %}
+          <li>
+            <span class="label">{{ project.key }}</span>
+            <strong>{{ project.title }}</strong>
+            {% set counts = project_counts[project.key] %}
+            <span class="counts">
+              {% for status in statuses %}
+                {% if counts.get(status, 0) > 0 %}
+                  <span class="count count-{{ status }}">{{ status }}: {{ counts[status] }}</span>
+                {% endif %}
+              {% endfor %}
+            </span>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if red_items %}
+    <section class="red-section">
+      <h2>Red Tests</h2>
+      <ul class="item-list">
+        {% for item in red_items %}
+          <li>
+            <a href="/item/{{ item.key }}">
+              <span class="label">{{ item.key }}</span> {{ item.title }}
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if due_items %}
+    <section class="due-section">
+      <h2>Due Today or Earlier</h2>
+      <ul class="item-list">
+        {% for item in due_items %}
+          <li>
+            <a href="/item/{{ item.key }}">
+              <span class="label">{{ item.key }}</span> {{ item.title }}
+              {% if item.due %}
+                <span class="due-date">{{ item.due }}</span>
+              {% endif %}
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if working_items %}
+    <section class="working-section">
+      <h2>In Progress</h2>
+      <ul class="item-list">
+        {% for item in working_items %}
+          <li>
+            <a href="/item/{{ item.key }}">
+              <span class="label">{{ item.key }}</span> {{ item.title }}
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if unfiled_items or unfiled_notes or unfiled_goals %}
+    <section class="unfiled-section">
+      <h2>Unfiled</h2>
+      {% if unfiled_items %}
+        <div class="unfiled-subsection">
+          <h3>Items</h3>
+          <ul class="item-list">
+            {% for item in unfiled_items %}
+              <li>
+                <a href="/item/{{ item.key }}">
+                  <span class="label">{{ item.key }}</span> {{ item.title }}
+                </a>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      {% if unfiled_notes %}
+        <div class="unfiled-subsection">
+          <h3>Notes</h3>
+          <ul class="note-list">
+            {% for note in unfiled_notes %}
+              <li>
+                <a href="/notes/{{ note.slug }}">{{ note.title }}</a>
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      {% if unfiled_goals %}
+        <div class="unfiled-subsection">
+          <h3>Goals</h3>
+          <ul class="goal-list">
+            {% for goal in unfiled_goals %}
+              {% if goal.slug not in goal_slugs_with_links %}
+                <li>
+                  <span class="label">{{ goal.slug }}</span>
+                  <strong>{{ goal.title }}</strong>
+                  <span class="goal-status">{{ goal.status }}</span>
+                  {% if goal.target %}
+                    <span class="goal-target">{{ goal.target }}</span>
+                  {% endif %}
+                </li>
+              {% endif %}
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {% if goals %}
+    <section class="goals-section">
+      <h2>Goals</h2>
+      <ul class="goal-list">
+        {% for goal, advancing_epics in goals %}
+          <li>
+            <span class="label">{{ goal.slug }}</span>
+            <strong>{{ goal.title }}</strong>
+            <span class="goal-status">{{ goal.status }}</span>
+            {% if goal.target %}
+              <span class="goal-target">{{ goal.target }}</span>
+            {% endif %}
+            {% if advancing_epics %}
+              <span class="advances-section">
+                <span class="advances-label">advanced by:</span>
+                {% for epic in advancing_epics %}
+                  <a href="/item/{{ epic.key }}" class="advancing-epic">{{ epic.key }}</a>
+                {% endfor %}
+              </span>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  {% if not projects and not red_items and not due_items and not unfiled_items and not unfiled_notes and not unfiled_goals and not goals and not working_items %}
+    <p class="empty-state">
+      Welcome to Onigiri. Create a project to get started, or explore the
+      <a href="/table">table</a> view to see everything.
+    </p>
+  {% endif %}
+
+{% endblock %}

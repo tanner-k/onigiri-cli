@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — {{ item.key }}{% endblock %}
+{% block content %}
+  <p class="ancestry">
+    {% for ancestor in ancestors %}
+      <a href="/item/{{ ancestor.key }}">{{ ancestor.key }}</a> /
+    {% endfor %}
+    {{ item.key }}
+  </p>
+
+  <h1>{{ item.title }}</h1>
+  <p>
+    <span class="label">{{ item.kind }}</span>
+    <span class="label">{{ item.status }}</span>
+    {% if item.test_target %}
+      <span class="label">test: {{ item.test_status }}</span>
+    {% endif %}
+  </p>
+
+  {% if item.test_target %}
+    <p class="fg-muted">test target: {{ item.test_target }}</p>
+  {% endif %}
+
+  {% if item_labels %}
+    <p>
+      {% for lbl in item_labels %}
+        <span class="label">{{ lbl.name }}</span>
+      {% endfor %}
+    </p>
+  {% endif %}
+
+  {# The body is untrusted (a voice capture writes it). Rendered as escaped
+     plain text rather than parsed markdown: `marked` does not sanitize, and
+     this view has no sanitizer vendored. Jinja's autoescape plus
+     white-space: pre-wrap keeps line breaks without touching innerHTML. #}
+  <pre class="item-body">{{ item.body }}</pre>
+
+  <h2>Children</h2>
+  {% if children %}
+    <ul class="item-children">
+      {% for child in children %}
+        <li>
+          <a href="/item/{{ child.key }}">{{ child.key }}</a>
+          {{ child.title }}
+          <span class="label">{{ child.status }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="fg-muted">No children.</p>
+  {% endif %}
+
+  <h2>History</h2>
+  {% if history %}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Field</th>
+          <th>Old</th>
+          <th>New</th>
+          <th>Actor</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for event in history %}
+          <tr>
+            <td>{{ event.ts }}</td>
+            <td>{{ event.field }}</td>
+            <td>{{ event.old or "" }}</td>
+            <td>{{ event.new or "" }}</td>
+            <td>
+              <span class="actor {{ 'actor-agent' if event.actor.startswith('agent') else 'actor-human' }}">
+                {{ event.actor }}
+              </span>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="fg-muted">No history.</p>
+  {% endif %}
+{% endblock %}

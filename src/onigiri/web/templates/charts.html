@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Charts{% endblock %}
+{% block content %}
+  <h1>Charts</h1>
+  <p class="fg-muted">
+    Shipped examples plus anything under <code>~/.config/onigiri/charts/</code>.
+  </p>
+
+  {% if not charts %}
+    <p class="empty-state">No charts configured.</p>
+  {% endif %}
+
+  {% for cfg, spec, error in charts %}
+    {% if error %}
+      <div class="chart-error">
+        <strong>{{ cfg.name }}</strong> ({{ cfg.source }}): {{ error }}
+      </div>
+    {% else %}
+      <section class="chart-card">
+        <h2>{{ cfg.title }}</h2>
+        <div class="chart" data-chart="{{ cfg.name }}"></div>
+        {# The spec is JSON data, not JavaScript. `| tojson` escapes `<`,
+           `>`, `&`, and `'`, so a chart whose data.values carries an actor
+           name or a task title (both user text) cannot break out of this
+           block with `</script><script>...`. The client reads it with
+           JSON.parse — never eval, never string interpolation into a
+           runnable script. #}
+        <script type="application/json" id="chart-spec-{{ cfg.name }}">{{ spec | tojson }}</script>
+      </section>
+    {% endif %}
+  {% endfor %}
+{% endblock %}
+{% block scripts %}
+  {# Load-bearing order: vega-lite reads window.vega at parse time, and
+     vega-embed reads both. Reordering these gives
+     "mr.compile is not a function" instead of a chart. #}
+  <script src="/static/vendor/vega.min.js"></script>
+  <script src="/static/vendor/vega-lite.min.js"></script>
+  <script src="/static/vendor/vega-embed.min.js"></script>
+{% endblock %}

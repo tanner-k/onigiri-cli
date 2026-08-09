@@ -8,7 +8,8 @@ JUnit XML artifact, and maps per-test node ids onto ``item.test_target``.
 
 Per-test is the load-bearing detail: a suite-level result could only flip a
 whole project green, which is exactly the coarse signal the test gate exists to
-replace. The managed repo must therefore upload a JUnit artifact — see spec §13.
+replace. The managed repo must therefore upload a JUnit artifact — see
+``docs/spec.md`` §13.
 
 `gh` is an external binary, not a dependency. Its absence is an error message.
 """

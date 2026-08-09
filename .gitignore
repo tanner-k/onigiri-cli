@@ -7,3 +7,10 @@ __pycache__/
 *.db-shm
 .coverage
 dist/
+
+# Personal recordings — the committed fixture and its transcript are the
+# only audio in git.
+tests/fixtures/audio/*
+!tests/fixtures/audio/README.md
+!tests/fixtures/audio/sample.wav
+!tests/fixtures/audio/expected/

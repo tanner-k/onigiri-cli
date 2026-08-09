@@ -1,0 +1,19 @@
+# Cycle time (hours from created to done) as a distribution per actor —
+# the actor of every event ever recorded against a done item, not just the
+# one who closed it. Swap in `WHERE field = 'status' AND new = 'done'` on
+# the event join if you want only the closing actor instead.
+title = "Cycle time by actor"
+mark  = "boxplot"
+sql   = """
+SELECT actor, (julianday(done_at) - julianday(created_at)) * 24 AS hours
+FROM   item JOIN event ON event.item_key = item.key
+WHERE  done_at IS NOT NULL
+"""
+
+[encoding.x]
+field = "actor"
+type  = "nominal"
+
+[encoding.y]
+field = "hours"
+type  = "quantitative"
