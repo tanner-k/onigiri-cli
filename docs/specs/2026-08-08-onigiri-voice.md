@@ -1,14 +1,14 @@
 # onigiri-voice — design
 
 Status: approved design, not yet planned.
-Supersedes: the voice modules on `claude/voice-tracking-ui-plan-d5f967`.
+Supersedes: the voice modules now on main (`capture.py`, `segment.py`,
+`transcribe.py`, `oni capture`), which are frozen pending replacement.
 
 ## 1. Why
 
 Onigiri's data model is rich — a four-level hierarchy, priority, due dates,
 typed links across six predicates, goals with a measure and a target, labels,
-and a test gate. The voice capture on the unmerged voice branch uses almost
-none of it.
+and a test gate. The voice capture merged in PR #6 uses almost none of it.
 
 | Model capability | What capture does with it today |
 |---|---|
@@ -17,7 +17,7 @@ none of it.
 | `status` transitions | Create-only; "AUTH-3 is done" does nothing |
 | `Link` predicates | Only ever writes `documents` |
 | `Goal.measure` / `Goal.target` | Never extracted |
-| Labels | Exist on the branch, never applied |
+| Labels | Exist in core, never applied |
 
 Segmentation is a regex splitting on commas and spoken connectives. One memo
 produces one kind of thing. Spoken dates are explicitly not parsed.
@@ -36,12 +36,12 @@ The result is a better dictaphone, not a way to manage projects by voice.
 
 ## 3. Non-goals for v1
 
-- Updating or closing existing rows. Deferred to phase 5; the plan schema is
+- Updating or closing existing rows. Deferred to phase 6; the plan schema is
   shaped so those slot in without a rewrite.
 - Extracting the full link predicate vocabulary. v1 writes only the
   transcript→row `documents` link, as today.
-- Applying labels. Labels arrive in core with the phase-0 merge, but no v1
-  grammar rule or verb produces them. Tagging by voice is phase 5.
+- Applying labels. Labels are in core as of PR #6, but no v1
+  grammar rule or verb produces them. Tagging by voice is phase 6.
 - A trained classifier. Deferred — see §12.
 - Speaker diarization, multi-language, real-time streaming transcription.
 
@@ -50,7 +50,7 @@ The result is a better dictaphone, not a way to manage projects by voice.
 | Decision | Choice |
 |---|---|
 | Shape | Separate installable package, own repo, `onigiri-voice` on PyPI |
-| Baseline | Merge the voice branch to main first, then extract voice out of core |
+| Baseline | Voice branch is merged; build beside it and extract from core only at parity |
 | Parser | Deterministic grammar plus an independent local LLM parse |
 | Adjudication | An LLM judge sees both parses and writes its reasoning |
 | Write gate | Auto-apply only when both parses agree and the judge confirms |
@@ -64,13 +64,22 @@ The result is a better dictaphone, not a way to manage projects by voice.
 
 ## 5. Boundary
 
-Three steps, and the first leaves core better than it found it.
+Three steps, and extraction is deliberately **last**.
 
 | Step | Change |
 |---|---|
 | ~~Merge `claude/voice-tracking-ui-plan-d5f967`~~ | Done — PR #6. Web UI, charts, labels, and the current voice modules are on main |
-| Extract voice from core | Delete `capture.py`, `segment.py`, `transcribe.py`, the `oni capture` subcommand, and the `[voice]` config block. Core returns to zero runtime dependencies |
-| Build `onigiri-voice` | New repo, `dependencies = ["onigiri>=<version>"]` |
+| Build `onigiri-voice` beside it | New repo, `dependencies = ["onigiri>=<version>"]`. `oni capture` keeps working throughout |
+| Extract voice from core, at parity | Delete `capture.py`, `segment.py`, `transcribe.py`, the `oni capture` subcommand, and the `[voice]` config block. Core returns to zero runtime dependencies |
+
+Deleting first would leave no voice capture at all for the length of the build,
+which is most of the work. So core's voice modules are **frozen** rather than
+removed: bug fixes only, no new capability, and nothing new depends on them.
+They come out when the package reaches parity, in one deletion commit.
+
+The cost is a window where two capture paths exist. Only one is documented —
+`docs/voice.md` gains a line pointing at the package as the successor — so the
+ambiguity is in the source tree, not in front of the user.
 
 The package writes through core's existing service functions:
 `items.create_item`, `docs.create_goal`, `docs.create_note`, and
@@ -78,7 +87,7 @@ The package writes through core's existing service functions:
 
 `links.create_link` is not driven by a plan step. `apply` writes one
 `documents` link from the transcript note to every row the plan created,
-matching current behavior. Link predicates spoken aloud are phase 5.
+matching current behavior. Link predicates spoken aloud are phase 6.
 
 **No core schema change and no new core API are required.** Every field v1
 needs is already a parameter on those functions — `parent_key`, `project_slug`,
@@ -146,7 +155,7 @@ more review, never to unverified writes.
 ## 7. Plan schema
 
 Pydantic v2, a discriminated union on `verb`. The discriminator is the seam
-where phase-5 verbs attach without touching existing shapes.
+where phase-6 verbs attach without touching existing shapes.
 
 ```python
 class ParentRef(BaseModel):
@@ -201,7 +210,7 @@ That one choice, using a column that already exists, buys three things:
 
 - **Cleanup** — every row from a bad capture is findable by querying `event`
   for that actor.
-- **Undo** — phase 5 gets a reversal path with no new bookkeeping table.
+- **Undo** — phase 6 gets a reversal path with no new bookkeeping table.
 - **Honest telemetry** — voice-created work is already distinguishable from
   `human` and `agent:claude` in the digest.
 
@@ -406,13 +415,16 @@ else.
 
 | Phase | Ships |
 |---|---|
-| 0a | ~~Merge the voice branch~~ — done, PR #6 |
-| 0b | Extract voice out of core |
+| 0 | ~~Merge the voice branch~~ — done, PR #6. Core's voice modules are now frozen |
 | 1 | Package skeleton, ported record and transcribe, `doctor`, eval harness and seed corpus, OTel scaffolding |
 | 2 | Grammar, Pydantic plan schema, apply, actor tagging |
 | 3 | LLM backend, judge, traces, queue, `review`, examples.jsonl |
 | 4 | Reference resolution for spoken parents |
-| 5 | Measure. Then update and close verbs, then revisit the classifier |
+| 5 | **Parity.** Delete voice from core in one commit; `oni capture` becomes `oni-voice capture` |
+| 6 | Measure. Then update and close verbs, then revisit the classifier |
+
+Parity for phase 5 means: every capture `oni capture` handles today, the package
+handles at least as well, measured on the seed corpus — not judged by eye.
 
 ## 22. Open questions
 
