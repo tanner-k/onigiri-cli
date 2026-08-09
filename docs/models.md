@@ -1,6 +1,6 @@
 # Data model
 
-Six frozen dataclasses in [models.py](../src/onigiri/models.py), one per table in
+Seven frozen dataclasses in [models.py](../src/onigiri/models.py), one per table in
 [schema.sql](../src/onigiri/schema.sql). Each is a literal row image: field names
 match column names exactly, and `from_row` reads `cls.__slots__` to build one, so
 adding a column means adding a field in the same order.
@@ -18,10 +18,17 @@ Note     │   Goal               standalone, slug-addressed
   └──────┴────┘
        Link                     (src_type, src_id) → (dst_type, dst_id), polymorphic
        Event                    append-only log, addressed by item.key / note.slug
+
+Label ──< item_label >── Item   real FKs, CASCADE both ways
+      ──< note_label >── Note
 ```
 
 Only `item` is hierarchical. Notes and goals are flat. `link` is the only way any
 two records of *different* types relate.
+
+Two ways to relate records, and they are not interchangeable. `link` is a typed
+edge between two *records*; `label` is set membership shared across many. A goal
+takes links but never labels.
 
 ---
 
@@ -187,6 +194,43 @@ graph is navigable either way, only the wording is directional.
 
 ---
 
+## Label
+
+Your taxonomy — flat, user-defined, and shared. Flat on purpose: the
+project→epic→story→task ladder already provides structure, and a second tree in
+the labels would be two organizing systems competing for one job.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | `int` | Rowid. Referenced by both join tables. |
+| `name` | `str` | **Unique.** Normalized on write: whitespace collapsed, lowercased. `"Deep  Work"` and `"deep work"` are one label, not two. |
+| `color` | `str \| None` | Display hint for the web UI. No format is enforced. |
+
+### Attachment
+
+Two join tables, both with real FKs and `ON DELETE CASCADE` in both directions —
+so deleting an item drops its attachments, and deleting a label drops it
+everywhere it was used.
+
+| Table | Columns | Primary key |
+|---|---|---|
+| `item_label` | `item_id`, `label_id` | Both, so re-attaching is a no-op |
+| `note_label` | `note_id`, `label_id` | Both |
+
+**Only items and notes take labels.** A goal is an outcome reached through
+`link`, not a thing you tag — `labels.attach` refuses a goal slug explicitly.
+
+Watch the resolution hazard: slugs are unique only *within* a table, so a note
+and a goal can share one. `links.resolve` checks goals before notes, so passing a
+bare identifier can return the goal and refuse a perfectly labellable note. Pass
+`type_` when you already know it.
+
+An attach or detach writes one event with `field="label"` and `new="+name"` or
+`"-name"` — not a field diff, because a label is set membership rather than a
+value that changed. Re-attaching writes nothing; nothing changed.
+
+---
+
 ## Event
 
 Append-only telemetry. One row per field that actually changed, written in the
@@ -215,6 +259,7 @@ Names that are not columns, each carrying something a column could not:
 |---|---|---|
 | `created` | — | the `kind` (or note kind / `goal`) |
 | `moved` | old `path` | new `path` |
+| `label` | — | `+name` on attach, `-name` on detach |
 | `done_forced` | the `test_status` at override | the operator's reason |
 | `test_reason` | — | why a verdict did not come from the exit code |
 | `test_timeout` | — | `killed after Ns` |

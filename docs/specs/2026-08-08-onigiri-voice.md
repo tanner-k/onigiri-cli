@@ -68,7 +68,7 @@ Three steps, and the first leaves core better than it found it.
 
 | Step | Change |
 |---|---|
-| Merge `claude/voice-tracking-ui-plan-d5f967` | Lands the web UI, charts, labels, and the current voice modules on main |
+| ~~Merge `claude/voice-tracking-ui-plan-d5f967`~~ | Done — PR #6. Web UI, charts, labels, and the current voice modules are on main |
 | Extract voice from core | Delete `capture.py`, `segment.py`, `transcribe.py`, the `oni capture` subcommand, and the `[voice]` config block. Core returns to zero runtime dependencies |
 | Build `onigiri-voice` | New repo, `dependencies = ["onigiri>=<version>"]` |
 
@@ -406,7 +406,8 @@ else.
 
 | Phase | Ships |
 |---|---|
-| 0 | Merge the voice branch; extract voice out of core |
+| 0a | ~~Merge the voice branch~~ — done, PR #6 |
+| 0b | Extract voice out of core |
 | 1 | Package skeleton, ported record and transcribe, `doctor`, eval harness and seed corpus, OTel scaffolding |
 | 2 | Grammar, Pydantic plan schema, apply, actor tagging |
 | 3 | LLM backend, judge, traces, queue, `review`, examples.jsonl |
