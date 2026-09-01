@@ -66,8 +66,9 @@ the same rule, so nullable fields can be removed after they are first set.
 Goal history needs a distinct event address. The current `event.note_slug`
 column also stores goal slugs, even though note and goal slugs are unique only
 within their own tables. Add nullable `goal_slug` and require exactly one of
-`item_key`, `note_slug`, or `goal_slug` when recording an event. New goal events
-use `goal_slug`; new note events continue using `note_slug`.
+`item_key`, `note_slug`, or `goal_slug` with a database `CHECK` and in
+`events.record`. New goal events use `goal_slug`; new note events continue using
+`note_slug`.
 
 This is supporting identity data, not a fourth user-facing record type. It is
 necessary so `/goals/{slug}` can show correct history when a note and goal have
@@ -86,14 +87,17 @@ The migration will:
 2. delete every parentless task, including the current `INBOX-*` test records;
 3. remove `triaged_at` from `note` and `goal`;
 4. add `goal.accountability` and `goal.checkin_cadence`;
-5. add `event.goal_slug` and move unambiguously goal-specific legacy events;
+5. rebuild `event` with `goal_slug` and the one-address `CHECK`;
 6. recreate the item hierarchy triggers without the parentless-task exception;
 7. set the new schema version and commit all steps together.
 
 Existing notes, goals, linked project work, labels, repos, and event history are
-preserved. Ambiguous historical title/body events whose slug belongs to both a
-note and a goal remain attached to `note_slug`; the migration must not guess.
-All future events are unambiguous.
+preserved. Legacy event migration follows an exact rule: when a slug exists only
+as a goal, move every matching event to `goal_slug`; when it exists as both a
+note and goal, move `created/new='goal'` and goal-only fields (`measure`,
+`target`, `status`, `accountability`, `checkin_cadence`) while leaving ambiguous
+`title` and `body` events on `note_slug`. The migration must not guess. All
+future events are unambiguous.
 
 Keys from deleted inbox tasks remain retired because their event rows survive;
 immutable keys are never reused.
