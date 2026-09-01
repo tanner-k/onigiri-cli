@@ -10,7 +10,7 @@ LATER = "2026-08-04T09:00:00"
 
 def test_create_note_slugifies_the_title(conn: sqlite3.Connection) -> None:
     n = docs.create_note(conn, title="Ship v1.0!", kind="idea", at=NOW)
-    assert (n.slug, n.kind, n.triaged_at) == ("ship-v1-0", "idea", None)
+    assert (n.slug, n.kind) == ("ship-v1-0", "idea")
 
 
 def test_create_note_dedupes_slugs(conn: sqlite3.Connection) -> None:
@@ -38,21 +38,76 @@ def test_create_goal_defaults_to_active(conn: sqlite3.Connection) -> None:
     assert (g.slug, g.status, g.target) == ("ship-v1", "active", "2026-12-31")
 
 
+def test_create_goal_normalizes_nullable_fields_and_uses_goal_event_address(
+    conn: sqlite3.Connection,
+) -> None:
+    g = docs.create_goal(
+        conn,
+        title="Ship v1",
+        measure="  deploys  ",
+        target="  ",
+        accountability="  team  ",
+        checkin_cadence=None,
+        at=NOW,
+    )
+
+    assert (g.measure, g.target, g.accountability, g.checkin_cadence) == (
+        "deploys",
+        None,
+        "team",
+        None,
+    )
+    row = conn.execute(
+        "SELECT item_key,note_slug,goal_slug FROM event WHERE field = 'created'"
+    ).fetchone()
+    assert tuple(row) == (None, None, g.slug)
+
+
 def test_update_goal_rejects_invalid_status(conn: sqlite3.Connection) -> None:
     g = docs.create_goal(conn, title="Ship v1", at=NOW)
     with pytest.raises(sqlite3.IntegrityError):
         docs.update_goal(conn, g.slug, status="nope", at=LATER)
 
 
-def test_mark_triaged_sets_the_timestamp(conn: sqlite3.Connection) -> None:
-    n = docs.create_note(conn, title="Ideas", at=NOW)
-    docs.mark_triaged(conn, "note", n.slug, at=LATER)
-    assert docs.get_note(conn, n.slug).triaged_at == LATER
+def test_update_goal_can_clear_nullable_fields_and_uses_goal_event_address(
+    conn: sqlite3.Connection,
+) -> None:
+    g = docs.create_goal(
+        conn,
+        title="Ship v1",
+        measure="deploys",
+        target="10",
+        accountability="team",
+        checkin_cadence="weekly",
+        at=NOW,
+    )
 
+    out = docs.update_goal(
+        conn,
+        g.slug,
+        measure=None,
+        target=None,
+        accountability=None,
+        checkin_cadence=None,
+        at=LATER,
+    )
 
-def test_mark_triaged_rejects_unknown_table(conn: sqlite3.Connection) -> None:
-    with pytest.raises(ValueError, match="table"):
-        docs.mark_triaged(conn, "item", "AUTH-1", at=LATER)
+    assert (out.measure, out.target, out.accountability, out.checkin_cadence) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    rows = conn.execute(
+        """SELECT field,old,new,item_key,note_slug,goal_slug
+        FROM event WHERE field != 'created' ORDER BY id"""
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        ("measure", "deploys", None, None, None, g.slug),
+        ("target", "10", None, None, None, g.slug),
+        ("accountability", "team", None, None, None, g.slug),
+        ("checkin_cadence", "weekly", None, None, None, g.slug),
+    ]
 
 
 def test_get_note_returns_none_when_missing(conn: sqlite3.Connection) -> None:

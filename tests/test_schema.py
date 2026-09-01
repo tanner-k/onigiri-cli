@@ -62,8 +62,9 @@ def test_hierarchy_trigger_accepts_valid_chain(conn: sqlite3.Connection) -> None
     _mk(conn, "AUTH-3", "task", s)
 
 
-def test_unfiled_task_is_allowed(conn: sqlite3.Connection) -> None:
-    _mk(conn, "AUTH-9", "task", None)
+def test_hierarchy_trigger_rejects_parentless_task(conn: sqlite3.Connection) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        _mk(conn, "AUTH-9", "task", None)
 
 
 def test_cascade_delete_removes_descendants(conn: sqlite3.Connection) -> None:

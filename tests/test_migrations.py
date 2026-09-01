@@ -1,0 +1,255 @@
+import sqlite3
+
+import pytest
+
+from onigiri import db, keys
+
+NOW = "2026-08-03T12:00:00"
+
+
+def _downgrade_to_v0(conn: sqlite3.Connection) -> None:
+    """Turn an empty current schema into the legacy schema used by migration tests."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP TRIGGER item_hierarchy_ins")
+        conn.execute("DROP TRIGGER item_hierarchy_upd")
+        for suffix, action in (("ins", "INSERT"), ("upd", "UPDATE OF parent_id, kind")):
+            conn.execute(
+                f"""CREATE TRIGGER item_hierarchy_{suffix} BEFORE {action} ON item
+                BEGIN
+                  SELECT RAISE(ABORT, 'invalid parent for kind')
+                  WHERE NOT COALESCE((
+                       (NEW.kind = 'project' AND NEW.parent_id IS NULL)
+                    OR (NEW.kind = 'task' AND NEW.parent_id IS NULL)
+                    OR (NEW.kind = 'epic' AND
+                        (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
+                    OR (NEW.kind = 'story' AND
+                        (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
+                    OR (NEW.kind = 'task' AND
+                        (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
+                  ), 0);
+                END"""
+            )
+        conn.execute("ALTER TABLE note ADD COLUMN triaged_at TEXT")
+        conn.execute("ALTER TABLE goal ADD COLUMN triaged_at TEXT")
+        conn.execute("ALTER TABLE goal DROP COLUMN accountability")
+        conn.execute("ALTER TABLE goal DROP COLUMN checkin_cadence")
+        conn.execute("DROP INDEX event_ts")
+        conn.execute("DROP INDEX event_item")
+        conn.execute("DROP INDEX event_note")
+        conn.execute("DROP INDEX event_goal")
+        conn.execute("ALTER TABLE event RENAME TO event_v1")
+        conn.execute(
+            """CREATE TABLE event (
+              id        INTEGER PRIMARY KEY,
+              ts        TEXT NOT NULL,
+              item_key  TEXT,
+              note_slug TEXT,
+              field     TEXT NOT NULL,
+              old       TEXT,
+              new       TEXT,
+              actor     TEXT NOT NULL
+            ) STRICT"""
+        )
+        conn.execute(
+            """INSERT INTO event (id, ts, item_key, note_slug, field, old, new, actor)
+            SELECT id, ts, item_key, note_slug, field, old, new, actor FROM event_v1"""
+        )
+        conn.execute("DROP TABLE event_v1")
+        conn.execute("CREATE INDEX event_ts ON event(ts)")
+        conn.execute("CREATE INDEX event_item ON event(item_key, ts)")
+        conn.execute("PRAGMA user_version = 0")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def test_fresh_schema_failure_rolls_back_and_can_restart(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = db.connect(tmp_path / "fresh.db")
+    current_schema = db.SCHEMA_PATH
+    broken_schema = tmp_path / "broken.sql"
+    broken_schema.write_text(
+        "CREATE TABLE partial (id INTEGER PRIMARY KEY) STRICT;\nBROKEN SQL;",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(db, "SCHEMA_PATH", broken_schema)
+
+    with pytest.raises(sqlite3.OperationalError):
+        db.init_schema(conn)
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'partial'"
+    ).fetchone() is None
+
+    monkeypatch.setattr(db, "SCHEMA_PATH", current_schema)
+    db.init_schema(conn)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    conn.close()
+
+
+def test_migrates_v0_schema_data_and_parentless_tasks_once(
+    conn: sqlite3.Connection,
+) -> None:
+    _downgrade_to_v0(conn)
+    repo_id = conn.execute(
+        "INSERT INTO repo (identity,path,added_at) VALUES ('repo','/repo',?)", (NOW,)
+    ).lastrowid
+    project_id = conn.execute(
+        """INSERT INTO item
+        (key,kind,parent_id,path,repo_id,title,created_at,updated_at)
+        VALUES ('INBOX','project',NULL,'INBOX',?,'Inbox',?,?)""",
+        (repo_id, NOW, NOW),
+    ).lastrowid
+    conn.execute(
+        """INSERT INTO item (key,kind,parent_id,path,title,created_at,updated_at)
+        VALUES ('INBOX-1','task',NULL,'INBOX-1','Loose task',?,?)""",
+        (NOW, NOW),
+    )
+    note_id = conn.execute(
+        """INSERT INTO note
+        (slug,title,kind,triaged_at,created_at,updated_at)
+        VALUES ('design','Design','idea',?, ?, ?)""",
+        (NOW, NOW, NOW),
+    ).lastrowid
+    goal_id = conn.execute(
+        """INSERT INTO goal
+        (slug,title,status,triaged_at,created_at,updated_at)
+        VALUES ('ship','Ship','active',?, ?, ?)""",
+        (NOW, NOW, NOW),
+    ).lastrowid
+    conn.execute(
+        """INSERT INTO link
+        (src_type,src_id,dst_type,dst_id,predicate,created_at)
+        VALUES ('note',?,'goal',?,'advances',?)""",
+        (note_id, goal_id, NOW),
+    )
+    label_id = conn.execute(
+        "INSERT INTO label (name,color) VALUES ('important','#f00')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO item_label (item_id,label_id) VALUES (?,?)",
+        (project_id, label_id),
+    )
+    conn.commit()
+
+    db.init_schema(conn)
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone() is None
+    deleted = conn.execute(
+        "SELECT field,new,actor FROM event WHERE item_key = 'INBOX-1'"
+    ).fetchall()
+    assert [tuple(row) for row in deleted] == [
+        ("deleted", "parentless task removed", "agent:onigiri-migration")
+    ]
+    assert keys.next_key(conn, "INBOX") == "INBOX-2"
+    assert conn.execute("SELECT count(*) FROM repo").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM item WHERE kind = 'project'").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM note").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM goal").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM link").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM item_label").fetchone()[0] == 1
+    assert "triaged_at" not in _columns(conn, "note")
+    assert "triaged_at" not in _columns(conn, "goal")
+    assert {"accountability", "checkin_cadence"} <= _columns(conn, "goal")
+    assert "goal_slug" in _columns(conn, "event")
+
+    db.init_schema(conn)
+
+    assert conn.execute(
+        "SELECT count(*) FROM event WHERE item_key = 'INBOX-1' AND field = 'deleted'"
+    ).fetchone()[0] == 1
+
+
+def test_migrates_legacy_goal_event_addresses(conn: sqlite3.Connection) -> None:
+    _downgrade_to_v0(conn)
+    conn.execute(
+        "INSERT INTO goal (slug,title,created_at,updated_at) VALUES ('goal-only','Goal',?,?)",
+        (NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO note (slug,title,created_at,updated_at) VALUES ('shared','Note',?,?)",
+        (NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO goal (slug,title,created_at,updated_at) VALUES ('shared','Goal',?,?)",
+        (NOW, NOW),
+    )
+    events = [
+        ("goal-only", "title", "Renamed"),
+        ("shared", "created", "goal"),
+        ("shared", "measure", "deploys"),
+        ("shared", "target", "10"),
+        ("shared", "status", "met"),
+        ("shared", "title", "Title"),
+        ("shared", "body", "Body"),
+    ]
+    conn.executemany(
+        """INSERT INTO event (ts,note_slug,field,new,actor)
+        VALUES (?, ?, ?, ?, 'human')""",
+        [(NOW, slug, field, new) for slug, field, new in events],
+    )
+    conn.commit()
+
+    db.init_schema(conn)
+
+    got = {
+        row["field"]: (row["note_slug"], row["goal_slug"])
+        for row in conn.execute(
+            "SELECT note_slug,goal_slug,field FROM event ORDER BY id"
+        )
+        if row["note_slug"] == "goal-only" or row["goal_slug"] == "goal-only"
+    }
+    assert got == {"title": (None, "goal-only")}
+    shared = {
+        row["field"]: (row["note_slug"], row["goal_slug"])
+        for row in conn.execute(
+            "SELECT note_slug,goal_slug,field FROM event WHERE note_slug = 'shared' OR goal_slug = 'shared'"
+        )
+    }
+    assert shared == {
+        "created": (None, "shared"),
+        "measure": (None, "shared"),
+        "target": (None, "shared"),
+        "status": (None, "shared"),
+        "title": ("shared", None),
+        "body": ("shared", None),
+    }
+
+
+def test_migration_rolls_back_on_malformed_legacy_event(
+    conn: sqlite3.Connection,
+) -> None:
+    _downgrade_to_v0(conn)
+    conn.execute(
+        """INSERT INTO item (key,kind,path,title,created_at,updated_at)
+        VALUES ('INBOX-1','task','INBOX-1','Loose task',?,?)""",
+        (NOW, NOW),
+    )
+    conn.execute(
+        "INSERT INTO note (slug,title,triaged_at,created_at,updated_at) VALUES ('bad','Bad',?,?,?)",
+        (NOW, NOW, NOW),
+    )
+    conn.execute(
+        """INSERT INTO event
+        (ts,item_key,note_slug,field,new,actor)
+        VALUES (?,'INBOX-1','bad','created','task','human')""",
+        (NOW,),
+    )
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.init_schema(conn)
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone()
+    assert "triaged_at" in _columns(conn, "note")
+    assert "triaged_at" in _columns(conn, "goal")

@@ -41,7 +41,6 @@ CREATE TABLE IF NOT EXISTS note (
   title      TEXT NOT NULL,
   body       TEXT NOT NULL DEFAULT '',
   kind       TEXT,
-  triaged_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
@@ -55,7 +54,8 @@ CREATE TABLE IF NOT EXISTS goal (
   target     TEXT,
   status     TEXT NOT NULL DEFAULT 'active'
              CHECK (status IN ('active','met','missed','abandoned')),
-  triaged_at TEXT,
+  accountability TEXT,
+  checkin_cadence TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
@@ -80,14 +80,22 @@ CREATE TABLE IF NOT EXISTS event (
   ts        TEXT NOT NULL,
   item_key  TEXT,
   note_slug TEXT,
+  goal_slug TEXT,
   field     TEXT NOT NULL,
   old       TEXT,
   new       TEXT,
-  actor     TEXT NOT NULL
+  actor     TEXT NOT NULL,
+  CHECK (
+       (item_key IS NOT NULL AND note_slug IS NULL     AND goal_slug IS NULL)
+    OR (item_key IS NULL     AND note_slug IS NOT NULL AND goal_slug IS NULL)
+    OR (item_key IS NULL     AND note_slug IS NULL     AND goal_slug IS NOT NULL)
+  )
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS event_ts   ON event(ts);
 CREATE INDEX IF NOT EXISTS event_item ON event(item_key, ts);
+CREATE INDEX IF NOT EXISTS event_note ON event(note_slug, ts);
+CREATE INDEX IF NOT EXISTS event_goal ON event(goal_slug, ts);
 
 -- COALESCE is load-bearing: with a NULL parent_id the subquery is NULL, so an
 -- unguarded NOT(...) is NULL and the RAISE never fires. Fail closed instead.
@@ -96,7 +104,6 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid parent for kind')
   WHERE NOT COALESCE((
        (NEW.kind = 'project' AND NEW.parent_id IS NULL)
-    OR (NEW.kind = 'task'    AND NEW.parent_id IS NULL)
     OR (NEW.kind = 'epic'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
     OR (NEW.kind = 'story' AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
     OR (NEW.kind = 'task'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
@@ -108,7 +115,6 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid parent for kind')
   WHERE NOT COALESCE((
        (NEW.kind = 'project' AND NEW.parent_id IS NULL)
-    OR (NEW.kind = 'task'    AND NEW.parent_id IS NULL)
     OR (NEW.kind = 'epic'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
     OR (NEW.kind = 'story' AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
     OR (NEW.kind = 'task'  AND (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
