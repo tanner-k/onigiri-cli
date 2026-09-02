@@ -61,7 +61,7 @@ def test_index_counts_open_and_red_work(conn: sqlite3.Connection) -> None:
     assert "| 3 | 1 |" in text
 
 
-def test_index_has_no_unfiled_section(conn: sqlite3.Connection) -> None:
+def test_index_has_no_inbox_section(conn: sqlite3.Connection) -> None:
     _seed(conn)
     text = export.render_index(conn, at="2026-08-04T18:00:00")
     assert "Unfiled" not in text

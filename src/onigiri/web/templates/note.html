@@ -11,7 +11,7 @@
     {% endfor %}
   </p>
 
-  {# The body is untrusted (oni capture writes it from transcribed audio).
+  {# The body is untrusted (it may originate from external transcription).
      `{{ note.body }}` is Jinja-autoescaped, so it lands here as inert text —
      `<` becomes `&lt;`, so nothing can close the textarea early or inject a
      sibling element. The rendered *markdown* preview is a separate concern,

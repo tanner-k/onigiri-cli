@@ -141,7 +141,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // The preview pane is a sandboxed iframe with no `allow-scripts` token. Its
 // document is set via `.srcdoc`, a JS property, never through `| safe` in
 // the template. That is the security decision for this whole view: a note
-// body is untrusted (`oni capture` writes it from transcribed audio), and
+// body is untrusted (it may originate from external transcription), and
 // `marked.parse` does not sanitize its output. Rather than walk the parsed
 // DOM stripping `<script>`, `on*` attributes, and `javascript:` URLs — a
 // list of vectors that has to be complete — the sandbox makes script

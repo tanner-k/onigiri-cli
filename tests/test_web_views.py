@@ -524,7 +524,7 @@ def test_the_summary_shows_due_items(
     assert k["t2"] not in due_section
 
 
-def test_the_summary_has_no_unfiled_section(
+def test_the_summary_has_no_inbox_section(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     docs.create_note(store, title="A note", body="Standalone content", at=NOW)
