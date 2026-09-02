@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from onigiri import db, docs, items, labels
+from onigiri import links as links_mod
 from onigiri.web import app as web_app
 
 NOW = "2026-08-03T12:00:00"
@@ -596,3 +597,49 @@ def test_the_summary_renders_with_empty_store(
     assert body  # Response is not empty
     # Should still have nav and structure
     assert "<nav" in body or "Summary" in body
+
+
+def test_goals_list_renders_and_filters_by_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    active = docs.create_goal(store, title="Ship v1", at=NOW)
+    met = docs.create_goal(store, title="Launch v1", at=NOW)
+    docs.update_goal(store, met.slug, status="met", at="2026-08-04T12:00:00")
+
+    body = client.get("/goals").text
+    assert active.title in body and met.title in body
+    body = client.get("/goals", params={"status": "met"}).text
+    assert met.title in body and active.title not in body
+
+
+def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    work = _tree(store)
+    goal = docs.create_goal(
+        store,
+        title="Shared",
+        body="Outcome body",
+        measure="Revenue",
+        target="$1m",
+        accountability="Pat",
+        checkin_cadence="weekly",
+        at=NOW,
+    )
+    note = docs.create_note(store, title="Shared", body="Old note", at=NOW)
+    docs.update_goal(store, goal.slug, status="met", actor="goal-actor", at="2026-08-04T12:00:00")
+    docs.update_note(store, note.slug, body="New note", actor="note-actor", at="2026-08-05T12:00:00")
+    links_mod.create_link(store, work["e"], "advances", goal.slug, at=NOW)
+
+    body = client.get(f"/goals/{goal.slug}").text
+    for value in (goal.title, "Outcome body", "Revenue", "$1m", "Pat", "weekly", "met"):
+        assert value in body
+    assert f'href="/item/{work["e"]}"' in body
+    assert "goal-actor" in body
+    assert "note-actor" not in body
+
+
+def test_an_unknown_goal_slug_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    assert client.get("/goals/nope").status_code == 404

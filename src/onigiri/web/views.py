@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -48,7 +48,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     # batch this into a single query that joins link → epic.
     goals: list[tuple[Goal, list[Item]]] = []
     # Only show goals that have advancing epics.
-    for goal in query.all_goals(conn):
+    for goal in query.list_goals(conn):
         goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
         advancing_epics: list[Item] = []
         for link in goal_links:
@@ -70,8 +70,48 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "due_items": brief_data.due,
             "working_items": brief_data.working,
             "goals": goals,
+            "active_goals": query.list_goals(conn, status="active", limit=5),
+            "active_goal_count": query.goal_count(conn, status="active"),
             "statuses": query.STATUSES,
         },
+    )
+
+
+@router.get("/goals", response_class=HTMLResponse)
+def goals_list(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    status: Literal[docs.GOAL_STATUSES] | None = None,
+) -> HTMLResponse:
+    """Every goal, optionally narrowed to one outcome status."""
+    return templates.TemplateResponse(
+        request, "goals.html", {"goals": query.list_goals(conn, status=status), "status": status},
+    )
+
+
+@router.get("/goals/{slug}", response_class=HTMLResponse)
+def goal_view(
+    request: Request, slug: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    """One goal, the work advancing it, and its isolated event history."""
+    goal = docs.get_goal(conn, slug)
+    if goal is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"key": slug}, status_code=404
+        )
+
+    advancing: list[Item] = []
+    seen_ids: set[int] = set()
+    for link in links_mod.links_for(conn, slug, predicate="advances"):
+        for type_, item_id in ((link.src_type, link.src_id), (link.dst_type, link.dst_id)):
+            if type_ == "item" and item_id not in seen_ids:
+                item = query.item_by_id(conn, item_id)
+                if item is not None:
+                    advancing.append(item)
+                    seen_ids.add(item.id)
+
+    return templates.TemplateResponse(
+        request, "goal.html", {"goal": goal, "advancing": advancing, "history": events.for_goal(conn, slug)},
     )
 
 

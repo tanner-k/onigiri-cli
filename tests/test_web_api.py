@@ -270,3 +270,58 @@ def test_a_text_plain_move_is_rejected_and_does_not_mutate(
     )
     assert response.status_code == 422
     assert items.get_item(store, k["t1"]).status == "backlog"
+
+
+def _goal_edit(**changes: object) -> dict[str, object]:
+    return {
+        "title": "Updated goal",
+        "body": "Updated body",
+        "status": "met",
+        "measure": "Revenue",
+        "target": "$1m",
+        "accountability": "Pat",
+        "checkin_cadence": "weekly",
+        **changes,
+    }
+
+
+def test_saving_a_goal_persists_every_field_and_writes_a_goal_event(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    goal = docs.create_goal(store, title="Draft", body="v1", at=NOW)
+    response = client.post(
+        f"/api/goals/{goal.slug}",
+        json=_goal_edit(accountability="  ", checkin_cadence="\t"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        **_goal_edit(accountability=None, checkin_cadence=None),
+        "id": goal.id,
+        "slug": goal.slug,
+        "created_at": NOW,
+        "updated_at": response.json()["updated_at"],
+    }
+    saved = docs.get_goal(store, goal.slug)
+    assert saved is not None
+    assert saved.accountability is None and saved.checkin_cadence is None
+    event = store.execute(
+        "SELECT goal_slug, note_slug FROM event WHERE goal_slug = ? AND field = 'title'",
+        (goal.slug,),
+    ).fetchone()
+    assert event["goal_slug"] == goal.slug
+    assert event["note_slug"] is None
+
+
+def test_saving_a_goal_rejects_unknown_fields_and_invalid_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    goal = docs.create_goal(store, title="Draft", at=NOW)
+    assert client.post(f"/api/goals/{goal.slug}", json=_goal_edit(extra="no")).status_code == 422
+    assert client.post(f"/api/goals/{goal.slug}", json=_goal_edit(status="bogus")).status_code == 422
+
+
+def test_saving_an_unknown_goal_is_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    assert client.post("/api/goals/nope", json=_goal_edit()).status_code == 404

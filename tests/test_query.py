@@ -1,6 +1,6 @@
 import sqlite3
 
-from onigiri import items, query
+from onigiri import docs, items, query
 
 NOW = "2026-08-03T12:00:00"
 
@@ -105,3 +105,26 @@ def test_done_on_ignores_items_that_were_never_closed(
 ) -> None:
     _tree(conn)
     assert query.list_items(conn, done_on="2026-08-04") == []
+
+
+def test_list_goals_filters_orders_and_limits(conn: sqlite3.Connection) -> None:
+    older = docs.create_goal(conn, title="Zebra", at="2026-08-01T12:00:00")
+    first = docs.create_goal(conn, title="Alpha", at="2026-08-03T12:00:00")
+    second = docs.create_goal(conn, title="Beta", at="2026-08-03T12:00:00")
+    docs.update_goal(conn, older.slug, status="met", at="2026-08-04T12:00:00")
+
+    assert [goal.slug for goal in query.list_goals(conn)] == [
+        older.slug,
+        first.slug,
+        second.slug,
+    ]
+    assert [goal.slug for goal in query.list_goals(conn, status="active", limit=1)] == [
+        first.slug
+    ]
+
+
+def test_goal_count_is_not_capped(conn: sqlite3.Connection) -> None:
+    for number in range(201):
+        docs.create_goal(conn, title=f"Goal {number}", at=NOW)
+
+    assert query.goal_count(conn, status="active") == 201

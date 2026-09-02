@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — {{ goal.title }}{% endblock %}
+{% block content %}
+  <p class="ancestry"><a href="/goals">Goals</a> / {{ goal.slug }}</p>
+  <h1>{{ goal.title }}</h1>
+  <p><span class="label">{{ goal.status }}</span></p>
+  <pre class="item-body">{{ goal.body }}</pre>
+  <dl>
+    <dt>Measure</dt><dd>{{ goal.measure or "" }}</dd>
+    <dt>Target</dt><dd>{{ goal.target or "" }}</dd>
+    <dt>Accountability</dt><dd>{{ goal.accountability or "" }}</dd>
+    <dt>Check-in cadence</dt><dd>{{ goal.checkin_cadence or "" }}</dd>
+  </dl>
+  <h2>Advancing work</h2>
+  <ul class="item-children">
+    {% for item in advancing %}
+      <li><a href="/item/{{ item.key }}">{{ item.key }}</a> {{ item.title }}</li>
+    {% else %}
+      <li class="empty-state">No linked work.</li>
+    {% endfor %}
+  </ul>
+  <h2>History</h2>
+  {% if history %}
+    <table class="table"><tbody>
+      {% for event in history %}
+        <tr><td>{{ event.ts }}</td><td>{{ event.field }}</td><td>{{ event.old or "" }}</td><td>{{ event.new or "" }}</td><td><span class="actor {{ 'actor-agent' if event.actor.startswith('agent') else 'actor-human' }}">{{ event.actor }}</span></td></tr>
+      {% endfor %}
+    </tbody></table>
+  {% else %}
+    <p class="fg-muted">No history.</p>
+  {% endif %}
+{% endblock %}

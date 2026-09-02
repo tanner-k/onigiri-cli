@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Goals{% endblock %}
+{% block content %}
+  <h1>Goals</h1>
+  <form action="/goals" method="get" class="filters">
+    <input type="text" name="status" placeholder="status" value="{{ status or '' }}">
+    <button type="submit">Filter</button>
+  </form>
+  <ul class="item-children">
+    {% for goal in goals %}
+      <li><a href="/goals/{{ goal.slug }}">{{ goal.title }}</a> <span class="label">{{ goal.status }}</span></li>
+    {% else %}
+      <li class="empty-state">No goals match these filters.</li>
+    {% endfor %}
+  </ul>
+{% endblock %}

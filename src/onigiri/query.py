@@ -107,9 +107,32 @@ def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict
     return {r["status"]: r["n"] for r in conn.execute(sql, params)}
 
 
-def all_goals(conn: sqlite3.Connection) -> list[Goal]:
-    """Every goal, oldest first."""
-    return [Goal.from_row(r) for r in conn.execute("SELECT * FROM goal ORDER BY created_at")]
+def list_goals(
+    conn: sqlite3.Connection,
+    *,
+    status: str | None = None,
+    limit: int = 200,
+) -> list[Goal]:
+    """Filtered goal list, most recently updated first."""
+    sql = "SELECT * FROM goal"
+    params: list[object] = []
+    if status is not None:
+        sql += " WHERE status = ?"
+        params.append(status)
+    sql += " ORDER BY updated_at DESC, slug LIMIT ?"
+    params.append(limit)
+    return [Goal.from_row(row) for row in conn.execute(sql, params)]
+
+
+def goal_count(conn: sqlite3.Connection, *, status: str | None = None) -> int:
+    """Number of goals, optionally scoped by status, without a page limit."""
+    if status is None:
+        row = conn.execute("SELECT count(*) FROM goal").fetchone()
+    else:
+        row = conn.execute(
+            "SELECT count(*) FROM goal WHERE status = ?", (status,)
+        ).fetchone()
+    return int(row[0])
 
 
 def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
