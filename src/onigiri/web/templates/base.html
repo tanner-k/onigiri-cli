@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Onigiri{% endblock %}</title>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/app.css?v={{ asset_version('app.css') }}">
 </head>
 <body>
   <nav>
@@ -22,7 +22,7 @@
     <div id="toast" role="status" aria-live="polite" hidden></div>
     {% block content %}{% endblock %}
   </main>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v={{ asset_version('app.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

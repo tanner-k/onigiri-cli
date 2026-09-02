@@ -36,6 +36,14 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 templates = Jinja2Templates(directory=str(TEMPLATES))
 
 
+def asset_version(name: str) -> int:
+    """Return a local first-party static asset's modification timestamp."""
+    return (STATIC / name).stat().st_mtime_ns
+
+
+templates.env.globals["asset_version"] = asset_version
+
+
 def _hostname(header: str) -> str:
     """Strip the port from a Host header, IPv6 brackets included.
 
