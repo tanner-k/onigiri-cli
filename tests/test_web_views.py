@@ -630,11 +630,12 @@ def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
     docs.update_goal(store, goal.slug, status="met", actor="goal-actor", at="2026-08-04T12:00:00")
     docs.update_note(store, note.slug, body="New note", actor="note-actor", at="2026-08-05T12:00:00")
     links_mod.create_link(store, work["e"], "advances", goal.slug, at=NOW)
+    links_mod.create_link(store, goal.slug, "advances", work["e"], at=NOW)
 
     body = client.get(f"/goals/{goal.slug}").text
     for value in (goal.title, "Outcome body", "Revenue", "$1m", "Pat", "weekly", "met"):
         assert value in body
-    assert f'href="/item/{work["e"]}"' in body
+    assert body.count(f'href="/item/{work["e"]}"') == 1
     assert "goal-actor" in body
     assert "note-actor" not in body
 
