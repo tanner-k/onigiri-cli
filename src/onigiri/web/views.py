@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from onigiri import brief, config, docs, events, links as links_mod
 from onigiri import items as items_mod
 from onigiri import labels, query, search
-from onigiri.models import Goal, Item, Label
+from onigiri.models import Item, Label
 from onigiri.web import charts
 from onigiri.web.app import get_conn, templates
 
@@ -42,25 +42,6 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     # Get the brief: due, red, and working items.
     brief_data = brief.build_brief(conn)
 
-    # Get goals with their advancing epics.
-    # ponytail: one query per goal to find advancing epics. At typical goal counts
-    # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
-    # batch this into a single query that joins link → epic.
-    goals: list[tuple[Goal, list[Item]]] = []
-    # Only show goals that have advancing epics.
-    for goal in query.list_goals(conn):
-        goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
-        advancing_epics: list[Item] = []
-        for link in goal_links:
-            # The link points from epic to goal, so src is the epic
-            if link.src_type == "item":
-                epic = query.item_by_id(conn, link.src_id)
-                if epic is not None:
-                    advancing_epics.append(epic)
-        # Only include goals that have advancing epics.
-        if advancing_epics:
-            goals.append((goal, advancing_epics))
-
     return templates.TemplateResponse(
         request, "summary.html",
         {
@@ -69,7 +50,6 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
-            "goals": goals,
             "active_goals": query.list_goals(conn, status="active", limit=5),
             "active_goal_count": query.goal_count(conn, status="active"),
             "statuses": query.STATUSES,
@@ -81,11 +61,18 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
 def goals_list(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
-    status: Literal[docs.GOAL_STATUSES] | None = None,
+    status: str | None = None,
 ) -> HTMLResponse:
     """Every goal, optionally narrowed to one outcome status."""
+    status = status or None
     return templates.TemplateResponse(
-        request, "goals.html", {"goals": query.list_goals(conn, status=status), "status": status},
+        request,
+        "goals.html",
+        {
+            "goals": query.list_goals(conn, status=status),
+            "goal_statuses": docs.GOAL_STATUSES,
+            "status": status,
+        },
     )
 
 
@@ -111,7 +98,14 @@ def goal_view(
                     seen_ids.add(item.id)
 
     return templates.TemplateResponse(
-        request, "goal.html", {"goal": goal, "advancing": advancing, "history": events.for_goal(conn, slug)},
+        request,
+        "goal.html",
+        {
+            "goal": goal,
+            "goal_statuses": docs.GOAL_STATUSES,
+            "advancing": advancing,
+            "history": events.for_goal(conn, slug),
+        },
     )
 
 

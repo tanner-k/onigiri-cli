@@ -536,18 +536,22 @@ def test_the_summary_has_no_unfiled_section(
 def test_the_summary_shows_goals_with_advances_links(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """Goals appear with their advancing epics resolved."""
-    from onigiri import links as links_mod
-
-    k = _tree(store)
-    goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
-    # Create a link: epic advances goal
-    links_mod.create_link(store, k["e"], "advances", goal.slug, at=NOW)
+    """Summary keeps only the five newest active goals and links to details."""
+    goals = [
+        docs.create_goal(store, title=f"Goal {number}", at=f"2026-08-{number:02d}T12:00:00")
+        for number in range(1, 7)
+    ]
+    closed = docs.create_goal(store, title="Closed goal", at="2026-08-08T12:00:00")
+    docs.update_goal(store, closed.slug, status="met", at="2026-08-09T12:00:00")
 
     body = client.get("/").text
-    assert goal.slug in body
-    # The epic key should appear in the context of goals
-    assert k["e"] in body
+    section = body.split('class="active-goals-section"')[1].split("</section>")[0]
+    assert "Active goals (6)" in section
+    assert f'href="/goals/{goals[-1].slug}"' in section
+    assert f'href="/goals/{goals[1].slug}"' in section
+    assert goals[0].title not in section
+    assert closed.title not in section
+    assert 'href="/goals">View all goals</a>' in section
 
 
 def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
@@ -557,17 +561,14 @@ def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
     no `/notes/{slug}` route for a goal slug — `docs.get_note` would 404 on
     it. A goal's slug, status, and title must still render, just not as a
     link to a route that does not exist."""
-    from onigiri import links as links_mod
-
-    k = _tree(store)
     standalone_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
     linked_goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
-    links_mod.create_link(store, k["e"], "advances", linked_goal.slug, at=NOW)
 
     body = client.get("/").text
     assert f'href="/notes/{standalone_goal.slug}"' not in body
     assert f'href="/notes/{linked_goal.slug}"' not in body
-    # The linked goal still renders — slug, title, status — just not as a link.
+    # Goals render through their own detail route.
+    assert f'href="/goals/{linked_goal.slug}"' in body
     assert linked_goal.slug in body
     assert "Auth complete" in body
     assert "active" in body  # docs.create_goal's default status
@@ -599,6 +600,21 @@ def test_the_summary_renders_with_empty_store(
     assert "<nav" in body or "Summary" in body
 
 
+def test_global_navigation_orders_goals_between_notes_and_charts(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    body = client.get("/").text
+    links = [
+        'href="/">Summary',
+        'href="/table">Table',
+        'href="/board">Board',
+        'href="/notes">Notes',
+        'href="/goals">Goals',
+        'href="/charts">Charts',
+    ]
+    assert [body.index(link) for link in links] == sorted(body.index(link) for link in links)
+
+
 def test_goals_list_renders_and_filters_by_status(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
@@ -608,8 +624,37 @@ def test_goals_list_renders_and_filters_by_status(
 
     body = client.get("/goals").text
     assert active.title in body and met.title in body
+    all_goals = client.get("/goals", params={"status": ""})
+    assert all_goals.status_code == 200
+    assert active.title in all_goals.text and met.title in all_goals.text
     body = client.get("/goals", params={"status": "met"}).text
     assert met.title in body and active.title not in body
+
+
+def test_goals_list_uses_visible_status_filter_and_optional_metadata(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    detailed = docs.create_goal(
+        store,
+        title="Detailed",
+        measure="Revenue",
+        target="$1m",
+        accountability="Pat",
+        checkin_cadence="weekly",
+        at=NOW,
+    )
+    plain = docs.create_goal(store, title="Plain", at=NOW)
+
+    body = client.get("/goals").text
+    assert '<label for="goal-status">Status</label>' in body
+    assert '<select id="goal-status" name="status">' in body
+    assert '<option value="">all</option>' in body
+    assert 'value="active"' in body and 'value="met"' in body
+    assert 'class="goal-list"' in body
+    assert f'href="/goals/{detailed.slug}"' in body
+    assert "Revenue" in body and "$1m" in body and "Pat" in body and "weekly" in body
+    plain_row = body.split(f'href="/goals/{plain.slug}"')[1].split("</li>")[0]
+    assert "Revenue" not in plain_row and "Pat" not in plain_row
 
 
 def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
@@ -627,7 +672,7 @@ def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
         at=NOW,
     )
     note = docs.create_note(store, title="Shared", body="Old note", at=NOW)
-    docs.update_goal(store, goal.slug, status="met", actor="goal-actor", at="2026-08-04T12:00:00")
+    docs.update_goal(store, goal.slug, status="met", actor="agent:goal", at="2026-08-04T12:00:00")
     docs.update_note(store, note.slug, body="New note", actor="note-actor", at="2026-08-05T12:00:00")
     links_mod.create_link(store, work["e"], "advances", goal.slug, at=NOW)
     links_mod.create_link(store, goal.slug, "advances", work["e"], at=NOW)
@@ -635,8 +680,21 @@ def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
     body = client.get(f"/goals/{goal.slug}").text
     for value in (goal.title, "Outcome body", "Revenue", "$1m", "Pat", "weekly", "met"):
         assert value in body
+    assert f'<form class="goal-editor" data-slug="{goal.slug}">' in body
+    for name, label in (
+        ("title", "Title"),
+        ("body", "Body"),
+        ("status", "Status"),
+        ("measure", "Measure"),
+        ("target", "Target"),
+        ("accountability", "Accountability"),
+        ("checkin_cadence", "Check-in cadence"),
+    ):
+        assert f'name="{name}"' in body
+        assert f">{label}</label>" in body
+    assert "Save goal" in body
     assert body.count(f'href="/item/{work["e"]}"') == 1
-    assert "goal-actor" in body
+    assert 'class="actor actor-agent"' in body
     assert "note-actor" not in body
 
 

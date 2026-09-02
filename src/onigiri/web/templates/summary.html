@@ -73,33 +73,21 @@
     </section>
   {% endif %}
 
-  {% if goals %}
-    <section class="goals-section">
-      <h2>Goals</h2>
+  {% if active_goal_count > 0 %}
+    <section class="active-goals-section">
+      <h2>Active goals ({{ active_goal_count }})</h2>
       <ul class="goal-list">
-        {% for goal, advancing_epics in goals %}
+        {% for goal in active_goals %}
           <li>
-            <span class="label">{{ goal.slug }}</span>
-            <strong>{{ goal.title }}</strong>
-            <span class="goal-status">{{ goal.status }}</span>
-            {% if goal.target %}
-              <span class="goal-target">{{ goal.target }}</span>
-            {% endif %}
-            {% if advancing_epics %}
-              <span class="advances-section">
-                <span class="advances-label">advanced by:</span>
-                {% for epic in advancing_epics %}
-                  <a href="/item/{{ epic.key }}" class="advancing-epic">{{ epic.key }}</a>
-                {% endfor %}
-              </span>
-            {% endif %}
+            <a href="/goals/{{ goal.slug }}">{{ goal.title }}</a>
           </li>
         {% endfor %}
       </ul>
+      <a href="/goals">View all goals</a>
     </section>
   {% endif %}
 
-  {% if not projects and not red_items and not due_items and not goals and not working_items %}
+  {% if not projects and not red_items and not due_items and active_goal_count == 0 and not working_items %}
     <p class="empty-state">
       Welcome to Onigiri. Create a project to get started, or explore the
       <a href="/table">table</a> view to see everything.

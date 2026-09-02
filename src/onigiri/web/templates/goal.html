@@ -3,14 +3,41 @@
 {% block content %}
   <p class="ancestry"><a href="/goals">Goals</a> / {{ goal.slug }}</p>
   <h1>{{ goal.title }}</h1>
-  <p><span class="label">{{ goal.status }}</span></p>
-  <pre class="item-body">{{ goal.body }}</pre>
-  <dl>
-    <dt>Measure</dt><dd>{{ goal.measure or "" }}</dd>
-    <dt>Target</dt><dd>{{ goal.target or "" }}</dd>
-    <dt>Accountability</dt><dd>{{ goal.accountability or "" }}</dd>
-    <dt>Check-in cadence</dt><dd>{{ goal.checkin_cadence or "" }}</dd>
-  </dl>
+  <form class="goal-editor" data-slug="{{ goal.slug }}">
+    <div class="goal-field">
+      <label for="goal-title">Title</label>
+      <input id="goal-title" name="title" value="{{ goal.title }}">
+    </div>
+    <div class="goal-field">
+      <label for="goal-status">Status</label>
+      <select id="goal-status" name="status">
+        {% for value in goal_statuses %}
+          <option value="{{ value }}" {% if goal.status == value %}selected{% endif %}>{{ value }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="goal-field goal-field-body">
+      <label for="goal-body">Body</label>
+      <textarea id="goal-body" name="body">{{ goal.body }}</textarea>
+    </div>
+    <div class="goal-field">
+      <label for="goal-measure">Measure</label>
+      <input id="goal-measure" name="measure" value="{{ goal.measure or '' }}">
+    </div>
+    <div class="goal-field">
+      <label for="goal-target">Target</label>
+      <input id="goal-target" name="target" value="{{ goal.target or '' }}">
+    </div>
+    <div class="goal-field">
+      <label for="goal-accountability">Accountability</label>
+      <input id="goal-accountability" name="accountability" value="{{ goal.accountability or '' }}">
+    </div>
+    <div class="goal-field">
+      <label for="goal-checkin-cadence">Check-in cadence</label>
+      <input id="goal-checkin-cadence" name="checkin_cadence" value="{{ goal.checkin_cadence or '' }}">
+    </div>
+    <button type="submit">Save goal</button>
+  </form>
   <h2>Advancing work</h2>
   <ul class="item-children">
     {% for item in advancing %}
@@ -21,11 +48,16 @@
   </ul>
   <h2>History</h2>
   {% if history %}
-    <table class="table"><tbody>
+    <table class="table">
+      <thead>
+        <tr><th>When</th><th>Field</th><th>Old</th><th>New</th><th>Actor</th></tr>
+      </thead>
+      <tbody>
       {% for event in history %}
         <tr><td>{{ event.ts }}</td><td>{{ event.field }}</td><td>{{ event.old or "" }}</td><td>{{ event.new or "" }}</td><td><span class="actor {{ 'actor-agent' if event.actor.startswith('agent') else 'actor-human' }}">{{ event.actor }}</span></td></tr>
       {% endfor %}
-    </tbody></table>
+      </tbody>
+    </table>
   {% else %}
     <p class="fg-muted">No history.</p>
   {% endif %}

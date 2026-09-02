@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 VENDOR = Path(__file__).parent.parent / "src" / "onigiri" / "web" / "static" / "vendor"
+STATIC = VENDOR.parent
 
 REQUIRED = (
     "sortable.min.js",
@@ -36,3 +37,22 @@ def test_no_vendored_file_phones_home() -> None:
     for name in REQUIRED:
         text = (VENDOR / name).read_text(encoding="utf-8", errors="ignore")
         assert "cdn.plot.ly" not in text
+
+
+def test_goal_editor_posts_to_its_api_and_uses_shared_save_errors() -> None:
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert 'querySelector(".goal-editor")' in script
+    assert "/api/goals/${encodeURIComponent(form.dataset.slug)}" in script
+    assert "Could not reach the server; the goal was not saved." in script
+    assert "Save failed (${response.status})." in script
+    assert "async function save" in script
+
+
+def test_goal_styles_preserve_link_focus_and_narrow_layout_contracts() -> None:
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    assert "main a" in css and "color: var(--accent);" in css
+    assert ":focus-visible" in css
+    assert ".goal-editor" in css and "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert ".goal-field-body" in css and "grid-column: span 2;" in css
+    assert "@media (max-width: 600px)" in css
+    assert "nav {\n    flex-wrap: wrap;" in css
