@@ -93,14 +93,19 @@ def test_link_bad_predicate_exits_2(home, capsys) -> None:
     assert run("link", "AUTH", "refs", "ship-v1") == 2
 
 
-def test_triage_lists_all_three(home, capsys) -> None:
-    run("add", "--kind", "task", "--title", "Loose", "--slug", "INBOX")
-    run("note", "new", "--title", "Thought")
-    run("goal", "new", "--title", "Ship")
-    capsys.readouterr()
-    run("triage", "--json")
-    out = json.loads(capsys.readouterr().out)
-    assert len(out["items"]) == 1 and len(out["notes"]) == 1 and len(out["goals"]) == 1
+def test_add_task_without_a_parent_fails_before_creating_a_row(home, capsys) -> None:
+    assert run("add", "--kind", "task", "--title", "Loose") == 2
+    assert "task requires a story parent; pass --parent" in capsys.readouterr().err
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_help_does_not_list_triage(home, capsys) -> None:
+    assert run("--help") == 0
+    assert "triage" not in capsys.readouterr().out
 
 
 def test_mv_reparents(home, capsys) -> None:
@@ -173,31 +178,40 @@ def managed(tmp_path):
     return d, configure
 
 
+def _task_parent() -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+
+
 def test_add_with_a_chained_target_exits_2_and_creates_nothing(home, capsys, managed):
     d, _ = managed
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::t; rm -rf /") == 2
     assert "shell metacharacter" in capsys.readouterr().err
-    assert run("ls", "--json") == 0
+    assert run("ls", "--kind", "task", "--json") == 0
     assert json.loads(capsys.readouterr().out) == []
 
 
 def test_add_with_a_good_target_passes_collect(home, capsys, managed):
     d, _ = managed
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
 
 
 def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, managed):
     d, configure = managed
     run("repo", "add", str(d))
+    _task_parent()
     configure(CONFIG_COLLECT_FAILS)
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_typo.py::test_lgoin") == 2
     assert "collect found no test" in capsys.readouterr().err
 
@@ -205,9 +219,10 @@ def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, m
 def test_add_warns_when_the_repo_has_no_collect_command(home, capsys, managed):
     d, configure = managed
     run("repo", "add", str(d))
+    _task_parent()
     configure('[commands]\ntest = "true {report} {target}"\n')
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
     assert "no [commands].collect" in capsys.readouterr().err
 
@@ -216,8 +231,9 @@ def test_add_with_a_missing_config_exits_2_naming_the_file(home, capsys, tmp_pat
     d = tmp_path / "bare"
     d.mkdir()
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_x.py::test_y") == 2
     assert ".onigiri.toml" in capsys.readouterr().err
 

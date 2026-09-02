@@ -237,8 +237,6 @@ def _build_parser() -> argparse.ArgumentParser:
     ia.add_argument("--log-dir", dest="log_dir",
                     help="agent log destination; defaults to $ONIGIRI_HOME/logs")
 
-    sub.add_parser("triage", parents=[common], help="everything unfiled")
-
     cap = sub.add_parser(
         "capture", parents=[common],
         help="voice memo to unfiled rows; records from the mic with no FILE")
@@ -328,6 +326,9 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     match args.cmd:
         case "add":
+            items.require_parent_key(
+                args.kind, args.parent, message_suffix="; pass --parent"
+            )
             warning = None
             repo_row = repos.require_repo(conn, args.repo) if args.repo else None
             if args.test:
@@ -548,14 +549,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     f"# {path}\n{data.decode('utf-8')}" for path, data in planned
                 )
                 _emit(paths, j, rendered)
-        case "triage":
-            out = query.unfiled(conn)
-            _emit(_d(out), j,
-                  "\n".join([
-                      *(f"item  {i.key:<12} {i.title}" for i in out["items"]),
-                      *(f"note  {n.slug:<12} {n.title}" for n in out["notes"]),
-                      *(f"goal  {g.slug:<12} {g.title}" for g in out["goals"]),
-                  ]))
         case "export":
             # One subcommand, two independent projections: --md and --ics are
             # each optional and may be given together.

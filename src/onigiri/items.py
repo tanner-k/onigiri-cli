@@ -8,6 +8,16 @@ from onigiri import events, keys, runner
 from onigiri.models import Item
 
 KINDS: tuple[str, ...] = ("project", "epic", "story", "task")
+PARENT_KINDS: dict[str, str] = {"epic": "project", "story": "epic", "task": "story"}
+
+
+def require_parent_key(
+    kind: str, parent_key: str | None, *, message_suffix: str = ""
+) -> None:
+    """Reject non-project work that has no parent key."""
+    expected = PARENT_KINDS.get(kind)
+    if parent_key is None and expected is not None:
+        raise ValueError(f"{kind} requires a {expected} parent{message_suffix}")
 
 
 def _repo_path(conn: sqlite3.Connection, repo_id: int | None) -> str | None:
@@ -68,20 +78,21 @@ def create_item(
 
     Args:
         kind: One of :data:`KINDS`.
-        parent_key: Parent item. None for a project, or for an unfiled task.
-        project_slug: Key prefix. Required when ``parent_key`` is None;
-            defaults to a slug of the title for projects.
+        parent_key: Parent item. ``None`` only for a project.
+        project_slug: Key prefix for a project without a parent; defaults to a
+            slug of its title.
 
     Returns:
         The created item.
 
     Raises:
-        ValueError: unknown kind, or no way to determine the project slug.
+        ValueError: unknown kind, or a non-project has no parent.
         KeyError: ``parent_key`` names an item that does not exist.
         sqlite3.IntegrityError: the parent's kind cannot hold this kind.
     """
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}; expected one of {KINDS}")
+    require_parent_key(kind, parent_key)
 
     if test_target is not None:
         # No repo is attached at creation, so this is the syntax half only.
@@ -256,10 +267,12 @@ def move_item(
 
     Raises:
         KeyError: the item or the new parent does not exist.
-        ValueError: the new parent is the item itself or one of its descendants.
+        ValueError: a non-project is moved to no parent, or the new parent is
+            the item itself or one of its descendants.
         sqlite3.IntegrityError: the new parent's kind cannot hold this kind.
     """
     before = require_item(conn, key)
+    require_parent_key(before.kind, new_parent_key)
     ts = at or keys.now()
 
     if new_parent_key is None:

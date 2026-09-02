@@ -43,9 +43,9 @@ def test_create_records_the_agent_actor(conn: sqlite3.Connection) -> None:
     assert conn.execute("SELECT actor FROM event").fetchone()[0] == "agent:claude"
 
 
-def test_create_unfiled_task(conn: sqlite3.Connection) -> None:
-    it = items.create_item(conn, kind="task", title="Buy milk", project_slug="INBOX", at=NOW)
-    assert (it.parent_id, it.path) == (None, it.key)
+def test_create_rejects_a_task_without_a_story_parent(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError, match="task requires a story parent"):
+        items.create_item(conn, kind="task", title="Buy milk", at=NOW)
 
 
 def test_create_rejects_bad_parent_kind(conn: sqlite3.Connection) -> None:

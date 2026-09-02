@@ -28,10 +28,9 @@ router = APIRouter()
 
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
-    """The summary page: executive view with projects, red items, due items, and unfiled.
+    """The summary page: executive view with projects, red items, and due items.
 
-    Shows every project with rollup counts by status, what is red, what is due,
-    and what is unfiled across items, notes, and goals.
+    Shows every project with rollup counts by status, what is red, and what is due.
     """
     # Gather all projects with their item counts. status_counts is not capped
     # at list_items' 200-row limit — a rollup has to answer the real total.
@@ -40,13 +39,10 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
         p.key: query.status_counts(conn, under=p.key) for p in projects
     }
 
-    # Get the brief: due, red, working, and unfiled counts
+    # Get the brief: due, red, and working items.
     brief_data = brief.build_brief(conn)
 
-    # Get unfiled items, notes, goals
-    unfiled_data = query.unfiled(conn)
-
-    # Get goals with their advancing epics (both triaged and unfiled)
+    # Get goals with their advancing epics.
     # ponytail: one query per goal to find advancing epics. At typical goal counts
     # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
     # batch this into a single query that joins link → epic.
@@ -61,12 +57,9 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
                 epic = query.item_by_id(conn, link.src_id)
                 if epic is not None:
                     advancing_epics.append(epic)
-        # Only include goals that have advancing epics (goals with links section)
+        # Only include goals that have advancing epics.
         if advancing_epics:
             goals.append((goal, advancing_epics))
-
-    # Collect goal slugs that have advancing epics (to avoid showing them twice)
-    goal_slugs_with_links = {goal.slug for goal, _ in goals}
 
     return templates.TemplateResponse(
         request, "summary.html",
@@ -76,10 +69,6 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
-            "unfiled_items": unfiled_data["items"],
-            "unfiled_notes": unfiled_data["notes"],
-            "unfiled_goals": unfiled_data["goals"],
-            "goal_slugs_with_links": goal_slugs_with_links,
             "goals": goals,
             "statuses": query.STATUSES,
         },

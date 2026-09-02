@@ -117,7 +117,6 @@ def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
     row = conn.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
     return Item.from_row(row) if row else None
 
-
 def tree(
     conn: sqlite3.Connection, key: str, depth: int | None = None
 ) -> list[tuple[int, Item]]:
@@ -169,32 +168,3 @@ def next_item(
     )
     row = conn.execute(sql, params).fetchone()
     return Item.from_row(row) if row else None
-
-
-def unfiled(conn: sqlite3.Connection) -> dict[str, list]:
-    """Everything awaiting triage, across all three types.
-
-    Unfiled is a state, not a place: a task with no parent, or a note or goal
-    with no ``triaged_at``.
-    """
-    return {
-        "items": [
-            Item.from_row(r)
-            for r in conn.execute(
-                "SELECT * FROM item WHERE parent_id IS NULL AND kind = 'task'"
-                " ORDER BY created_at, key"
-            )
-        ],
-        "notes": [
-            Note.from_row(r)
-            for r in conn.execute(
-                "SELECT * FROM note WHERE triaged_at IS NULL ORDER BY created_at, slug"
-            )
-        ],
-        "goals": [
-            Goal.from_row(r)
-            for r in conn.execute(
-                "SELECT * FROM goal WHERE triaged_at IS NULL ORDER BY created_at, slug"
-            )
-        ],
-    }

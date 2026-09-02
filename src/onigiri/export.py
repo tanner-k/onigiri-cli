@@ -123,7 +123,7 @@ def render_note(note: Note) -> str:
 
 
 def render_index(conn: sqlite3.Connection, *, at: str | None = None) -> str:
-    """The summary page: every project, what is red, what is unfiled."""
+    """The summary page: every project and its open and red work."""
     ts = at or keys.now()
     projects = sorted(
         query.list_items(conn, kind="project", limit=LIMIT), key=lambda i: i.key
@@ -147,14 +147,6 @@ def render_index(conn: sqlite3.Connection, *, at: str | None = None) -> str:
             f"| {project.status} | {open_count} | {red_count} |"
         )
 
-    unfiled = query.unfiled(conn)
-    lines += ["", "## Unfiled", ""]
-    entries = [
-        *(f"- item `{i.key}` {i.title}" for i in unfiled["items"]),
-        *(f"- note [{n.title}](notes/{n.slug}.md)" for n in unfiled["notes"]),
-        *(f"- goal `{g.slug}` {g.title}" for g in unfiled["goals"]),
-    ]
-    lines += entries or ["- nothing"]
     lines.append("")
     return "\n".join(lines)
 

@@ -118,9 +118,8 @@ def test_under_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
     body = client.get("/table", params={"under": k["s"]}).text
-    assert k["t1"] in body and k["t2"] in body and "Loose" not in body
+    assert k["t1"] in body and k["t2"] in body
 
 
 def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
@@ -209,8 +208,9 @@ def test_an_empty_result_renders_an_empty_state(
 
 
 def test_a_hostile_title_is_escaped(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
     items.create_item(
-        store, kind="task", title="<script>alert(1)</script>", project_slug="XSS", at=NOW
+        store, kind="task", title="<script>alert(1)</script>", parent_key=k["s"], at=NOW
     )
     body = client.get("/table").text
     assert "<script>alert(1)</script>" not in body
@@ -291,9 +291,10 @@ def test_an_unknown_item_key_returns_404(
 def test_a_hostile_title_and_body_render_escaped(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
+    k = _tree(store)
     it = items.create_item(
         store, kind="task", title="<script>alert(1)</script>",
-        body="<img src=x onerror=alert(2)>", project_slug="XSS", at=NOW,
+        body="<img src=x onerror=alert(2)>", parent_key=k["s"], at=NOW,
     )
     body = client.get(f"/item/{it.key}").text
     assert "<script>alert(1)</script>" not in body
@@ -349,9 +350,8 @@ def test_the_board_under_filter_scopes_to_a_subtree(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
     body = client.get("/board", params={"under": k["s"]}).text
-    assert k["t1"] in body and "Loose" not in body
+    assert k["t1"] in body
 
 
 def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
@@ -517,39 +517,13 @@ def test_the_summary_shows_due_items(
     assert k["t2"] not in due_section
 
 
-def test_the_summary_shows_unfiled_items(
+def test_the_summary_has_no_unfiled_section(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """An unfiled item's key and title appear inside the unfiled section."""
-    unfiled = items.create_item(
-        store, kind="task", title="Loose task", project_slug="INBOX", at=NOW
-    )
+    docs.create_note(store, title="A note", body="Standalone content", at=NOW)
+    docs.create_goal(store, title="A goal", body="Standalone content", at=NOW)
     body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert unfiled.key in unfiled_section
-    assert "Loose task" in unfiled_section
-
-
-def test_the_summary_shows_unfiled_notes(
-    client: TestClient, store: sqlite3.Connection
-) -> None:
-    """A specific unfiled note's slug and title appear in the unfiled section."""
-    note = docs.create_note(store, title="Loose note", body="Notes without triage", at=NOW)
-    body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert note.slug in unfiled_section
-    assert "Loose note" in unfiled_section
-
-
-def test_the_summary_shows_unfiled_goals(
-    client: TestClient, store: sqlite3.Connection
-) -> None:
-    """A specific unfiled goal's slug and title appear in the unfiled section."""
-    goal = docs.create_goal(store, title="Loose goal", body="Goals without triage", at=NOW)
-    body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert goal.slug in unfiled_section
-    assert "Loose goal" in unfiled_section
+    assert "Unfiled" not in body
 
 
 def test_the_summary_shows_goals_with_advances_links(
@@ -579,17 +553,15 @@ def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
     from onigiri import links as links_mod
 
     k = _tree(store)
-    unfiled_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
+    standalone_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
     linked_goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
     links_mod.create_link(store, k["e"], "advances", linked_goal.slug, at=NOW)
 
     body = client.get("/").text
-    assert f'href="/notes/{unfiled_goal.slug}"' not in body
+    assert f'href="/notes/{standalone_goal.slug}"' not in body
     assert f'href="/notes/{linked_goal.slug}"' not in body
-    # The goal still renders — slug, title, status — just not as a link.
-    assert unfiled_goal.slug in body
+    # The linked goal still renders — slug, title, status — just not as a link.
     assert linked_goal.slug in body
-    assert "Loose goal" in body
     assert "Auth complete" in body
     assert "active" in body  # docs.create_goal's default status
 

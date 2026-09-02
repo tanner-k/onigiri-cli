@@ -26,7 +26,7 @@ def vault(tmp_path: Path) -> Path:
 
 
 def _seed(conn: sqlite3.Connection) -> None:
-    """One project with a full chain, plus a note and a loose task."""
+    """One project with a full chain, plus a note."""
     items.create_item(
         conn, kind="project", title="Auth", project_slug="AUTH",
         at="2026-08-04T09:00:00",
@@ -40,10 +40,6 @@ def _seed(conn: sqlite3.Connection) -> None:
     items.create_item(
         conn, kind="task", title="Write the parser", parent_key=story,
         due="2026-08-09", at="2026-08-04T09:00:00",
-    )
-    items.create_item(
-        conn, kind="task", title="Loose end", project_slug="INBOX",
-        at="2026-08-04T09:00:00",
     )
     docs.create_note(conn, title="A decision", body="we chose sqlite",
                      kind="decision", at="2026-08-04T09:00:00")
@@ -65,11 +61,10 @@ def test_index_counts_open_and_red_work(conn: sqlite3.Connection) -> None:
     assert "| 3 | 1 |" in text
 
 
-def test_index_lists_unfiled_work(conn: sqlite3.Connection) -> None:
+def test_index_has_no_unfiled_section(conn: sqlite3.Connection) -> None:
     _seed(conn)
     text = export.render_index(conn, at="2026-08-04T18:00:00")
-    assert "Loose end" in text
-    assert "A decision" in text
+    assert "Unfiled" not in text
 
 
 def test_project_file_renders_the_whole_tree(conn: sqlite3.Connection) -> None:

@@ -1,6 +1,6 @@
 import sqlite3
 
-from onigiri import docs, items, query
+from onigiri import items, query
 
 NOW = "2026-08-03T12:00:00"
 
@@ -84,21 +84,6 @@ def test_next_returns_none_when_empty(conn: sqlite3.Connection) -> None:
     assert query.next_item(conn) is None
 
 
-def test_unfiled_collects_all_three_types(conn: sqlite3.Connection) -> None:
-    _tree(conn)
-    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX", at=NOW)
-    docs.create_note(conn, title="Thought", at=NOW)
-    docs.create_goal(conn, title="Ship", at=NOW)
-    out = query.unfiled(conn)
-    assert len(out["items"]) == 1 and len(out["notes"]) == 1 and len(out["goals"]) == 1
-
-
-def test_unfiled_excludes_triaged(conn: sqlite3.Connection) -> None:
-    n = docs.create_note(conn, title="Thought", at=NOW)
-    docs.mark_triaged(conn, "note", n.slug, at=NOW)
-    assert query.unfiled(conn)["notes"] == []
-
-
 def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> None:
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
     epic = items.create_item(conn, kind="epic", title="v1", parent_key="AUTH").key
@@ -118,5 +103,5 @@ def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> No
 def test_done_on_ignores_items_that_were_never_closed(
     conn: sqlite3.Connection,
 ) -> None:
-    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX")
+    _tree(conn)
     assert query.list_items(conn, done_on="2026-08-04") == []
