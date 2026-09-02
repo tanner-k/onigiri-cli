@@ -18,8 +18,8 @@ import sys
 from typing import Any
 
 from onigiri import (
-    agents, brief, capture, ci, config, db, docs, export, ics, items, junit, keys,
-    labels, links, query, repos, runner, search, transcribe,
+    agents, brief, ci, config, db, docs, export, ics, items, junit, keys, labels,
+    links, query, repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -237,14 +237,6 @@ def _build_parser() -> argparse.ArgumentParser:
     ia.add_argument("--log-dir", dest="log_dir",
                     help="agent log destination; defaults to $ONIGIRI_HOME/logs")
 
-    cap = sub.add_parser(
-        "capture", parents=[common],
-        help="voice memo to unfiled rows; records from the mic with no FILE")
-    cap.add_argument("file", nargs="?", help="audio file; omit to record")
-
-    sub.add_parser("doctor", parents=[common],
-                   help="what is installed, what is missing")
-
     # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
     # the default None, present-without-a-value gives the const "", and "" means
     # "use the default path". Two flags instead of four. `--md` follows the same
@@ -264,62 +256,6 @@ def _build_parser() -> argparse.ArgumentParser:
     web = sub.add_parser("serve", parents=[common], help="the web UI, loopback only")
     web.add_argument("--port", type=int, default=8766)
     return p
-
-
-def _doctor(as_json: bool) -> int:
-    """Report what a voice capture would need and whether it is here."""
-    settings = config.load()
-    voice = settings.voice
-    resolved = transcribe.available(voice.transcribe)
-    recorder = transcribe.available(voice.record)
-    known = voice.backend in transcribe.READERS
-    report = {
-        "home": str(config.home()),
-        "database": str(config.db_path()),
-        "config": str(config.config_path()),
-        "transcribe": {
-            "backend": voice.backend,
-            "known": known,
-            "command": voice.transcribe,
-            "path": resolved,
-            "available": resolved is not None,
-        },
-        "record": {
-            "command": voice.record,
-            "path": recorder,
-            "available": recorder is not None,
-        },
-    }
-    if as_json:
-        _emit(report, True, "")
-    else:
-        for label, block in (("transcribe", report["transcribe"]),
-                             ("record", report["record"])):
-            mark = "ok " if block["available"] else "MISSING"
-            print(f"{mark} {label}: {block['path'] or block['command']}")
-        if not known:
-            print(f"MISSING backend: {voice.backend!r} is not a known reader")
-    return 0 if (known and report["transcribe"]["available"]) else 1
-
-
-def _capture(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
-    voice = config.load().voice
-    if args.file:
-        audio = pathlib.Path(args.file)
-    else:
-        stamp = keys.now().replace(":", "-")
-        audio = capture.record(
-            config.home() / "inbox" / f"{stamp}.wav", voice=voice)
-    result = capture.capture(
-        conn, audio, voice=voice, actor=args.actor,
-        transcriber=transcribe.transcribe,
-    )
-    _emit(
-        _d(result),
-        args.json,
-        f"{result.kind}: {len(result.item_keys)} item(s), note {result.note_slug}",
-    )
-    return 0
 
 
 def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
@@ -574,10 +510,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             if args.ics is not None:
                 written.append(str(ics.write(conn, args.ics or None)))
             _emit(written, j, "\n".join(written))
-        case "capture":
-            return _capture(args, conn)
-        case "doctor":
-            return _doctor(args.json)
         case "serve-ics":
             port = args.port if args.port is not None else config.load().ics_port
             server = ics.serve(db_path=config.db_path(), port=port)
@@ -626,8 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     # a broken install's missing schema.sql — into a misleading "user error".
     except (KeyError, ValueError, sqlite3.IntegrityError,
             repos.ConfigError, items.DoneGateError, junit.JUnitError,
-            export.ExportError, capture.CaptureError,
-            transcribe.TranscribeError, labels.LabelError) as exc:
+            export.ExportError, labels.LabelError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:

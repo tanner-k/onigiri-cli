@@ -108,6 +108,12 @@ def test_help_does_not_list_triage(home, capsys) -> None:
     assert "triage" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", ("capture", "doctor"))
+def test_help_does_not_list_removed_voice_commands(home, capsys, command: str) -> None:
+    assert run("--help") == 0
+    assert command not in capsys.readouterr().out
+
+
 def test_mv_reparents(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
@@ -549,70 +555,6 @@ def test_install_agents_catches_file_not_found_error(
     assert "cannot find the `oni` executable" in capsys.readouterr().err
 
 
-def test_doctor_reports_a_missing_backend(
-    home, capsys: pytest.CaptureFixture[str], monkeypatch
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\ntranscribe = 'onigiri-no-such-binary {audio}'\n", encoding="utf-8"
-    )
-    assert run("doctor", "--json") == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["transcribe"]["available"] is False
-    assert report["transcribe"]["backend"] == "parakeet"
-
-
-def test_doctor_is_green_when_the_backend_resolves(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\nbackend = 'whisper-cpp'\ntranscribe = 'sh {audio}'\n",
-        encoding="utf-8",
-    )
-    assert run("doctor", "--json") == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["transcribe"]["available"] is True
-
-
-def test_doctor_rejects_an_unknown_backend(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\nbackend = 'nope'\n", encoding="utf-8")
-    assert run("doctor", "--json") == 1
-    assert json.loads(capsys.readouterr().out)["transcribe"]["known"] is False
-
-
-def test_capture_files_a_dropped_file(
-    home, capsys: pytest.CaptureFixture[str], monkeypatch
-) -> None:
-    from onigiri import cli as cli_mod
-    from onigiri import transcribe as transcribe_mod
-
-    audio = home / "inbox" / "memo.wav"
-    audio.parent.mkdir(parents=True)
-    audio.write_bytes(b"RIFF")
-
-    # `_capture` passes `transcribe.transcribe` explicitly, so patching the
-    # name on the module the CLI reads is what takes effect.
-    monkeypatch.setattr(
-        cli_mod.transcribe, "transcribe",
-        lambda a, *, voice, runner=None: transcribe_mod.Transcript(
-            text="wash the car, mow the lawn"),
-    )
-
-    assert run("capture", str(audio), "--json", "--actor", "agent:claude") == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["item_keys"] == ["INBOX-1", "INBOX-2"]
-    assert payload["kind"] == "task"
-
-
-def test_capture_reports_a_missing_file_as_a_user_error(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert run("capture", str(home / "gone.wav")) == 2
-    assert "no such file" in capsys.readouterr().err
-
-
 def test_d_stringifies_paths_inside_dataclasses() -> None:
     import dataclasses as dc
     import pathlib
@@ -622,38 +564,6 @@ def test_d_stringifies_paths_inside_dataclasses() -> None:
         where: pathlib.Path
 
     assert cli._d(Holder(pathlib.Path("/tmp/x"))) == {"where": "/tmp/x"}
-
-
-def test_capture_with_no_file_records_first(
-    home: pathlib.Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The only wiring in the feature the suite did not reach: the mic branch.
-    from onigiri import capture as capture_mod
-    from onigiri import transcribe as transcribe_mod
-
-    recorded: dict[str, pathlib.Path] = {}
-
-    def fake_record(dest: pathlib.Path, *, voice: object,
-                    runner: object = None) -> pathlib.Path:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"RIFF")
-        recorded["dest"] = dest
-        return dest
-
-    monkeypatch.setattr(cli.capture, "record", fake_record)
-    monkeypatch.setattr(
-        cli.transcribe, "transcribe",
-        lambda a, *, voice, runner=None: transcribe_mod.Transcript(
-            text="wash the car"),
-    )
-    assert run("capture", "--json") == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["item_keys"] == ["INBOX-1"]
-    assert recorded["dest"].parent == home / "inbox"
-    assert recorded["dest"].suffix == ".wav"
-    assert ":" not in recorded["dest"].name  # a colon is not a filename
-    assert isinstance(payload["moved_to"], str)  # Paths serialize, not PosixPath
 
 
 def test_label_attach_single(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
