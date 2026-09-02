@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db
+from onigiri import db, items
 from onigiri.web import app as web_app
 from onigiri.web import charts
 
@@ -64,13 +64,14 @@ def db_path(tmp_path: Path) -> Path:
     path = tmp_path / "onigiri.db"
     conn = db.connect(path)
     db.init_schema(conn)
-    conn.execute(
-        "INSERT INTO item (key, kind, path, title, status, created_at,"
-        " updated_at, done_at) VALUES ('AUTH-1','task','AUTH-1','t','done',"
-        " ?, ?, ?)",
-        (NOW, NOW, "2026-08-02T00:00:00"),
+    project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW)
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key, at=NOW)
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key, at=NOW)
+    task = items.create_item(conn, kind="task", title="t", parent_key=story.key, at=NOW)
+    items.update_item(
+        conn, task.key, status="done", force=True, reason="chart fixture",
+        at="2026-08-02T00:00:00",
     )
-    conn.commit()
     conn.close()
     return path
 
@@ -88,7 +89,7 @@ def test_a_chart_config_becomes_a_vega_lite_spec(tmp_path: Path, db_path: Path) 
         """
 title = "Cycle time"
 mark  = "boxplot"
-sql   = "SELECT key, 4.0 AS hours FROM item"
+sql   = "SELECT key, 4.0 AS hours FROM item WHERE kind = 'task'"
 
 [encoding.x]
 field = "key"
@@ -110,7 +111,7 @@ type  = "quantitative"
     assert spec["mark"] == "boxplot"
     assert spec["encoding"] == cfg.encoding
     assert spec["width"] == "container"
-    assert spec["data"]["values"] == [{"key": "AUTH-1", "hours": 4.0}]
+    assert spec["data"]["values"] == [{"key": "AUTH-3", "hours": 4.0}]
 
 
 def test_an_unknown_mark_is_refused(db_path: Path, tmp_path: Path) -> None:
@@ -192,9 +193,11 @@ def test_chart_sql_cannot_write(db_path: Path, tmp_path: Path) -> None:
 
 
 def test_a_readable_select_still_works_through_the_same_guard(db_path: Path, tmp_path: Path) -> None:
-    cfg = _cfg(source=tmp_path / "fine.toml", sql="SELECT key AS x FROM item")
+    cfg = _cfg(
+        source=tmp_path / "fine.toml", sql="SELECT key AS x FROM item WHERE kind = 'task'"
+    )
     spec = charts.render(db_path, cfg)
-    assert spec["data"]["values"] == [{"x": "AUTH-1"}]
+    assert spec["data"]["values"] == [{"x": "AUTH-3"}]
 
 
 # --------------------------------------------------------------------------
@@ -329,17 +332,13 @@ def test_a_hostile_label_cannot_break_out_of_the_json_script_block(
 
     payload = "</script><script>window.__pwned=1</script>"
     conn = db.connect(db_path)
-    conn.execute(
-        "INSERT INTO item (key, kind, path, title, created_at, updated_at)"
-        " VALUES ('EVIL-1','task','EVIL-1',?,?,?)",
-        (payload, NOW, NOW),
-    )
+    conn.execute("UPDATE item SET title = ? WHERE key = 'AUTH-3'", (payload,))
     conn.commit()
     conn.close()
 
     cfg = _cfg(
         source=tmp_path / "hostile.toml",
-        sql="SELECT title AS label, 1 AS n FROM item WHERE key = 'EVIL-1'",
+        sql="SELECT title AS label, 1 AS n FROM item WHERE key = 'AUTH-3'",
         encoding={"x": {"field": "label", "type": "nominal"},
                   "y": {"field": "n", "type": "quantitative"}},
     )

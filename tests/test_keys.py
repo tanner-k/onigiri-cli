@@ -49,7 +49,7 @@ def test_next_key_is_monotonic(conn: sqlite3.Connection) -> None:
         assert key == expected
         conn.execute(
             "INSERT INTO item (key,kind,path,title,created_at,updated_at)"
-            " VALUES (?,'task',?,?,?,?)",
+            " VALUES (?,'project',?,?,?,?)",
             (key, key, key, NOW, NOW),
         )
 
@@ -58,7 +58,7 @@ def test_retired_keys_are_never_reissued(conn: sqlite3.Connection) -> None:
     for key in ("AUTH-1", "AUTH-2", "AUTH-3"):
         conn.execute(
             "INSERT INTO item (key,kind,path,title,created_at,updated_at)"
-            " VALUES (?,'task',?,?,?,?)",
+            " VALUES (?,'project',?,?,?,?)",
             (key, key, key, NOW, NOW),
         )
     conn.execute("DELETE FROM item WHERE key = 'AUTH-3'")
@@ -73,7 +73,7 @@ def test_retired_keys_are_never_reissued(conn: sqlite3.Connection) -> None:
 def test_next_key_is_scoped_per_project(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT INTO item (key,kind,path,title,created_at,updated_at)"
-        " VALUES ('AUTH-7','task','AUTH-7','x',?,?)",
+        " VALUES ('AUTH-7','project','AUTH-7','x',?,?)",
         (NOW, NOW),
     )
     assert keys.next_key(conn, "BILL") == "BILL-1"

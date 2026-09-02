@@ -10,12 +10,10 @@ from onigiri import docs, items, labels, query
 
 
 def _task(conn: sqlite3.Connection, title: str = "log in") -> str:
-    # An unfiled task (no parent) — the hierarchy trigger only allows a task's
-    # parent to be None or a story, never a project directly.
-    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    return items.create_item(
-        conn, kind="task", title=title, project_slug="AUTH"
-    ).key
+    project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key)
+    return items.create_item(conn, kind="task", title=title, parent_key=story.key).key
 
 
 def test_create_returns_a_label(conn: sqlite3.Connection) -> None:
@@ -112,17 +110,21 @@ def test_deleting_an_item_removes_its_label_rows(conn: sqlite3.Connection) -> No
 
 
 def test_list_items_filters_by_label(conn: sqlite3.Connection) -> None:
-    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    tagged = items.create_item(conn, kind="task", title="a", project_slug="AUTH")
-    items.create_item(conn, kind="task", title="b", project_slug="AUTH")
+    project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key)
+    tagged = items.create_item(conn, kind="task", title="a", parent_key=story.key)
+    items.create_item(conn, kind="task", title="b", parent_key=story.key)
     labels.attach(conn, tagged.key, "bug")
     assert [i.key for i in query.list_items(conn, label="bug")] == [tagged.key]
 
 
 def test_the_label_filter_composes_with_the_others(conn: sqlite3.Connection) -> None:
-    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    one = items.create_item(conn, kind="task", title="a", project_slug="AUTH")
-    two = items.create_item(conn, kind="task", title="b", project_slug="AUTH")
+    project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key)
+    one = items.create_item(conn, kind="task", title="a", parent_key=story.key)
+    two = items.create_item(conn, kind="task", title="b", parent_key=story.key)
     labels.attach(conn, one.key, "bug")
     labels.attach(conn, two.key, "bug")
     items.update_item(conn, two.key, status="working")

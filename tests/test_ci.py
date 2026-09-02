@@ -179,12 +179,17 @@ def test_sync_does_not_touch_items_from_another_repo(
     other_dir = tmp_path / "other"
     other_dir.mkdir()
     other = repos.add_repo(board, other_dir)
-    items.create_item(board, kind="task", title="Elsewhere", project_slug="OTHER",
-                      test_target="tests/test_auth.py::test_login")
-    items.update_item(board, "OTHER-1", repo_id=other.id)
+    project = items.create_item(board, kind="project", title="Other", project_slug="OTHER")
+    epic = items.create_item(board, kind="epic", title="v1", parent_key=project.key)
+    story = items.create_item(board, kind="story", title="Elsewhere", parent_key=epic.key)
+    task = items.create_item(
+        board, kind="task", title="Elsewhere", parent_key=story.key,
+        test_target="tests/test_auth.py::test_login",
+    )
+    items.update_item(board, task.key, repo_id=other.id)
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
     ci.sync(board, repo)
-    assert items.require_item(board, "OTHER-1").test_status == "none"
+    assert items.require_item(board, task.key).test_status == "none"
 
 
 def test_sync_never_opens_the_done_gate_by_itself(

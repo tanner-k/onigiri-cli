@@ -47,7 +47,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
     # batch this into a single query that joins link → epic.
     goals: list[tuple[Goal, list[Item]]] = []
-    # Only show goals that either have advancing epics or are triaged
+    # Only show goals that have advancing epics.
     for goal in query.all_goals(conn):
         goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
         advancing_epics: list[Item] = []

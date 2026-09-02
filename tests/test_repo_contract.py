@@ -42,13 +42,16 @@ def test_onigiri_never_writes_into_a_managed_repo(home, tmp_path) -> None:
     (d / ".onigiri.toml").write_text(CONFIG, encoding="utf-8")
 
     run("repo", "add", str(d))
-    run("add", "--kind", "task", "--title", "Log in", "--slug", "AUTH",
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH", "--repo", str(d))
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+    run("add", "--kind", "task", "--title", "Log in", "--parent", "AUTH-2",
         "--repo", str(d), "--test", TARGET)
 
     before = _snapshot(d)
-    assert run("test", "AUTH-1") == 0
-    assert run("set", "AUTH-1", "--status", "done") == 0
-    assert run("set", "AUTH-1", "--priority", "5") == 0
+    assert run("test", "AUTH-3") == 0
+    assert run("set", "AUTH-3", "--status", "done") == 0
+    assert run("set", "AUTH-3", "--priority", "5") == 0
     assert _snapshot(d) == before, "Onigiri wrote into the managed repo"
 
 

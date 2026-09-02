@@ -49,10 +49,12 @@ def client(store: sqlite3.Connection) -> TestClient:
     return TestClient(web_app.create_app(), base_url="http://127.0.0.1:8766")
 
 
-def _tree(conn: sqlite3.Connection) -> dict[str, str]:
+def _tree(
+    conn: sqlite3.Connection, *, project_slug: str = "AUTH", title: str = "Auth"
+) -> dict[str, str]:
     """A project → epic → story → two tasks chain, satisfying the hierarchy
     triggers (a task's parent must be a story, not a project directly)."""
-    p = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW).key
+    p = items.create_item(conn, kind="project", title=title, project_slug=project_slug, at=NOW).key
     e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
     s = items.create_item(conn, kind="story", title="Login", parent_key=e, at=NOW).key
     t1 = items.create_item(conn, kind="task", title="Write tests", parent_key=s, at=NOW).key
@@ -118,8 +120,10 @@ def test_under_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
+    other = _tree(store, project_slug="BILL", title="Billing")
     body = client.get("/table", params={"under": k["s"]}).text
     assert k["t1"] in body and k["t2"] in body
+    assert other["t1"] not in body
 
 
 def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
@@ -350,8 +354,10 @@ def test_the_board_under_filter_scopes_to_a_subtree(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
+    other = _tree(store, project_slug="BILL", title="Billing")
     body = client.get("/board", params={"under": k["s"]}).text
     assert k["t1"] in body
+    assert other["t1"] not in body
 
 
 def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
