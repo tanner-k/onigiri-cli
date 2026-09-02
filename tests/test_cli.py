@@ -87,20 +87,153 @@ def test_note_and_goal_and_link(home, capsys) -> None:
     assert json.loads(capsys.readouterr().out)[0]["predicate"] == "advances"
 
 
+def test_goal_new_round_trips_accountability_and_cadence(home, capsys) -> None:
+    assert run(
+        "goal", "new", "--title", "Ship v1", "--measure", "releases",
+        "--target", "1", "--accountability", "Friday review",
+        "--checkin-cadence", "weekly", "--json", "--actor", "agent:test",
+    ) == 0
+    goal = json.loads(capsys.readouterr().out)
+    assert {
+        key: goal[key]
+        for key in ("slug", "title", "measure", "target", "status",
+                    "accountability", "checkin_cadence")
+    } == {
+        "slug": "ship-v1", "title": "Ship v1", "measure": "releases",
+        "target": "1", "status": "active", "accountability": "Friday review",
+        "checkin_cadence": "weekly",
+    }
+
+    conn = db.connect(config.db_path())
+    try:
+        row = conn.execute(
+            "SELECT field, goal_slug, actor FROM event WHERE goal_slug = ?",
+            (goal["slug"],),
+        ).fetchone()
+        assert tuple(row) == ("created", goal["slug"], "agent:test")
+    finally:
+        conn.close()
+
+
+def test_goal_set_clears_nullable_fields_and_records_goal_events(home, capsys) -> None:
+    run(
+        "goal", "new", "--title", "Ship v1", "--accountability", "Friday review",
+        "--checkin-cadence", "weekly", "--actor", "agent:test",
+    )
+    capsys.readouterr()
+    assert run(
+        "goal", "set", "ship-v1", "--status", "met", "--accountability", "",
+        "--checkin-cadence", "   ", "--json", "--actor", "agent:test",
+    ) == 0
+    goal = json.loads(capsys.readouterr().out)
+    assert goal["status"] == "met"
+    assert goal["accountability"] is None
+    assert goal["checkin_cadence"] is None
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute(
+            "SELECT field, old, new, goal_slug, actor FROM event "
+            "WHERE goal_slug = ? AND field IN ('accountability', 'checkin_cadence') "
+            "ORDER BY id",
+            (goal["slug"],),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            ("accountability", "Friday review", None, "ship-v1", "agent:test"),
+            ("checkin_cadence", "weekly", None, "ship-v1", "agent:test"),
+        ]
+    finally:
+        conn.close()
+
+
+def test_goal_set_unknown_slug_exits_2(home, capsys) -> None:
+    assert run("goal", "set", "missing", "--status", "met") == 2
+    assert "missing" in capsys.readouterr().err
+
+
+def test_goal_set_invalid_status_exits_2_without_mutation(home, capsys) -> None:
+    run("goal", "new", "--title", "Ship v1", "--actor", "agent:test")
+    capsys.readouterr()
+    conn = db.connect(config.db_path())
+    try:
+        before = conn.execute("SELECT count(*) FROM event").fetchone()[0]
+    finally:
+        conn.close()
+
+    assert run("goal", "set", "ship-v1", "--status", "nope") == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT status FROM goal WHERE slug = 'ship-v1'").fetchone()[0] == "active"
+        assert conn.execute("SELECT count(*) FROM event").fetchone()[0] == before
+    finally:
+        conn.close()
+
+
 def test_link_bad_predicate_exits_2(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("goal", "new", "--title", "Ship v1")
     assert run("link", "AUTH", "refs", "ship-v1") == 2
 
 
-def test_triage_lists_all_three(home, capsys) -> None:
-    run("add", "--kind", "task", "--title", "Loose", "--slug", "INBOX")
-    run("note", "new", "--title", "Thought")
-    run("goal", "new", "--title", "Ship")
+def test_typed_link_and_links_keep_colliding_records_separate(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
     capsys.readouterr()
-    run("triage", "--json")
-    out = json.loads(capsys.readouterr().out)
-    assert len(out["items"]) == 1 and len(out["notes"]) == 1 and len(out["goals"]) == 1
+
+    assert run("link", "item:AUTH", "advances", "goal:shared") == 0
+    assert run("link", "note:shared", "documents", "item:AUTH") == 0
+    capsys.readouterr()
+
+    assert run("links", "goal:shared", "--json") == 0
+    assert [row["predicate"] for row in json.loads(capsys.readouterr().out)] == [
+        "advances"
+    ]
+    assert run("links", "note:shared", "--json") == 0
+    assert [row["predicate"] for row in json.loads(capsys.readouterr().out)] == [
+        "documents"
+    ]
+
+
+def test_bare_ambiguous_link_ref_exits_2_without_mutation(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+
+    assert run("link", "AUTH", "advances", "shared") == 2
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "note:shared" in err and "goal:shared" in err
+
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM link").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_add_task_without_a_parent_fails_before_creating_a_row(home, capsys) -> None:
+    assert run("add", "--kind", "task", "--title", "Loose") == 2
+    assert "task requires a story parent; pass --parent" in capsys.readouterr().err
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_help_does_not_list_triage(home, capsys) -> None:
+    assert run("--help") == 0
+    assert "triage" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ("capture", "doctor"))
+def test_help_does_not_list_removed_voice_commands(home, capsys, command: str) -> None:
+    assert run("--help") == 0
+    assert command not in capsys.readouterr().out
 
 
 def test_mv_reparents(home, capsys) -> None:
@@ -173,31 +306,40 @@ def managed(tmp_path):
     return d, configure
 
 
+def _task_parent() -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
+    run("add", "--kind", "story", "--title", "Login", "--parent", "AUTH-1")
+
+
 def test_add_with_a_chained_target_exits_2_and_creates_nothing(home, capsys, managed):
     d, _ = managed
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::t; rm -rf /") == 2
     assert "shell metacharacter" in capsys.readouterr().err
-    assert run("ls", "--json") == 0
+    assert run("ls", "--kind", "task", "--json") == 0
     assert json.loads(capsys.readouterr().out) == []
 
 
 def test_add_with_a_good_target_passes_collect(home, capsys, managed):
     d, _ = managed
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
 
 
 def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, managed):
     d, configure = managed
     run("repo", "add", str(d))
+    _task_parent()
     configure(CONFIG_COLLECT_FAILS)
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_typo.py::test_lgoin") == 2
     assert "collect found no test" in capsys.readouterr().err
 
@@ -205,9 +347,10 @@ def test_add_fails_synchronously_when_collect_rejects_the_target(home, capsys, m
 def test_add_warns_when_the_repo_has_no_collect_command(home, capsys, managed):
     d, configure = managed
     run("repo", "add", str(d))
+    _task_parent()
     configure('[commands]\ntest = "true {report} {target}"\n')
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_auth.py::test_login") == 0
     assert "no [commands].collect" in capsys.readouterr().err
 
@@ -216,8 +359,9 @@ def test_add_with_a_missing_config_exits_2_naming_the_file(home, capsys, tmp_pat
     d = tmp_path / "bare"
     d.mkdir()
     run("repo", "add", str(d))
+    _task_parent()
     capsys.readouterr()
-    assert run("add", "--kind", "task", "--title", "X", "--slug", "AUTH",
+    assert run("add", "--kind", "task", "--title", "X", "--parent", "AUTH-2",
                "--repo", str(d), "--test", "tests/test_x.py::test_y") == 2
     assert ".onigiri.toml" in capsys.readouterr().err
 
@@ -533,70 +677,6 @@ def test_install_agents_catches_file_not_found_error(
     assert "cannot find the `oni` executable" in capsys.readouterr().err
 
 
-def test_doctor_reports_a_missing_backend(
-    home, capsys: pytest.CaptureFixture[str], monkeypatch
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\ntranscribe = 'onigiri-no-such-binary {audio}'\n", encoding="utf-8"
-    )
-    assert run("doctor", "--json") == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["transcribe"]["available"] is False
-    assert report["transcribe"]["backend"] == "parakeet"
-
-
-def test_doctor_is_green_when_the_backend_resolves(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\nbackend = 'whisper-cpp'\ntranscribe = 'sh {audio}'\n",
-        encoding="utf-8",
-    )
-    assert run("doctor", "--json") == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["transcribe"]["available"] is True
-
-
-def test_doctor_rejects_an_unknown_backend(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (home / "config.toml").write_text(
-        "[voice]\nbackend = 'nope'\n", encoding="utf-8")
-    assert run("doctor", "--json") == 1
-    assert json.loads(capsys.readouterr().out)["transcribe"]["known"] is False
-
-
-def test_capture_files_a_dropped_file(
-    home, capsys: pytest.CaptureFixture[str], monkeypatch
-) -> None:
-    from onigiri import cli as cli_mod
-    from onigiri import transcribe as transcribe_mod
-
-    audio = home / "inbox" / "memo.wav"
-    audio.parent.mkdir(parents=True)
-    audio.write_bytes(b"RIFF")
-
-    # `_capture` passes `transcribe.transcribe` explicitly, so patching the
-    # name on the module the CLI reads is what takes effect.
-    monkeypatch.setattr(
-        cli_mod.transcribe, "transcribe",
-        lambda a, *, voice, runner=None: transcribe_mod.Transcript(
-            text="wash the car, mow the lawn"),
-    )
-
-    assert run("capture", str(audio), "--json", "--actor", "agent:claude") == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["item_keys"] == ["INBOX-1", "INBOX-2"]
-    assert payload["kind"] == "task"
-
-
-def test_capture_reports_a_missing_file_as_a_user_error(
-    home, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert run("capture", str(home / "gone.wav")) == 2
-    assert "no such file" in capsys.readouterr().err
-
-
 def test_d_stringifies_paths_inside_dataclasses() -> None:
     import dataclasses as dc
     import pathlib
@@ -606,38 +686,6 @@ def test_d_stringifies_paths_inside_dataclasses() -> None:
         where: pathlib.Path
 
     assert cli._d(Holder(pathlib.Path("/tmp/x"))) == {"where": "/tmp/x"}
-
-
-def test_capture_with_no_file_records_first(
-    home: pathlib.Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The only wiring in the feature the suite did not reach: the mic branch.
-    from onigiri import capture as capture_mod
-    from onigiri import transcribe as transcribe_mod
-
-    recorded: dict[str, pathlib.Path] = {}
-
-    def fake_record(dest: pathlib.Path, *, voice: object,
-                    runner: object = None) -> pathlib.Path:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(b"RIFF")
-        recorded["dest"] = dest
-        return dest
-
-    monkeypatch.setattr(cli.capture, "record", fake_record)
-    monkeypatch.setattr(
-        cli.transcribe, "transcribe",
-        lambda a, *, voice, runner=None: transcribe_mod.Transcript(
-            text="wash the car"),
-    )
-    assert run("capture", "--json") == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["item_keys"] == ["INBOX-1"]
-    assert recorded["dest"].parent == home / "inbox"
-    assert recorded["dest"].suffix == ".wav"
-    assert ":" not in recorded["dest"].name  # a colon is not a filename
-    assert isinstance(payload["moved_to"], str)  # Paths serialize, not PosixPath
 
 
 def test_label_attach_single(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -701,6 +749,39 @@ def test_label_json_output(home: pathlib.Path, capsys: pytest.CaptureFixture[str
     out = json.loads(capsys.readouterr().out)
     assert len(out) == 2
     assert all("name" in lb for lb in out)
+
+
+def test_typed_label_targets_a_note_and_bare_ambiguity_does_not_mutate(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+
+    assert run("label", "note:shared", "+decision") == 0
+    capsys.readouterr()
+    assert run("label", "shared", "+wrong") == 2
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "note:shared" in err and "goal:shared" in err
+
+    conn = db.connect(config.db_path())
+    try:
+        names = conn.execute(
+            "SELECT l.name FROM label l JOIN note_label nl ON nl.label_id = l.id"
+            " JOIN note n ON n.id = nl.note_id WHERE n.slug = 'shared'"
+        ).fetchall()
+        assert [row["name"] for row in names] == ["decision"]
+        assert conn.execute("SELECT COUNT(*) FROM label").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_typed_goal_label_ref_is_rejected(home, capsys) -> None:
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+    assert run("label", "goal:shared", "+wrong") == 2
+    assert "only items and notes take labels" in capsys.readouterr().err
 
 
 def test_ls_filters_by_label(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

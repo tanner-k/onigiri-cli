@@ -53,7 +53,6 @@ class Note:
     title: str
     body: str
     kind: str | None
-    triaged_at: str | None
     created_at: str
     updated_at: str
 
@@ -71,7 +70,8 @@ class Goal:
     measure: str | None
     target: str | None
     status: str
-    triaged_at: str | None
+    accountability: str | None
+    checkin_cadence: str | None
     created_at: str
     updated_at: str
 
@@ -112,6 +112,7 @@ class Event:
     ts: str
     item_key: str | None
     note_slug: str | None
+    goal_slug: str | None
     field: str
     old: str | None
     new: str | None

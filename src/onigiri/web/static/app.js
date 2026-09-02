@@ -1,6 +1,6 @@
 // Shared page behaviour. Loaded by base.html on every view: the toast, the
-// board's drag handling, the note editor's live preview and save, and the
-// chart theme/render pass.
+// board's drag handling, the note and goal editors, and the chart theme/render
+// pass.
 //
 // The toast is how the server's refusals reach the user. A refused move has
 // to be visible: a card left sitting in Done while the database says backlog
@@ -22,6 +22,35 @@ function toast(message, ms = 6000) {
   toast._timer = setTimeout(() => {
     element.hidden = true;
   }, ms);
+}
+
+/** Submit an editor payload and report its saved or refused state. */
+async function save(url, payload, networkMessage) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    toast(networkMessage);
+    return;
+  }
+
+  if (response.ok) {
+    toast("Saved.");
+    return;
+  }
+
+  let message = `Save failed (${response.status}).`;
+  try {
+    const body = await response.json();
+    if (body && body.error) message = body.error;
+  } catch (error) {
+    // Keep the status-based message for non-JSON responses.
+  }
+  toast(message);
 }
 
 // The board: one Sortable per column, sharing a group so cards cross
@@ -112,7 +141,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // The preview pane is a sandboxed iframe with no `allow-scripts` token. Its
 // document is set via `.srcdoc`, a JS property, never through `| safe` in
 // the template. That is the security decision for this whole view: a note
-// body is untrusted (`oni capture` writes it from transcribed audio), and
+// body is untrusted (it may originate from external transcription), and
 // `marked.parse` does not sanitize its output. Rather than walk the parsed
 // DOM stripping `<script>`, `on*` attributes, and `javascript:` URLs — a
 // list of vectors that has to be complete — the sandbox makes script
@@ -141,31 +170,36 @@ document.addEventListener("DOMContentLoaded", () => {
   renderPreview();
 
   saveButton.addEventListener("click", async () => {
-    let response;
-    try {
-      response = await fetch(`/api/notes/${encodeURIComponent(slug)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ body: textarea.value }),
-      });
-    } catch (err) {
-      toast("Could not reach the server; the note was not saved.");
-      return;
-    }
+    await save(
+      `/api/notes/${encodeURIComponent(slug)}`,
+      { body: textarea.value },
+      "Could not reach the server; the note was not saved."
+    );
+  });
+});
 
-    if (response.ok) {
-      toast("Saved.");
-      return;
-    }
+// The goal editor saves every GoalEdit field through the same response handling
+// used by notes, so both editors give the user identical success and error cues.
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector(".goal-editor");
+  if (!form) return;
 
-    let message = `Save failed (${response.status}).`;
-    try {
-      const body = await response.json();
-      if (body && body.error) message = body.error;
-    } catch (err) {
-      // No JSON body — keep the generic message.
-    }
-    toast(message);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    await save(
+      `/api/goals/${encodeURIComponent(form.dataset.slug)}`,
+      {
+        title: fields.get("title"),
+        body: fields.get("body"),
+        status: fields.get("status"),
+        measure: fields.get("measure"),
+        target: fields.get("target"),
+        accountability: fields.get("accountability"),
+        checkin_cadence: fields.get("checkin_cadence"),
+      },
+      "Could not reach the server; the goal was not saved."
+    );
   });
 });
 

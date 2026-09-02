@@ -23,20 +23,24 @@ def record(
     old: str | None = None,
     item_key: str | None = None,
     note_slug: str | None = None,
+    goal_slug: str | None = None,
     actor: str = "human",
     at: str | None = None,
 ) -> None:
     """Append one event. Does not commit.
 
     Raises:
-        ValueError: if neither ``item_key`` nor ``note_slug`` is given.
+        ValueError: unless exactly one event address is given.
     """
-    if item_key is None and note_slug is None:
-        raise ValueError("record() needs an item_key or note_slug to attach to")
+    subjects = (item_key, note_slug, goal_slug)
+    if sum(subject is not None for subject in subjects) != 1:
+        raise ValueError(
+            "record() needs exactly one of item_key, note_slug, or goal_slug"
+        )
     conn.execute(
-        "INSERT INTO event (ts, item_key, note_slug, field, old, new, actor)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (at or keys.now(), item_key, note_slug, field, old, new, actor),
+        "INSERT INTO event (ts, item_key, note_slug, goal_slug, field, old, new, actor)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (at or keys.now(), item_key, note_slug, goal_slug, field, old, new, actor),
     )
 
 
@@ -62,5 +66,19 @@ def for_item(
             "SELECT * FROM event WHERE item_key = ? ORDER BY ts DESC, id DESC"
             " LIMIT ?",
             (key, limit),
+        )
+    ]
+
+
+def for_goal(
+    conn: sqlite3.Connection, slug: str, *, limit: int = 200
+) -> list[Event]:
+    """One goal's history, newest first."""
+    return [
+        Event.from_row(row)
+        for row in conn.execute(
+            "SELECT * FROM event WHERE goal_slug = ? ORDER BY ts DESC, id DESC"
+            " LIMIT ?",
+            (slug, limit),
         )
     ]

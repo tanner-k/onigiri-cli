@@ -12,7 +12,21 @@ import sqlite3
 from onigiri import events, keys
 from onigiri.models import Goal, Note
 
-TRIAGE_TABLES = frozenset({"note", "goal"})
+GOAL_STATUSES: tuple[str, ...] = ("active", "met", "missed", "abandoned")
+
+
+class _Missing:
+    pass
+
+
+_MISSING = _Missing()
+
+
+def _nullable_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 def get_note(conn: sqlite3.Connection, slug: str) -> Note | None:
@@ -56,18 +70,25 @@ def create_goal(
     body: str = "",
     measure: str | None = None,
     target: str | None = None,
+    accountability: str | None = None,
+    checkin_cadence: str | None = None,
     actor: str = "human",
     at: str | None = None,
 ) -> Goal:
     """Create a goal — an outcome that work advances, not a unit of work."""
     ts = at or keys.now()
     slug = keys.unique_slug(conn, "goal", title)
+    measure = _nullable_text(measure)
+    target = _nullable_text(target)
+    accountability = _nullable_text(accountability)
+    checkin_cadence = _nullable_text(checkin_cadence)
     conn.execute(
-        "INSERT INTO goal (slug,title,body,measure,target,created_at,updated_at)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (slug, title, body, measure, target, ts, ts),
+        "INSERT INTO goal"
+        " (slug,title,body,measure,target,accountability,checkin_cadence,created_at,updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (slug, title, body, measure, target, accountability, checkin_cadence, ts, ts),
     )
-    events.record(conn, field="created", new="goal", note_slug=slug, actor=actor, at=ts)
+    events.record(conn, field="created", new="goal", goal_slug=slug, actor=actor, at=ts)
     conn.commit()
     goal = get_goal(conn, slug)
     assert goal is not None
@@ -87,7 +108,7 @@ def _update(
     if current is None:
         raise KeyError(f"no {table} with slug {slug!r}")
     ts = at or keys.now()
-    real = {f: v for f, v in changes.items() if v is not None and v != getattr(current, f)}
+    real = {f: v for f, v in changes.items() if v != getattr(current, f)}
     if not real:
         return current
     assignments = ", ".join(f"{f} = ?" for f in real)
@@ -95,9 +116,18 @@ def _update(
         f"UPDATE {table} SET {assignments}, updated_at = ? WHERE slug = ?",
         [*real.values(), ts, slug],
     )
+    address = {"note_slug": slug} if table == "note" else {"goal_slug": slug}
     for field, value in real.items():
-        events.record(conn, field=field, old=str(getattr(current, field)),
-                      new=str(value), note_slug=slug, actor=actor, at=ts)
+        old = getattr(current, field)
+        events.record(
+            conn,
+            field=field,
+            old=None if old is None else str(old),
+            new=None if value is None else str(value),
+            actor=actor,
+            at=ts,
+            **address,
+        )
     conn.commit()
     return getter(conn, slug)
 
@@ -115,7 +145,9 @@ def update_note(
     """Update a note, writing one event per changed field."""
     return _update(  # type: ignore[return-value]
         conn, "note", slug,
-        {"title": title, "body": body, "kind": kind},
+        {field: value for field, value in {
+            "title": title, "body": body, "kind": kind
+        }.items() if value is not None},
         get_note, actor, at,
     )
 
@@ -126,32 +158,33 @@ def update_goal(
     *,
     title: str | None = None,
     body: str | None = None,
-    measure: str | None = None,
-    target: str | None = None,
+    measure: str | None | _Missing = _MISSING,
+    target: str | None | _Missing = _MISSING,
     status: str | None = None,
+    accountability: str | None | _Missing = _MISSING,
+    checkin_cadence: str | None | _Missing = _MISSING,
     actor: str = "human",
     at: str | None = None,
 ) -> Goal:
     """Update a goal, writing one event per changed field."""
+    changes: dict[str, object | None] = {
+        field: value
+        for field, value in {"title": title, "body": body, "status": status}.items()
+        if value is not None
+    }
+    nullable = {
+        "measure": measure,
+        "target": target,
+        "accountability": accountability,
+        "checkin_cadence": checkin_cadence,
+    }
+    changes.update(
+        (field, _nullable_text(value))
+        for field, value in nullable.items()
+        if not isinstance(value, _Missing)
+    )
     return _update(  # type: ignore[return-value]
         conn, "goal", slug,
-        {"title": title, "body": body, "measure": measure,
-         "target": target, "status": status},
+        changes,
         get_goal, actor, at,
     )
-
-
-def mark_triaged(
-    conn: sqlite3.Connection, table: str, slug: str, *, at: str | None = None
-) -> None:
-    """Stamp ``triaged_at``, removing the row from the unfiled inbox.
-
-    Raises:
-        ValueError: ``table`` is not ``note`` or ``goal``.
-    """
-    if table not in TRIAGE_TABLES:
-        raise ValueError(f"mark_triaged: unsupported table {table!r}")
-    conn.execute(
-        f"UPDATE {table} SET triaged_at = ? WHERE slug = ?", (at or keys.now(), slug)
-    )
-    conn.commit()

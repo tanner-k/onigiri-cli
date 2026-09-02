@@ -126,7 +126,7 @@ give it) instead of serving it.
 
 `oni export --md` writes a projection to `$ONIGIRI_HOME/export`:
 
-    index.md              every project, open and red counts, what is unfiled
+    index.md              every project, open and red counts
     projects/AUTH.md      one project's whole tree
     notes/<slug>.md       one file per note
 

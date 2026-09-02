@@ -10,6 +10,7 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
+SCHEMA_VERSION = 1
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -49,7 +50,140 @@ def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
     return conn
 
 
+def _has_schema(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        " LIMIT 1"
+    ).fetchone() is not None
+
+
+def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        from onigiri import keys
+
+        conn.execute(
+            """INSERT INTO event (ts, item_key, note_slug, field, old, new, actor)
+            SELECT ?, key, NULL, 'deleted', NULL, 'parentless task removed',
+                   'agent:onigiri-migration'
+            FROM item
+            WHERE kind = 'task' AND parent_id IS NULL""",
+            (keys.now(),),
+        )
+        conn.execute("DELETE FROM item WHERE kind = 'task' AND parent_id IS NULL")
+        conn.execute("ALTER TABLE note DROP COLUMN triaged_at")
+        conn.execute("ALTER TABLE goal DROP COLUMN triaged_at")
+        conn.execute("ALTER TABLE goal ADD COLUMN accountability TEXT")
+        conn.execute("ALTER TABLE goal ADD COLUMN checkin_cadence TEXT")
+        conn.execute("DROP INDEX IF EXISTS event_ts")
+        conn.execute("DROP INDEX IF EXISTS event_item")
+        conn.execute("ALTER TABLE event RENAME TO event_v0")
+        conn.execute(
+            """CREATE TABLE event (
+              id        INTEGER PRIMARY KEY,
+              ts        TEXT NOT NULL,
+              item_key  TEXT,
+              note_slug TEXT,
+              goal_slug TEXT,
+              field     TEXT NOT NULL,
+              old       TEXT,
+              new       TEXT,
+              actor     TEXT NOT NULL,
+              CHECK (
+                   (item_key IS NOT NULL AND note_slug IS NULL     AND goal_slug IS NULL)
+                OR (item_key IS NULL     AND note_slug IS NOT NULL AND goal_slug IS NULL)
+                OR (item_key IS NULL     AND note_slug IS NULL     AND goal_slug IS NOT NULL)
+              )
+            ) STRICT"""
+        )
+        conn.execute(
+            """WITH classified AS (
+              SELECT e.*,
+                     e.note_slug IS NOT NULL
+                     AND EXISTS (SELECT 1 FROM goal g WHERE g.slug = e.note_slug)
+                     AND (
+                       NOT EXISTS (SELECT 1 FROM note n WHERE n.slug = e.note_slug)
+                       OR (e.field = 'created' AND e.new = 'goal')
+                       OR e.field IN (
+                         'measure', 'target', 'status', 'accountability', 'checkin_cadence'
+                       )
+                     ) AS is_goal
+              FROM event_v0 e
+            )
+            INSERT INTO event
+              (id, ts, item_key, note_slug, goal_slug, field, old, new, actor)
+            SELECT id, ts, item_key,
+                   CASE WHEN is_goal THEN NULL ELSE note_slug END,
+                   CASE WHEN is_goal THEN note_slug ELSE NULL END,
+                   field, old, new, actor
+            FROM classified"""
+        )
+        conn.execute("DROP TABLE event_v0")
+        conn.execute("CREATE INDEX event_ts ON event(ts)")
+        conn.execute("CREATE INDEX event_item ON event(item_key, ts)")
+        conn.execute("CREATE INDEX event_note ON event(note_slug, ts)")
+        conn.execute("CREATE INDEX event_goal ON event(goal_slug, ts)")
+        conn.execute("DROP TRIGGER item_hierarchy_ins")
+        conn.execute("DROP TRIGGER item_hierarchy_upd")
+        conn.execute(
+            """CREATE TRIGGER item_hierarchy_ins BEFORE INSERT ON item
+            BEGIN
+              SELECT RAISE(ABORT, 'invalid parent for kind')
+              WHERE NOT COALESCE((
+                   (NEW.kind = 'project' AND NEW.parent_id IS NULL)
+                OR (NEW.kind = 'epic' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
+                OR (NEW.kind = 'story' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
+                OR (NEW.kind = 'task' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
+              ), 0);
+            END"""
+        )
+        conn.execute(
+            """CREATE TRIGGER item_hierarchy_upd
+            BEFORE UPDATE OF parent_id, kind ON item
+            BEGIN
+              SELECT RAISE(ABORT, 'invalid parent for kind')
+              WHERE NOT COALESCE((
+                   (NEW.kind = 'project' AND NEW.parent_id IS NULL)
+                OR (NEW.kind = 'epic' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'project')
+                OR (NEW.kind = 'story' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'epic')
+                OR (NEW.kind = 'task' AND
+                    (SELECT kind FROM item WHERE id = NEW.parent_id) = 'story')
+              ), 0);
+            END"""
+        )
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
-    """Apply the schema. Idempotent — every statement is CREATE ... IF NOT EXISTS."""
+    """Initialize or migrate the database to the current schema version."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema version {version} is newer than supported version "
+            f"{SCHEMA_VERSION}"
+        )
+    if version == 0 and _has_schema(conn):
+        _migrate_v0_to_v1(conn)
+        return
+    if version == 0:
+        schema = SCHEMA_PATH.read_text(encoding="utf-8")
+        try:
+            conn.executescript(
+                f"BEGIN IMMEDIATE;\n{schema}\n"
+                f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+            )
+        except Exception:
+            conn.rollback()
+            raise
+        return
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

@@ -1,5 +1,12 @@
 # Onigiri — Design Spec
 
+> **Status notice (2026-09-01):** The inbox and voice sections in this
+> historical specification are superseded by the approved core-record
+> separation design. Core now contains parented project work, standalone
+> notes, and goals; voice parsing belongs to the separate `onigiri-voice`
+> project. The sections below remain as historical rationale and are not a
+> description of current behavior.
+
 **Date:** 2026-08-03
 **Status:** draft, pending review
 **License:** MIT

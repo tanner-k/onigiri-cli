@@ -10,12 +10,23 @@ calendar feed. Both may run at once; they share the database, not a process.
 
 | View | Route | What it is |
 |---|---|---|
-| Summary | `/` | Every project with rollup counts, what is red, what is due, what is unfiled. |
-| Table | `/table` | Filterable grid over any item selection — the primary surface. |
-| Board | `/board` | Kanban by status. Drag a card to change status. |
+| Summary | `/` | Project rollups, red and due work, and a compact list of active goals. |
+| Table | `/table` | Filterable grid over project items only — the primary surface. |
+| Board | `/board` | Kanban of project items by status. Drag a card to change status. |
 | Item | `/item/{key}` | One item: body, children, labels, test status, event history. |
 | Notes | `/notes`, `/notes/{slug}` | List notes, then edit one in a textarea with a live preview. |
+| Goals | `/goals`, `/goals/{slug}` | List and edit outcome goals, with status, measure, target, accountability, cadence, links, and history. |
 | Charts | `/charts` | Every configured chart, each running its own SQL over the database. |
+
+The Summary includes the active-goal count and up to five recently updated
+active goals, each linking to its detail page. Table and Board are item-only:
+notes and goals never appear in either view.
+
+`/goals` accepts an optional `status` query parameter and lists goals most
+recently updated first. `/goals/{slug}` edits the goal fields and shows work
+connected by an `advances` link plus goal-specific event history. The JSON
+editor is `POST /api/goals/{slug}`; unknown slugs return `404` and invalid
+payloads return `422`.
 
 `/table` takes `status`, `kind`, `label`, `test`, `under`, `q`, and `sort` as
 query parameters. With `q` set, results come from full-text search and the

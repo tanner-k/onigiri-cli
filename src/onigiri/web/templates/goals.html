@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Goals{% endblock %}
+{% block content %}
+  <h1>Goals</h1>
+  <form action="/goals" method="get" class="filters">
+    <label for="goal-status">Status</label>
+    <select id="goal-status" name="status">
+      <option value="">all</option>
+      {% for value in goal_statuses %}
+        <option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+  </form>
+  <ul class="goal-list">
+    {% for goal in goals %}
+      <li>
+        <a href="/goals/{{ goal.slug }}">{{ goal.title }}</a>
+        <span class="label">{{ goal.status }}</span>
+        {% if goal.measure %}<span>{{ goal.measure }}</span>{% endif %}
+        {% if goal.target %}<span>{{ goal.target }}</span>{% endif %}
+        {% if goal.accountability %}<span>{{ goal.accountability }}</span>{% endif %}
+        {% if goal.checkin_cadence %}<span>{{ goal.checkin_cadence }}</span>{% endif %}
+      </li>
+    {% else %}
+      <li class="empty-state">No goals match these filters.</li>
+    {% endfor %}
+  </ul>
+{% endblock %}

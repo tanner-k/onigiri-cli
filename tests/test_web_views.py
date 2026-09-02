@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from onigiri import db, docs, items, labels
+from onigiri import links as links_mod
 from onigiri.web import app as web_app
 
 NOW = "2026-08-03T12:00:00"
@@ -49,10 +50,12 @@ def client(store: sqlite3.Connection) -> TestClient:
     return TestClient(web_app.create_app(), base_url="http://127.0.0.1:8766")
 
 
-def _tree(conn: sqlite3.Connection) -> dict[str, str]:
+def _tree(
+    conn: sqlite3.Connection, *, project_slug: str = "AUTH", title: str = "Auth"
+) -> dict[str, str]:
     """A project → epic → story → two tasks chain, satisfying the hierarchy
     triggers (a task's parent must be a story, not a project directly)."""
-    p = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW).key
+    p = items.create_item(conn, kind="project", title=title, project_slug=project_slug, at=NOW).key
     e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
     s = items.create_item(conn, kind="story", title="Login", parent_key=e, at=NOW).key
     t1 = items.create_item(conn, kind="task", title="Write tests", parent_key=s, at=NOW).key
@@ -100,7 +103,7 @@ def test_label_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get("/table", params={"label": "urgent"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -118,16 +121,17 @@ def test_under_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    other = _tree(store, project_slug="BILL", title="Billing")
     body = client.get("/table", params={"under": k["s"]}).text
-    assert k["t1"] in body and k["t2"] in body and "Loose" not in body
+    assert k["t1"] in body and k["t2"] in body
+    assert other["t1"] not in body
 
 
 def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
     items.update_item(store, k["t1"], status="working", at=NOW)
     items.update_item(store, k["t2"], status="working", at=NOW)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get("/table", params={"status": "working", "label": "urgent"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -164,7 +168,7 @@ def test_q_narrows_by_kind_label_and_under(
     t3 = items.create_item(store, kind="task", title="Implement config", parent_key=s2, at=NOW).key
 
     # The matching task: under k["s"], kind=task, has "urgent" label
-    labels.attach(store, k["t2"], "urgent")
+    labels.attach(store, k["t2"], "urgent", type_="item")
 
     # Filter by kind: both k["t2"] and t3 are kind=task, so this filter is satisfied for both
     # Now test with a non-matching kind to verify filtering works
@@ -172,10 +176,10 @@ def test_q_narrows_by_kind_label_and_under(
     assert k["t2"] not in body and t3 not in body
 
     # Filter by label: only k["t2"] has "urgent"
-    labels.attach(store, t3, "urgent")
+    labels.attach(store, t3, "urgent", type_="item")
     body = client.get("/table", params={"q": "implement", "label": "urgent"}).text
     # Both have "urgent" now, so both should appear. Let's use a different label for filtering.
-    labels.attach(store, k["t2"], "critical")
+    labels.attach(store, k["t2"], "critical", type_="item")
     body = client.get("/table", params={"q": "implement", "label": "critical"}).text
     assert k["t2"] in body and t3 not in body
 
@@ -209,8 +213,9 @@ def test_an_empty_result_renders_an_empty_state(
 
 
 def test_a_hostile_title_is_escaped(client: TestClient, store: sqlite3.Connection) -> None:
+    k = _tree(store)
     items.create_item(
-        store, kind="task", title="<script>alert(1)</script>", project_slug="XSS", at=NOW
+        store, kind="task", title="<script>alert(1)</script>", parent_key=k["s"], at=NOW
     )
     body = client.get("/table").text
     assert "<script>alert(1)</script>" not in body
@@ -260,7 +265,7 @@ def test_the_item_view_shows_labels(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get(f"/item/{k['t1']}").text
     assert "urgent" in body
 
@@ -291,9 +296,10 @@ def test_an_unknown_item_key_returns_404(
 def test_a_hostile_title_and_body_render_escaped(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
+    k = _tree(store)
     it = items.create_item(
         store, kind="task", title="<script>alert(1)</script>",
-        body="<img src=x onerror=alert(2)>", project_slug="XSS", at=NOW,
+        body="<img src=x onerror=alert(2)>", parent_key=k["s"], at=NOW,
     )
     body = client.get(f"/item/{it.key}").text
     assert "<script>alert(1)</script>" not in body
@@ -349,9 +355,10 @@ def test_the_board_under_filter_scopes_to_a_subtree(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.create_item(store, kind="task", title="Loose", project_slug="INBOX", at=NOW)
+    other = _tree(store, project_slug="BILL", title="Billing")
     body = client.get("/board", params={"under": k["s"]}).text
-    assert k["t1"] in body and "Loose" not in body
+    assert k["t1"] in body
+    assert other["t1"] not in body
 
 
 def test_the_board_with_an_unknown_under_key_returns_200_with_a_message(
@@ -386,7 +393,7 @@ def test_notes_label_filter_narrows_results(
 ) -> None:
     a = docs.create_note(store, title="Labelled", at=NOW)
     docs.create_note(store, title="Unlabelled", at=NOW)
-    labels.attach(store, a.slug, "urgent")
+    labels.attach(store, a.slug, "urgent", type_="note")
     body = client.get("/notes", params={"label": "urgent"}).text
     assert "Labelled" in body
     assert "Unlabelled" not in body
@@ -517,56 +524,34 @@ def test_the_summary_shows_due_items(
     assert k["t2"] not in due_section
 
 
-def test_the_summary_shows_unfiled_items(
+def test_the_summary_has_no_inbox_section(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """An unfiled item's key and title appear inside the unfiled section."""
-    unfiled = items.create_item(
-        store, kind="task", title="Loose task", project_slug="INBOX", at=NOW
-    )
+    docs.create_note(store, title="A note", body="Standalone content", at=NOW)
+    docs.create_goal(store, title="A goal", body="Standalone content", at=NOW)
     body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert unfiled.key in unfiled_section
-    assert "Loose task" in unfiled_section
+    assert "Unfiled" not in body
 
 
-def test_the_summary_shows_unfiled_notes(
+def test_the_summary_shows_compact_recent_active_goals(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
-    """A specific unfiled note's slug and title appear in the unfiled section."""
-    note = docs.create_note(store, title="Loose note", body="Notes without triage", at=NOW)
-    body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert note.slug in unfiled_section
-    assert "Loose note" in unfiled_section
-
-
-def test_the_summary_shows_unfiled_goals(
-    client: TestClient, store: sqlite3.Connection
-) -> None:
-    """A specific unfiled goal's slug and title appear in the unfiled section."""
-    goal = docs.create_goal(store, title="Loose goal", body="Goals without triage", at=NOW)
-    body = client.get("/").text
-    unfiled_section = body.split('class="unfiled-section"')[1].split("</section>")[0]
-    assert goal.slug in unfiled_section
-    assert "Loose goal" in unfiled_section
-
-
-def test_the_summary_shows_goals_with_advances_links(
-    client: TestClient, store: sqlite3.Connection
-) -> None:
-    """Goals appear with their advancing epics resolved."""
-    from onigiri import links as links_mod
-
-    k = _tree(store)
-    goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
-    # Create a link: epic advances goal
-    links_mod.create_link(store, k["e"], "advances", goal.slug, at=NOW)
+    """Summary keeps only the five newest active goals and links to details."""
+    goals = [
+        docs.create_goal(store, title=f"Goal {number}", at=f"2026-08-{number:02d}T12:00:00")
+        for number in range(1, 7)
+    ]
+    closed = docs.create_goal(store, title="Closed goal", at="2026-08-08T12:00:00")
+    docs.update_goal(store, closed.slug, status="met", at="2026-08-09T12:00:00")
 
     body = client.get("/").text
-    assert goal.slug in body
-    # The epic key should appear in the context of goals
-    assert k["e"] in body
+    section = body.split('class="active-goals-section"')[1].split("</section>")[0]
+    assert "Active goals (6)" in section
+    assert f'href="/goals/{goals[-1].slug}"' in section
+    assert f'href="/goals/{goals[1].slug}"' in section
+    assert goals[0].title not in section
+    assert closed.title not in section
+    assert 'href="/goals">View all goals</a>' in section
 
 
 def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
@@ -576,20 +561,15 @@ def test_the_summary_never_links_a_goal_to_a_nonexistent_route(
     no `/notes/{slug}` route for a goal slug — `docs.get_note` would 404 on
     it. A goal's slug, status, and title must still render, just not as a
     link to a route that does not exist."""
-    from onigiri import links as links_mod
-
-    k = _tree(store)
-    unfiled_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
+    standalone_goal = docs.create_goal(store, title="Loose goal", body="", at=NOW)
     linked_goal = docs.create_goal(store, title="Auth complete", body="", at=NOW)
-    links_mod.create_link(store, k["e"], "advances", linked_goal.slug, at=NOW)
 
     body = client.get("/").text
-    assert f'href="/notes/{unfiled_goal.slug}"' not in body
+    assert f'href="/notes/{standalone_goal.slug}"' not in body
     assert f'href="/notes/{linked_goal.slug}"' not in body
-    # The goal still renders — slug, title, status — just not as a link.
-    assert unfiled_goal.slug in body
+    # Goals render through their own detail route.
+    assert f'href="/goals/{linked_goal.slug}"' in body
     assert linked_goal.slug in body
-    assert "Loose goal" in body
     assert "Auth complete" in body
     assert "active" in body  # docs.create_goal's default status
 
@@ -618,3 +598,121 @@ def test_the_summary_renders_with_empty_store(
     assert body  # Response is not empty
     # Should still have nav and structure
     assert "<nav" in body or "Summary" in body
+
+
+def test_global_navigation_orders_goals_between_notes_and_charts(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    body = client.get("/").text
+    links = [
+        'href="/">Summary',
+        'href="/table">Table',
+        'href="/board">Board',
+        'href="/notes">Notes',
+        'href="/goals">Goals',
+        'href="/charts">Charts',
+    ]
+    assert [body.index(link) for link in links] == sorted(body.index(link) for link in links)
+
+
+def test_goals_list_renders_and_filters_by_status(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    active = docs.create_goal(store, title="Ship v1", at=NOW)
+    met = docs.create_goal(store, title="Launch v1", at=NOW)
+    docs.update_goal(store, met.slug, status="met", at="2026-08-04T12:00:00")
+
+    body = client.get("/goals").text
+    assert active.title in body and met.title in body
+    all_goals = client.get("/goals", params={"status": ""})
+    assert all_goals.status_code == 200
+    assert active.title in all_goals.text and met.title in all_goals.text
+    assert client.get("/goals", params={"status": "bogus"}).status_code == 422
+    body = client.get("/goals", params={"status": "met"}).text
+    assert met.title in body and active.title not in body
+
+
+def test_goals_list_uses_visible_status_filter_and_optional_metadata(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    detailed = docs.create_goal(
+        store,
+        title="Detailed",
+        measure="Revenue",
+        target="$1m",
+        accountability="Pat",
+        checkin_cadence="weekly",
+        at=NOW,
+    )
+    plain = docs.create_goal(store, title="Plain", at=NOW)
+
+    body = client.get("/goals").text
+    assert '<label for="goal-status">Status</label>' in body
+    assert '<select id="goal-status" name="status">' in body
+    assert '<option value="">all</option>' in body
+    assert 'value="active"' in body and 'value="met"' in body
+    assert 'class="goal-list"' in body
+    assert f'href="/goals/{detailed.slug}"' in body
+    assert "Revenue" in body and "$1m" in body and "Pat" in body and "weekly" in body
+    plain_row = body.split(f'href="/goals/{plain.slug}"')[1].split("</li>")[0]
+    assert "Revenue" not in plain_row and "Pat" not in plain_row
+
+
+def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    work = _tree(store)
+    goal = docs.create_goal(
+        store,
+        title="Shared",
+        body="Outcome body",
+        measure="Revenue",
+        target="$1m",
+        accountability="Pat",
+        checkin_cadence="weekly",
+        at=NOW,
+    )
+    note = docs.create_note(store, title="Shared", body="Old note", at=NOW)
+    docs.update_goal(store, goal.slug, status="met", actor="agent:goal", at="2026-08-04T12:00:00")
+    docs.update_note(store, note.slug, body="New note", actor="note-actor", at="2026-08-05T12:00:00")
+    other_work = _tree(store, project_slug="OTHER", title="Other")
+    links_mod.create_link(
+        store, work["e"], "advances", goal.slug,
+        src_type="item", dst_type="goal", at=NOW,
+    )
+    links_mod.create_link(
+        store, goal.slug, "advances", work["e"],
+        src_type="goal", dst_type="item", at=NOW,
+    )
+    links_mod.create_link(
+        store, other_work["e"], "advances", note.slug,
+        src_type="item", dst_type="note", at=NOW,
+    )
+
+    body = client.get(f"/goals/{goal.slug}").text
+    for value in (goal.title, "Outcome body", "Revenue", "$1m", "Pat", "weekly", "met"):
+        assert value in body
+    assert f'<form class="goal-editor" data-slug="{goal.slug}">' in body
+    for name, label in (
+        ("title", "Title"),
+        ("body", "Body"),
+        ("status", "Status"),
+        ("measure", "Measure"),
+        ("target", "Target"),
+        ("accountability", "Accountability"),
+        ("checkin_cadence", "Check-in cadence"),
+    ):
+        assert f'name="{name}"' in body
+        assert f">{label}</label>" in body
+    assert "Save goal" in body
+    assert body.count(f'href="/item/{work["e"]}"') == 1
+    assert f'href="/item/{other_work["e"]}"' not in body
+    assert '<div class="table-scroll">' in body
+    assert 'class="actor actor-agent"' in body
+    assert "note-actor" not in body
+
+
+def test_an_unknown_goal_slug_returns_404(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    assert client.get("/goals/nope").status_code == 404

@@ -10,9 +10,14 @@ from onigiri import db, ics, items
 
 
 def _due(conn: sqlite3.Connection, title: str, due: str | None) -> str:
-    """One unfiled task, which is the shortest path to an item with a due date."""
+    """One valid rooted task with a due date."""
+    project = items.get_item(conn, "CAL")
+    if project is None:
+        project = items.create_item(conn, kind="project", title="Calendar", project_slug="CAL")
+    epic = items.create_item(conn, kind="epic", title="Schedule", parent_key=project.key)
+    story = items.create_item(conn, kind="story", title=title, parent_key=epic.key)
     return items.create_item(
-        conn, kind="task", title=title, project_slug="CAL", due=due,
+        conn, kind="task", title=title, parent_key=story.key, due=due,
         at="2026-08-04T09:00:00",
     ).key
 

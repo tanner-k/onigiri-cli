@@ -84,21 +84,6 @@ def test_next_returns_none_when_empty(conn: sqlite3.Connection) -> None:
     assert query.next_item(conn) is None
 
 
-def test_unfiled_collects_all_three_types(conn: sqlite3.Connection) -> None:
-    _tree(conn)
-    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX", at=NOW)
-    docs.create_note(conn, title="Thought", at=NOW)
-    docs.create_goal(conn, title="Ship", at=NOW)
-    out = query.unfiled(conn)
-    assert len(out["items"]) == 1 and len(out["notes"]) == 1 and len(out["goals"]) == 1
-
-
-def test_unfiled_excludes_triaged(conn: sqlite3.Connection) -> None:
-    n = docs.create_note(conn, title="Thought", at=NOW)
-    docs.mark_triaged(conn, "note", n.slug, at=NOW)
-    assert query.unfiled(conn)["notes"] == []
-
-
 def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> None:
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
     epic = items.create_item(conn, kind="epic", title="v1", parent_key="AUTH").key
@@ -118,5 +103,28 @@ def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> No
 def test_done_on_ignores_items_that_were_never_closed(
     conn: sqlite3.Connection,
 ) -> None:
-    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX")
+    _tree(conn)
     assert query.list_items(conn, done_on="2026-08-04") == []
+
+
+def test_list_goals_filters_orders_and_limits(conn: sqlite3.Connection) -> None:
+    older = docs.create_goal(conn, title="Zebra", at="2026-08-01T12:00:00")
+    first = docs.create_goal(conn, title="Alpha", at="2026-08-03T12:00:00")
+    second = docs.create_goal(conn, title="Beta", at="2026-08-03T12:00:00")
+    docs.update_goal(conn, older.slug, status="met", at="2026-08-04T12:00:00")
+
+    assert [goal.slug for goal in query.list_goals(conn)] == [
+        older.slug,
+        first.slug,
+        second.slug,
+    ]
+    assert [goal.slug for goal in query.list_goals(conn, status="active", limit=1)] == [
+        first.slug
+    ]
+
+
+def test_goal_count_is_not_capped(conn: sqlite3.Connection) -> None:
+    for number in range(201):
+        docs.create_goal(conn, title=f"Goal {number}", at=NOW)
+
+    assert query.goal_count(conn, status="active") == 201

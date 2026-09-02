@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
+from pydantic import BeforeValidator
 
 from onigiri import brief, config, docs, events, links as links_mod
 from onigiri import items as items_mod
 from onigiri import labels, query, search
-from onigiri.models import Goal, Item, Label
+from onigiri.models import Item, Label
 from onigiri.web import charts
 from onigiri.web.app import get_conn, templates
 
@@ -28,10 +29,9 @@ router = APIRouter()
 
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
-    """The summary page: executive view with projects, red items, due items, and unfiled.
+    """The summary page: executive view with projects, red items, and due items.
 
-    Shows every project with rollup counts by status, what is red, what is due,
-    and what is unfiled across items, notes, and goals.
+    Shows every project with rollup counts by status, what is red, and what is due.
     """
     # Gather all projects with their item counts. status_counts is not capped
     # at list_items' 200-row limit — a rollup has to answer the real total.
@@ -40,33 +40,8 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
         p.key: query.status_counts(conn, under=p.key) for p in projects
     }
 
-    # Get the brief: due, red, working, and unfiled counts
+    # Get the brief: due, red, and working items.
     brief_data = brief.build_brief(conn)
-
-    # Get unfiled items, notes, goals
-    unfiled_data = query.unfiled(conn)
-
-    # Get goals with their advancing epics (both triaged and unfiled)
-    # ponytail: one query per goal to find advancing epics. At typical goal counts
-    # this is not an N+1 (usually < 10 goals); if a vault grows to 100+ goals,
-    # batch this into a single query that joins link → epic.
-    goals: list[tuple[Goal, list[Item]]] = []
-    # Only show goals that either have advancing epics or are triaged
-    for goal in query.all_goals(conn):
-        goal_links = links_mod.links_for(conn, goal.slug, predicate="advances")
-        advancing_epics: list[Item] = []
-        for link in goal_links:
-            # The link points from epic to goal, so src is the epic
-            if link.src_type == "item":
-                epic = query.item_by_id(conn, link.src_id)
-                if epic is not None:
-                    advancing_epics.append(epic)
-        # Only include goals that have advancing epics (goals with links section)
-        if advancing_epics:
-            goals.append((goal, advancing_epics))
-
-    # Collect goal slugs that have advancing epics (to avoid showing them twice)
-    goal_slugs_with_links = {goal.slug for goal, _ in goals}
 
     return templates.TemplateResponse(
         request, "summary.html",
@@ -76,12 +51,65 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
-            "unfiled_items": unfiled_data["items"],
-            "unfiled_notes": unfiled_data["notes"],
-            "unfiled_goals": unfiled_data["goals"],
-            "goal_slugs_with_links": goal_slugs_with_links,
-            "goals": goals,
+            "active_goals": query.list_goals(conn, status="active", limit=5),
+            "active_goal_count": query.goal_count(conn, status="active"),
             "statuses": query.STATUSES,
+        },
+    )
+
+
+@router.get("/goals", response_class=HTMLResponse)
+def goals_list(
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+    status: Annotated[
+        Literal[docs.GOAL_STATUSES] | None,
+        BeforeValidator(lambda value: None if value == "" else value),
+    ] = None,
+) -> HTMLResponse:
+    """Every goal, optionally narrowed to one outcome status."""
+    return templates.TemplateResponse(
+        request,
+        "goals.html",
+        {
+            "goals": query.list_goals(conn, status=status),
+            "goal_statuses": docs.GOAL_STATUSES,
+            "status": status,
+        },
+    )
+
+
+@router.get("/goals/{slug}", response_class=HTMLResponse)
+def goal_view(
+    request: Request, slug: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    """One goal, the work advancing it, and its isolated event history."""
+    goal = docs.get_goal(conn, slug)
+    if goal is None:
+        return templates.TemplateResponse(
+            request, "404.html", {"key": slug}, status_code=404
+        )
+
+    advancing: list[Item] = []
+    seen_ids: set[int] = set()
+    for link in links_mod.links_for(
+        conn, slug, type_="goal", predicate="advances"
+    ):
+        for type_, item_id in ((link.src_type, link.src_id), (link.dst_type, link.dst_id)):
+            if type_ == "item" and item_id not in seen_ids:
+                item = query.item_by_id(conn, item_id)
+                if item is not None:
+                    advancing.append(item)
+                    seen_ids.add(item.id)
+
+    return templates.TemplateResponse(
+        request,
+        "goal.html",
+        {
+            "goal": goal,
+            "goal_statuses": docs.GOAL_STATUSES,
+            "advancing": advancing,
+            "history": events.for_goal(conn, slug),
         },
     )
 

@@ -17,7 +17,7 @@ Repo ──< Item ──< Item          repo_id (nullable FK), parent_id (self F
 Note     │   Goal               standalone, slug-addressed
   └──────┴────┘
        Link                     (src_type, src_id) → (dst_type, dst_id), polymorphic
-       Event                    append-only log, addressed by item.key / note.slug
+       Event                    append-only log, addressed by item.key / note.slug / goal.slug
 
 Label ──< item_label >── Item   real FKs, CASCADE both ways
       ──< note_label >── Note
@@ -63,7 +63,7 @@ separated by `kind`.
 | `id` | `int` | Rowid. Internal; not stable-facing. |
 | `key` | `str` | **Unique, immutable, never reused.** The public handle: `AUTH`, `AUTH-3`. Projects get the bare slug; everything else gets `<PROJECT>-<n>`. `n` is one past the highest ever issued *including retired keys in the event log* — reissuing would silently reattach old history to a new item. |
 | `kind` | `str` | `project` \| `epic` \| `story` \| `task`. Enforced by CHECK plus a hierarchy trigger (below). |
-| `parent_id` | `int \| None` | Self-FK, `ON DELETE CASCADE`. NULL for a project, or for an **unfiled** task awaiting triage. |
+| `parent_id` | `int \| None` | Self-FK, `ON DELETE CASCADE`. NULL only for a project; every other item has the parent required by the hierarchy. |
 | `path` | `str` | Materialized `/`-joined key chain from the root: `AUTH/AUTH-2/AUTH-3`. Denormalized — a move rewrites the whole subtree. Subtree queries are `path LIKE ? \|\| '/%'`; depth is the `/` count. |
 | `repo_id` | `int \| None` | The repo whose `.onigiri.toml` supplies the test command. Usually attached at the project; targets are written on tasks. |
 | `title` | `str` | One line. Indexed in `item_fts`. |
@@ -90,10 +90,9 @@ application code, so no writer can route around it:
 | `project` | none (must be NULL) |
 | `epic` | a `project` |
 | `story` | an `epic` |
-| `task` | a `story`, **or** NULL (unfiled) |
+| `task` | a `story` |
 
-`task` is the only kind allowed both a parent and no parent. That NULL is the
-inbox: `oni triage` lists exactly these.
+Every project-work item is filed in the hierarchy when it is created.
 
 ### The done gate
 
@@ -126,7 +125,6 @@ and no test.
 | `title` | `str` | One line. FTS-indexed. |
 | `body` | `str` | Free text, defaults `''`. FTS-indexed. |
 | `kind` | `str \| None` | Free-form: `idea`, `spec`, `decision`, `reference`, `log`. Unconstrained by design — notes are a scratch surface. |
-| `triaged_at` | `str \| None` | NULL means unfiled and it shows up in `oni triage`. Stamping it is the only thing "filing" a note means. |
 | `created_at` / `updated_at` | `str` | As on `Item`. |
 
 `oni brief` and `oni digest` write a note *before* they push a notification, so a
@@ -148,7 +146,8 @@ scheduled, positioned, or tested.
 | `measure` | `str \| None` | *How* progress is judged: "p95 latency", "weekly active repos". Prose, not a computed metric — nothing reads it. |
 | `target` | `str \| None` | The value that counts as met: "< 200ms". Unrelated to `Item.test_target`; they share a word, nothing else. |
 | `status` | `str` | `active` \| `met` \| `missed` \| `abandoned`. A separate vocabulary from item status on purpose — a goal is never "working". |
-| `triaged_at` | `str \| None` | Same inbox semantics as on `Note`. |
+| `accountability` | `str \| None` | Who or what provides accountability and how. Whitespace-only values normalize to NULL. |
+| `checkin_cadence` | `str \| None` | Intended check-in schedule, such as `weekly`. Whitespace-only values normalize to NULL. |
 | `created_at` / `updated_at` | `str` | As on `Item`. |
 
 **Relates to:** items, via a `Link` with predicate `advances`. That is the whole
@@ -220,10 +219,9 @@ everywhere it was used.
 **Only items and notes take labels.** A goal is an outcome reached through
 `link`, not a thing you tag — `labels.attach` refuses a goal slug explicitly.
 
-Watch the resolution hazard: slugs are unique only *within* a table, so a note
-and a goal can share one. `links.resolve` checks goals before notes, so passing a
-bare identifier can return the goal and refuse a perfectly labellable note. Pass
-`type_` when you already know it.
+Slugs are unique only *within* a table, so a note and a goal can share one.
+Label service calls therefore require an explicit item or note `type_`; the CLI
+accepts `item:KEY` and `note:slug` and rejects ambiguous bare references.
 
 An attach or detach writes one event with `field="label"` and `new="+name"` or
 `"-name"` — not a field diff, because a label is set membership rather than a
@@ -242,14 +240,15 @@ not at all. Never updated, never deleted.
 | `id` | `int` | Rowid. Also the tie-breaker within one timestamp — events in a single transaction share a `ts`. |
 | `ts` | `str` | When. Indexed alone and with `item_key`. |
 | `item_key` | `str \| None` | The item's **key**, not id. Deliberate: the log survives the row's deletion, and this is what makes key reuse dangerous. |
-| `note_slug` | `str \| None` | The note's slug — **and a goal's slug too.** `docs.create_goal`/`update_goal` write goal events through this column, so a slug here may name either. Disambiguate by looking it up. |
+| `note_slug` | `str \| None` | The note's slug. |
+| `goal_slug` | `str \| None` | The goal's slug, kept separate so goal history remains unambiguous when slugs overlap. |
 | `field` | `str` | What changed. Either a column name (`status`, `title`, `test_status`, …) or a pseudo-field (below). |
 | `old` | `str \| None` | Prior value, stringified. NULL on creation and on pseudo-fields with no prior state. |
 | `new` | `str \| None` | New value, stringified. |
 | `actor` | `str` | `human` or `agent:<name>`. Pure telemetry — nothing authorizes on it — but it is how human-vs-agent throughput is derived. Always pass `--actor agent:<name>` on agent mutations. |
 
-Exactly one of `item_key` / `note_slug` is required; `record()` rejects a row
-with neither.
+Exactly one of `item_key` / `note_slug` / `goal_slug` is required. The database
+CHECK and `record()` reject rows with zero or multiple addresses.
 
 ### Pseudo-fields
 

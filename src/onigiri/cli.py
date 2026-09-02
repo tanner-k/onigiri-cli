@@ -18,8 +18,8 @@ import sys
 from typing import Any
 
 from onigiri import (
-    agents, brief, capture, ci, config, db, docs, export, ics, items, junit, keys,
-    labels, links, query, repos, runner, search, transcribe,
+    agents, brief, ci, config, db, docs, export, ics, items, junit, keys, labels,
+    links, query, repos, runner, search,
 )
 from onigiri.models import Item, Repo
 
@@ -62,6 +62,36 @@ def _day_start(date: str | None) -> str | None:
         return None
     datetime.date.fromisoformat(date)
     return f"{date}T00:00:00"
+
+
+def _record_ref(conn: sqlite3.Connection, ref: str) -> tuple[str, str]:
+    """Resolve ``type:identifier`` or an unambiguous legacy identifier."""
+    type_, separator, ident = ref.partition(":")
+    if separator:
+        if type_ not in links.RECORD_TYPES:
+            raise ValueError(
+                f"unknown record type {type_!r}; use item:, note:, or goal:"
+            )
+        if not ident:
+            raise ValueError(f"empty identifier in record reference {ref!r}")
+        links.resolve(conn, ident, type_=type_)
+        return type_, ident
+
+    matches = []
+    for candidate in links.RECORD_TYPES:
+        try:
+            links.resolve(conn, ref, type_=candidate)
+        except KeyError:
+            continue
+        matches.append(candidate)
+    if not matches:
+        raise KeyError(f"no item, note, or goal with identifier {ref!r}")
+    if len(matches) > 1:
+        typed = ", ".join(f"{candidate}:{ref}" for candidate in matches)
+        raise ValueError(
+            f"ambiguous record reference {ref!r}; use a typed reference: {typed}"
+        )
+    return matches[0], ref
 
 
 def _check_target(
@@ -184,6 +214,18 @@ def _build_parser() -> argparse.ArgumentParser:
     gn.add_argument("--body", default="")
     gn.add_argument("--measure")
     gn.add_argument("--target")
+    gn.add_argument("--accountability")
+    gn.add_argument("--checkin-cadence")
+    gs = goal.add_parser("set", parents=[common])
+    gs.add_argument("slug")
+    gs.add_argument("--title", default=argparse.SUPPRESS)
+    gs.add_argument("--body", default=argparse.SUPPRESS)
+    gs.add_argument("--measure", default=argparse.SUPPRESS)
+    gs.add_argument("--target", default=argparse.SUPPRESS)
+    gs.add_argument("--status", choices=docs.GOAL_STATUSES,
+                    default=argparse.SUPPRESS)
+    gs.add_argument("--accountability", default=argparse.SUPPRESS)
+    gs.add_argument("--checkin-cadence", default=argparse.SUPPRESS)
 
     ln = sub.add_parser("link", parents=[common], help="link two records")
     ln.add_argument("src")
@@ -237,16 +279,6 @@ def _build_parser() -> argparse.ArgumentParser:
     ia.add_argument("--log-dir", dest="log_dir",
                     help="agent log destination; defaults to $ONIGIRI_HOME/logs")
 
-    sub.add_parser("triage", parents=[common], help="everything unfiled")
-
-    cap = sub.add_parser(
-        "capture", parents=[common],
-        help="voice memo to unfiled rows; records from the mic with no FILE")
-    cap.add_argument("file", nargs="?", help="audio file; omit to record")
-
-    sub.add_parser("doctor", parents=[common],
-                   help="what is installed, what is missing")
-
     # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
     # the default None, present-without-a-value gives the const "", and "" means
     # "use the default path". Two flags instead of four. `--md` follows the same
@@ -268,66 +300,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _doctor(as_json: bool) -> int:
-    """Report what a voice capture would need and whether it is here."""
-    settings = config.load()
-    voice = settings.voice
-    resolved = transcribe.available(voice.transcribe)
-    recorder = transcribe.available(voice.record)
-    known = voice.backend in transcribe.READERS
-    report = {
-        "home": str(config.home()),
-        "database": str(config.db_path()),
-        "config": str(config.config_path()),
-        "transcribe": {
-            "backend": voice.backend,
-            "known": known,
-            "command": voice.transcribe,
-            "path": resolved,
-            "available": resolved is not None,
-        },
-        "record": {
-            "command": voice.record,
-            "path": recorder,
-            "available": recorder is not None,
-        },
-    }
-    if as_json:
-        _emit(report, True, "")
-    else:
-        for label, block in (("transcribe", report["transcribe"]),
-                             ("record", report["record"])):
-            mark = "ok " if block["available"] else "MISSING"
-            print(f"{mark} {label}: {block['path'] or block['command']}")
-        if not known:
-            print(f"MISSING backend: {voice.backend!r} is not a known reader")
-    return 0 if (known and report["transcribe"]["available"]) else 1
-
-
-def _capture(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
-    voice = config.load().voice
-    if args.file:
-        audio = pathlib.Path(args.file)
-    else:
-        stamp = keys.now().replace(":", "-")
-        audio = capture.record(
-            config.home() / "inbox" / f"{stamp}.wav", voice=voice)
-    result = capture.capture(
-        conn, audio, voice=voice, actor=args.actor,
-        transcriber=transcribe.transcribe,
-    )
-    _emit(
-        _d(result),
-        args.json,
-        f"{result.kind}: {len(result.item_keys)} item(s), note {result.note_slug}",
-    )
-    return 0
-
-
 def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     match args.cmd:
         case "add":
+            items.require_parent_key(
+                args.kind, args.parent, message_suffix="; pass --parent"
+            )
             warning = None
             repo_row = repos.require_repo(conn, args.repo) if args.repo else None
             if args.test:
@@ -407,19 +386,41 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                                  kind=args.kind, actor=args.actor)
             _emit(_d(n), j, f"{n.slug}  {n.title}")
         case "goal":
-            g = docs.create_goal(conn, title=args.title, body=args.body,
-                                 measure=args.measure, target=args.target,
-                                 actor=args.actor)
+            if args.sub == "new":
+                g = docs.create_goal(
+                    conn, title=args.title, body=args.body, measure=args.measure,
+                    target=args.target, accountability=args.accountability,
+                    checkin_cadence=args.checkin_cadence, actor=args.actor,
+                )
+            else:
+                changes = {
+                    field: getattr(args, field)
+                    for field in (
+                        "title", "body", "status", "measure", "target",
+                        "accountability", "checkin_cadence",
+                    )
+                    if hasattr(args, field)
+                }
+                g = docs.update_goal(conn, args.slug, actor=args.actor, **changes)
             _emit(_d(g), j, f"{g.slug}  {g.title}")
         case "link":
-            link = links.create_link(conn, args.src, args.predicate, args.dst)
+            src_type, src_ident = _record_ref(conn, args.src)
+            dst_type, dst_ident = _record_ref(conn, args.dst)
+            link = links.create_link(
+                conn, src_ident, args.predicate, dst_ident,
+                src_type=src_type, dst_type=dst_type,
+            )
             _emit(_d(link), j, f"{args.src} {args.predicate} {args.dst}")
         case "links":
-            found = links.links_for(conn, args.ident, predicate=args.predicate)
+            type_, ident = _record_ref(conn, args.ident)
+            found = links.links_for(
+                conn, ident, type_=type_, predicate=args.predicate
+            )
             _emit(_d(found), j,
                   "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
                             f"{x.dst_type}:{x.dst_id}" for x in found))
         case "label":
+            type_, ident = _record_ref(conn, args.ident)
             for change in args.changes:
                 if change.startswith("--"):
                     raise ValueError(
@@ -428,13 +429,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                         f" read as a +name or -name change"
                     )
                 if change.startswith("+"):
-                    labels.attach(conn, args.ident, change[1:], actor=args.actor)
+                    labels.attach(
+                        conn, ident, change[1:], type_=type_, actor=args.actor
+                    )
                 elif change.startswith("-"):
-                    labels.detach(conn, args.ident, change[1:], actor=args.actor)
+                    labels.detach(
+                        conn, ident, change[1:], type_=type_, actor=args.actor
+                    )
                 else:
                     raise ValueError(
                         f"{change!r}: each change must start with + or -")
-            current = labels.for_ident(conn, args.ident)
+            current = labels.for_ident(conn, ident, type_=type_)
             _emit(_d(current), j,
                   f"{args.ident}: {' '.join(lb.name for lb in current) or '(none)'}")
             return 0
@@ -548,14 +553,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     f"# {path}\n{data.decode('utf-8')}" for path, data in planned
                 )
                 _emit(paths, j, rendered)
-        case "triage":
-            out = query.unfiled(conn)
-            _emit(_d(out), j,
-                  "\n".join([
-                      *(f"item  {i.key:<12} {i.title}" for i in out["items"]),
-                      *(f"note  {n.slug:<12} {n.title}" for n in out["notes"]),
-                      *(f"goal  {g.slug:<12} {g.title}" for g in out["goals"]),
-                  ]))
         case "export":
             # One subcommand, two independent projections: --md and --ics are
             # each optional and may be given together.
@@ -581,10 +578,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             if args.ics is not None:
                 written.append(str(ics.write(conn, args.ics or None)))
             _emit(written, j, "\n".join(written))
-        case "capture":
-            return _capture(args, conn)
-        case "doctor":
-            return _doctor(args.json)
         case "serve-ics":
             port = args.port if args.port is not None else config.load().ics_port
             server = ics.serve(db_path=config.db_path(), port=port)
@@ -633,8 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     # a broken install's missing schema.sql — into a misleading "user error".
     except (KeyError, ValueError, sqlite3.IntegrityError,
             repos.ConfigError, items.DoneGateError, junit.JUnitError,
-            export.ExportError, capture.CaptureError,
-            transcribe.TranscribeError, labels.LabelError) as exc:
+            export.ExportError, labels.LabelError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     finally:

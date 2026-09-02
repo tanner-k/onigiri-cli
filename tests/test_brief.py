@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import brief, config, db, docs, items, notify
+from onigiri import brief, config, db, docs, events, items, notify
 
 
 def _seed(conn: sqlite3.Connection) -> None:
@@ -87,17 +87,6 @@ def test_red_tests_are_listed_and_closed_ones_are_not(
     assert [i.key for i in result.red] == ["AUTH-3"]
 
 
-def test_unfiled_counts_cover_all_three_types(conn: sqlite3.Connection) -> None:
-    items.create_item(conn, kind="task", title="Loose task", project_slug="INBOX")
-    docs.create_note(conn, title="Loose note")
-    docs.create_goal(conn, title="Loose goal")
-    result = brief.build_brief(conn, at="2026-08-04T07:00:00")
-    assert result.unfiled_items == 1
-    assert result.unfiled_notes == 1
-    assert result.unfiled_goals == 1
-    assert result.unfiled_total == 3
-
-
 def test_brief_is_frozen(conn: sqlite3.Connection) -> None:
     result = brief.build_brief(conn, at="2026-08-04T07:00:00")
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -112,7 +101,7 @@ def test_render_names_every_section_even_when_empty(
     assert "Due (0)" in text
     assert "In progress (0)" in text
     assert "Red tests (0)" in text
-    assert "Unfiled: 0 items, 0 notes, 0 goals" in text
+    assert "Unfiled" not in text
     assert "none" in text
 
 
@@ -309,24 +298,30 @@ def test_a_successful_push_does_not_need_attention(conn: sqlite3.Connection) -> 
 
 
 def test_activity_splits_human_from_agent(conn: sqlite3.Connection) -> None:
-    items.create_item(
-        conn, kind="task", title="Mine", project_slug="INBOX", at="2026-08-04T09:00:00"
-    )
-    items.create_item(
-        conn, kind="task", title="Theirs", project_slug="INBOX",
-        actor="agent:claude", at="2026-08-04T10:00:00",
-    )
+    docs.create_note(conn, title="Mine", at="2026-08-04T09:00:00")
+    docs.create_note(conn, title="Theirs", actor="agent:claude", at="2026-08-04T10:00:00")
     result = brief.build_digest(conn, at="2026-08-04T18:00:00")
     assert (result.human_events, result.agent_events) == (1, 1)
     assert result.total_events == 2
 
 
 def test_activity_counts_only_that_day(conn: sqlite3.Connection) -> None:
-    items.create_item(
-        conn, kind="task", title="Old", project_slug="INBOX", at="2026-08-03T09:00:00"
-    )
+    docs.create_note(conn, title="Old", at="2026-08-03T09:00:00")
     result = brief.build_digest(conn, at="2026-08-04T18:00:00")
     assert result.total_events == 0
+
+
+def test_digest_identifies_attention_events_on_goals(conn: sqlite3.Connection) -> None:
+    goal = docs.create_goal(conn, title="Ship", at="2026-08-04T09:00:00")
+    events.record(
+        conn, field="push", new="failed", goal_slug=goal.slug,
+        at="2026-08-04T10:00:00",
+    )
+    conn.commit()
+
+    text = brief.render_digest(brief.build_digest(conn, at="2026-08-04T18:00:00"))
+
+    assert goal.slug in text
 
 
 def test_render_digest_names_every_section_even_when_empty(

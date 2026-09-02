@@ -30,9 +30,32 @@ def test_record_accepts_agent_actor(conn: sqlite3.Connection) -> None:
     assert conn.execute("SELECT actor FROM event").fetchone()[0] == "agent:claude"
 
 
-def test_record_requires_a_subject(conn: sqlite3.Connection) -> None:
-    with pytest.raises(ValueError, match="item_key or note_slug"):
-        events.record(conn, field="created", new="task", at=NOW)
+@pytest.mark.parametrize(
+    ("item_key", "note_slug", "goal_slug"),
+    [
+        (None, None, None),
+        ("AUTH-1", "note", None),
+        ("AUTH-1", None, "goal"),
+        (None, "note", "goal"),
+        ("AUTH-1", "note", "goal"),
+    ],
+)
+def test_record_requires_exactly_one_address(
+    conn: sqlite3.Connection,
+    item_key: str | None,
+    note_slug: str | None,
+    goal_slug: str | None,
+) -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        events.record(
+            conn,
+            field="created",
+            new="task",
+            item_key=item_key,
+            note_slug=note_slug,
+            goal_slug=goal_slug,
+            at=NOW,
+        )
 
 
 def test_record_does_not_commit(conn: sqlite3.Connection) -> None:
@@ -66,3 +89,20 @@ def test_for_item_respects_limit(conn: sqlite3.Connection) -> None:
                        at=f"2026-08-0{i + 1}T00:00:00")
     got = [e.field for e in events.for_item(conn, "K", limit=2)]
     assert got == ["f2", "f1"]
+
+
+def test_for_goal_orders_newest_first_respects_limit_and_ignores_other_goals(
+    conn: sqlite3.Connection,
+) -> None:
+    events.record(conn, field="a", new="1", goal_slug="goal", at=NOW)
+    events.record(conn, field="b", new="2", goal_slug="goal", at=NOW)
+    events.record(
+        conn, field="other", new="x", goal_slug="other", at="2026-08-05T00:00:00"
+    )
+    events.record(
+        conn, field="c", new="3", goal_slug="goal", at="2026-08-04T00:00:00"
+    )
+
+    got = [event.field for event in events.for_goal(conn, "goal", limit=2)]
+
+    assert got == ["c", "b"]

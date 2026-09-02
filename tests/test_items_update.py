@@ -104,10 +104,16 @@ def test_move_rejects_an_invalid_new_parent(conn: sqlite3.Connection) -> None:
         items.move_item(conn, s, p, at=LATER)
 
 
-def test_move_to_none_unfiles_a_task(conn: sqlite3.Connection) -> None:
+def test_move_to_none_rejects_a_task_without_changing_it(conn: sqlite3.Connection) -> None:
     _, _, _, t = _chain(conn)
-    out = items.move_item(conn, t, None, at=LATER)
-    assert (out.parent_id, out.path) == (None, t)
+    before = items.require_item(conn, t)
+    event_count = conn.execute("SELECT COUNT(*) FROM event").fetchone()[0]
+
+    with pytest.raises(ValueError, match="task requires a story parent"):
+        items.move_item(conn, t, None, at=LATER)
+
+    assert items.require_item(conn, t) == before
+    assert conn.execute("SELECT COUNT(*) FROM event").fetchone()[0] == event_count
 
 
 def test_move_rejects_making_an_item_its_own_ancestor(conn: sqlite3.Connection) -> None:

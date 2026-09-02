@@ -1,4 +1,4 @@
-"""The morning brief: what is due, what is moving, what is red, what is unfiled.
+"""The morning brief: what is due, what is moving, and what is red.
 
 A brief is a ``note`` row before it is a notification. ``publish`` commits the
 row first and pushes second, so a dead ntfy server costs you a phone alert and
@@ -35,14 +35,6 @@ class Brief:
     due: tuple[Item, ...]
     working: tuple[Item, ...]
     red: tuple[Item, ...]
-    unfiled_items: int
-    unfiled_notes: int
-    unfiled_goals: int
-
-    @property
-    def unfiled_total(self) -> int:
-        """Everything awaiting triage, across items, notes, and goals."""
-        return self.unfiled_items + self.unfiled_notes + self.unfiled_goals
 
 
 def _open(rows: list[Item]) -> tuple[Item, ...]:
@@ -61,16 +53,12 @@ def build_brief(conn: sqlite3.Connection, *, at: str | None = None) -> Brief:
     """
     ts = at or keys.now()
     day = ts[:10]
-    unfiled = query.unfiled(conn)
     return Brief(
         date=day,
         at=ts,
         due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT)),
         working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT)),
         red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT)),
-        unfiled_items=len(unfiled["items"]),
-        unfiled_notes=len(unfiled["notes"]),
-        unfiled_goals=len(unfiled["goals"]),
     )
 
 
@@ -90,10 +78,6 @@ def render_brief(brief: Brief) -> str:
     lines += _section("Due", brief.due)
     lines += _section("In progress", brief.working)
     lines += _section("Red tests", brief.red)
-    lines.append(
-        f"Unfiled: {brief.unfiled_items} items, "
-        f"{brief.unfiled_notes} notes, {brief.unfiled_goals} goals"
-    )
     return "\n".join(lines)
 
 
@@ -218,7 +202,7 @@ def build_digest(conn: sqlite3.Connection, *, at: str | None = None) -> Digest:
 
 
 def _event_line(event: Event) -> str:
-    subject = event.item_key or event.note_slug or "?"
+    subject = event.item_key or event.note_slug or event.goal_slug or "?"
     return f"  {event.field:<14} {subject:<12} {event.new or ''}"
 
 

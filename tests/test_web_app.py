@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -34,6 +35,34 @@ def test_the_index_renders(client: TestClient) -> None:
 
 def test_static_assets_are_served(client: TestClient) -> None:
     assert client.get("/static/vendor/sortable.min.js").status_code == 200
+
+
+def test_rendered_page_fingerprints_first_party_assets(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A running server must point browsers at changed app assets."""
+    static = tmp_path / "static"
+    static.mkdir()
+    assets = ("app.css", "app.js")
+    for name in assets:
+        (static / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(web_app, "STATIC", static)
+
+    before = client.get("/").text
+    old_versions = {name: (static / name).stat().st_mtime_ns for name in assets}
+    for name, version in old_versions.items():
+        assert f'"/static/{name}?v={version}"' in before
+
+    for name in assets:
+        path = static / name
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1))
+
+    after = client.get("/").text
+    for name, old_version in old_versions.items():
+        new_version = (static / name).stat().st_mtime_ns
+        assert f'"/static/{name}?v={old_version}"' not in after
+        assert f'"/static/{name}?v={new_version}"' in after
 
 
 def test_a_non_loopback_host_header_is_refused(client: TestClient) -> None:
@@ -94,4 +123,5 @@ def test_the_page_shell_references_only_assets_that_exist() -> None:
 
     shell = (module.TEMPLATES / "base.html").read_text(encoding="utf-8")
     for reference in re.findall(r'(?:src|href)="/static/([^"]+)"', shell):
-        assert (module.STATIC / reference).is_file(), f"missing /static/{reference}"
+        path = reference.partition("?")[0]
+        assert (module.STATIC / path).is_file(), f"missing /static/{path}"

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from onigiri import events, links
+from onigiri import events
 from onigiri.models import Label
 
 #: Types a label may attach to. Spec §4.4 defines two join tables; a goal is an
@@ -62,34 +62,25 @@ def create(conn: sqlite3.Connection, name: str, *, color: str | None = None) -> 
 
 
 def _target(
-    conn: sqlite3.Connection, ident: str, type_: str | None = None
+    conn: sqlite3.Connection, ident: str, type_: str
 ) -> tuple[str, int, str, str]:
     """Resolve an identifier to its join table, or refuse.
-
-    ``type_`` skips the guess, and a caller that knows the answer should pass
-    it. Slugs are unique only *within* a table, so a note and a goal can share
-    one — and :func:`links.resolve` checks goals before notes, so it returns
-    the goal and this refuses a note that is perfectly labellable. That is a
-    500 on the notes page, not a hypothetical.
 
     Raises:
         KeyError: nothing of that type has this identifier.
         LabelError: the identifier names a goal, which cannot take labels.
     """
-    if type_ is None:
-        type_, row_id = links.resolve(conn, ident)
-    elif type_ in JOIN_TABLES:
-        row = conn.execute(
-            f"SELECT id FROM {type_} WHERE {IDENT_COLUMNS[type_]} = ?", (ident,)
-        ).fetchone()
-        if row is None:
-            raise KeyError(f"no {type_} with identifier {ident!r}")
-        row_id = int(row["id"])
     if type_ not in JOIN_TABLES:
         raise LabelError(
             f"{ident!r} is a {type_}; only items and notes take labels"
             f" — link a goal instead"
         )
+    row = conn.execute(
+        f"SELECT id FROM {type_} WHERE {IDENT_COLUMNS[type_]} = ?", (ident,)
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"no {type_} with identifier {ident!r}")
+    row_id = int(row["id"])
     table, column = JOIN_TABLES[type_]
     return type_, row_id, table, column
 
@@ -105,7 +96,7 @@ def attach(
     name: str,
     *,
     color: str | None = None,
-    type_: str | None = None,
+    type_: str,
     actor: str = "human",
     at: str | None = None,
 ) -> Label:
@@ -137,7 +128,7 @@ def detach(
     ident: str,
     name: str,
     *,
-    type_: str | None = None,
+    type_: str,
     actor: str = "human",
     at: str | None = None,
 ) -> None:
@@ -158,12 +149,9 @@ def detach(
 
 
 def for_ident(
-    conn: sqlite3.Connection, ident: str, *, type_: str | None = None
+    conn: sqlite3.Connection, ident: str, *, type_: str
 ) -> list[Label]:
-    """Labels on one item or note, alphabetical.
-
-    Pass ``type_`` when you already know it — see :func:`_target` for why
-    guessing can pick the wrong row."""
+    """Labels on one explicitly typed item or note, alphabetical."""
     _, row_id, table, column = _target(conn, ident, type_)
     return [
         Label.from_row(r)

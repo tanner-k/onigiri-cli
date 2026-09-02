@@ -64,6 +64,11 @@ nav a:hover {
   color: var(--accent);
 }
 
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 nav .search {
   margin-left: auto;
 }
@@ -80,6 +85,10 @@ main {
   max-width: 60rem;
   margin: 0 auto;
   padding: 1.5rem 1.25rem 4rem;
+}
+
+main a {
+  color: var(--accent);
 }
 
 h1, h2, h3 {
@@ -165,6 +174,10 @@ h1, h2, h3 {
 .table {
   width: 100%;
   border-collapse: collapse;
+}
+
+.table-scroll {
+  overflow-x: auto;
 }
 
 .table th,
@@ -268,7 +281,7 @@ h1, h2, h3 {
 .note-preview {
   /* The iframe's own document sets its background inline (see app.js) —
      this fills the frame element itself before content loads. */
-  background: #ffffff;
+  background: var(--card-bg);
 }
 
 #note-save {
@@ -278,6 +291,63 @@ h1, h2, h3 {
   background: var(--bg-alt);
   color: var(--fg);
   cursor: pointer;
+}
+
+.goal-editor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.goal-field-body {
+  grid-column: span 2;
+}
+
+.goal-editor label,
+.filters label {
+  display: block;
+  font-weight: 600;
+}
+
+.goal-editor input,
+.goal-editor textarea,
+.goal-editor select,
+.filters select {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.goal-editor textarea {
+  min-height: 10rem;
+  resize: vertical;
+}
+
+.goal-editor button {
+  width: fit-content;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-alt);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.goal-list {
+  list-style: none;
+  padding: 0;
+}
+
+.goal-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
 }
 
 .empty-state {
@@ -318,4 +388,32 @@ h1, h2, h3 {
 
 #toast[hidden] {
   display: none;
+}
+
+@media (max-width: 600px) {
+  nav {
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+  }
+
+  nav .search {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  nav .search input,
+  .goal-editor input,
+  .goal-editor textarea,
+  .goal-editor select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .goal-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .goal-field-body {
+    grid-column: auto;
+  }
 }

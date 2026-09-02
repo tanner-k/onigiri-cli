@@ -32,6 +32,13 @@ def run(*args: str) -> int:
     return cli.main(list(args))
 
 
+def _task(conn, *, slug: str = "AUTH"):
+    project = items.create_item(conn, kind="project", title="Auth", project_slug=slug)
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+    story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key)
+    return items.create_item(conn, kind="task", title="Log in", parent_key=story.key)
+
+
 @pytest.fixture
 def managed(home, tmp_path):
     """A registered repo with a task whose target points into it."""
@@ -66,14 +73,14 @@ def test_repo_for_item_walks_up_to_an_ancestor(conn, tmp_path: Path) -> None:
 
 
 def test_repo_for_item_is_none_when_nothing_is_attached(conn) -> None:
-    items.create_item(conn, kind="task", title="Loose", project_slug="INBOX")
-    assert repos.repo_for_item(conn, "INBOX-1") is None
+    task = _task(conn, slug="UNREG")
+    assert repos.repo_for_item(conn, task.key) is None
 
 
 # --- record_test_result ----------------------------------------------------
 
 def test_record_test_result_stamps_status_and_time(conn) -> None:
-    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    it = _task(conn)
     run_result = runner.TestRun(
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
@@ -90,7 +97,7 @@ def test_record_test_result_stamps_status_and_time(conn) -> None:
 
 
 def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
-    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    it = _task(conn)
     red = runner.TestRun(
         status="red", argv=("pytest", "x"), returncode=1,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
@@ -107,7 +114,7 @@ def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
 def test_record_test_result_records_the_reason_a_verdict_defied_the_exit_code(
     conn,
 ) -> None:
-    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    it = _task(conn)
     no_evidence = runner.TestRun(
         status="red", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
@@ -121,7 +128,7 @@ def test_record_test_result_records_the_reason_a_verdict_defied_the_exit_code(
 
 
 def test_record_test_result_records_no_reason_event_for_an_ordinary_result(conn) -> None:
-    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    it = _task(conn)
     plain = runner.TestRun(
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
@@ -135,7 +142,7 @@ def test_record_test_result_records_no_reason_event_for_an_ordinary_result(conn)
 
 
 def test_record_test_result_records_a_timeout_event(conn) -> None:
-    it = items.create_item(conn, kind="task", title="Log in", project_slug="AUTH")
+    it = _task(conn)
     timed_out = runner.TestRun(
         status="red", argv=("pytest", "x"), returncode=None,
         stdout="", stderr="timed out after 1s and was killed",
@@ -196,9 +203,12 @@ def test_oni_test_without_a_target_exits_2(managed, capsys) -> None:
 
 
 def test_oni_test_on_an_unregistered_item_exits_2(home, capsys) -> None:
-    run("add", "--kind", "task", "--title", "Loose", "--slug", "INBOX")
+    run("add", "--kind", "project", "--title", "Loose", "--slug", "INBOX")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "INBOX")
+    run("add", "--kind", "story", "--title", "Loose", "--parent", "INBOX-1")
+    run("add", "--kind", "task", "--title", "Loose", "--parent", "INBOX-2")
     capsys.readouterr()
-    assert run("test", "INBOX-1") == 2
+    assert run("test", "INBOX-3") == 2
 
 
 def test_oni_test_json_reports_the_argv_that_ran(managed, capsys) -> None:

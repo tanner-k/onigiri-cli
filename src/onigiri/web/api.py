@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from onigiri import docs
 from onigiri import items as items_mod
@@ -116,6 +116,30 @@ class NoteEdit(BaseModel):
     body: str
 
 
+class GoalEdit(BaseModel):
+    """The complete editable goal record submitted by the goal editor."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    body: str
+    status: Literal[docs.GOAL_STATUSES]
+    measure: str | None = None
+    target: str | None = None
+    accountability: str | None = None
+    checkin_cadence: str | None = None
+
+    @field_validator(
+        "measure", "target", "accountability", "checkin_cadence", mode="before"
+    )
+    @classmethod
+    def blank_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+
 @router.post("/api/notes/{slug}")
 def save_note(
     slug: str, edit: NoteEdit, conn: sqlite3.Connection = Depends(get_writable_conn)
@@ -130,3 +154,15 @@ def save_note(
     except KeyError:
         return JSONResponse({"error": f"no note with slug {slug!r}"}, status_code=404)
     return JSONResponse(asdict(note))
+
+
+@router.post("/api/goals/{slug}")
+def save_goal(
+    slug: str, edit: GoalEdit, conn: sqlite3.Connection = Depends(get_writable_conn)
+) -> JSONResponse:
+    """Save a goal through ``docs.update_goal`` and return the current row."""
+    try:
+        goal = docs.update_goal(conn, slug, actor="human", **edit.model_dump())
+    except KeyError:
+        return JSONResponse({"error": f"no goal with slug {slug!r}"}, status_code=404)
+    return JSONResponse(asdict(goal))

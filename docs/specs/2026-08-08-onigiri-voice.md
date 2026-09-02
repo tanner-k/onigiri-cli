@@ -1,5 +1,10 @@
 # onigiri-voice — design
 
+> **Status (2026-09-01):** Core extraction happened by explicit product
+> decision before parity. The separate `onigiri-voice` architecture described
+> here remains future work; this document is a dated design, not current core
+> behavior.
+
 Status: approved design, not yet planned.
 Supersedes: the voice modules now on main (`capture.py`, `segment.py`,
 `transcribe.py`, `oni capture`), which are frozen pending replacement.
