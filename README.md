@@ -55,13 +55,13 @@ A task is done when its test is green.
             --parent PROJ-2 \
             --repo ~/code/auth \
             --test tests/test_auth.py::test_login  # dry-run checks the target exists
-    oni test PROJ-3                                # runs it; exit 0 green, 1 red
-    oni set PROJ-3 --status done                   # refused until it is green
+    oni test PROJ-4                                # runs it; exit 0 green, 1 red
+    oni set PROJ-4 --status done                   # refused until it is green
     oni sync-ci PROJ                               # or learn the result from CI
 
 Overriding is possible and recorded:
 
-    oni set PROJ-3 --status done --force --reason "flaky runner, verified by hand"
+    oni set PROJ-4 --status done --force --reason "flaky runner, verified by hand"
 
 The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a
