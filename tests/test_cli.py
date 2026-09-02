@@ -87,6 +87,90 @@ def test_note_and_goal_and_link(home, capsys) -> None:
     assert json.loads(capsys.readouterr().out)[0]["predicate"] == "advances"
 
 
+def test_goal_new_round_trips_accountability_and_cadence(home, capsys) -> None:
+    assert run(
+        "goal", "new", "--title", "Ship v1", "--measure", "releases",
+        "--target", "1", "--accountability", "Friday review",
+        "--checkin-cadence", "weekly", "--json", "--actor", "agent:test",
+    ) == 0
+    goal = json.loads(capsys.readouterr().out)
+    assert {
+        key: goal[key]
+        for key in ("slug", "title", "measure", "target", "status",
+                    "accountability", "checkin_cadence")
+    } == {
+        "slug": "ship-v1", "title": "Ship v1", "measure": "releases",
+        "target": "1", "status": "active", "accountability": "Friday review",
+        "checkin_cadence": "weekly",
+    }
+
+    conn = db.connect(config.db_path())
+    try:
+        row = conn.execute(
+            "SELECT field, goal_slug, actor FROM event WHERE goal_slug = ?",
+            (goal["slug"],),
+        ).fetchone()
+        assert tuple(row) == ("created", goal["slug"], "agent:test")
+    finally:
+        conn.close()
+
+
+def test_goal_set_clears_nullable_fields_and_records_goal_events(home, capsys) -> None:
+    run(
+        "goal", "new", "--title", "Ship v1", "--accountability", "Friday review",
+        "--checkin-cadence", "weekly", "--actor", "agent:test",
+    )
+    capsys.readouterr()
+    assert run(
+        "goal", "set", "ship-v1", "--status", "met", "--accountability", "",
+        "--checkin-cadence", "   ", "--json", "--actor", "agent:test",
+    ) == 0
+    goal = json.loads(capsys.readouterr().out)
+    assert goal["status"] == "met"
+    assert goal["accountability"] is None
+    assert goal["checkin_cadence"] is None
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute(
+            "SELECT field, old, new, goal_slug, actor FROM event "
+            "WHERE goal_slug = ? AND field IN ('accountability', 'checkin_cadence') "
+            "ORDER BY id",
+            (goal["slug"],),
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            ("accountability", "Friday review", None, "ship-v1", "agent:test"),
+            ("checkin_cadence", "weekly", None, "ship-v1", "agent:test"),
+        ]
+    finally:
+        conn.close()
+
+
+def test_goal_set_unknown_slug_exits_2(home, capsys) -> None:
+    assert run("goal", "set", "missing", "--status", "met") == 2
+    assert "missing" in capsys.readouterr().err
+
+
+def test_goal_set_invalid_status_exits_2_without_mutation(home, capsys) -> None:
+    run("goal", "new", "--title", "Ship v1", "--actor", "agent:test")
+    capsys.readouterr()
+    conn = db.connect(config.db_path())
+    try:
+        before = conn.execute("SELECT count(*) FROM event").fetchone()[0]
+    finally:
+        conn.close()
+
+    assert run("goal", "set", "ship-v1", "--status", "nope") == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT status FROM goal WHERE slug = 'ship-v1'").fetchone()[0] == "active"
+        assert conn.execute("SELECT count(*) FROM event").fetchone()[0] == before
+    finally:
+        conn.close()
+
+
 def test_link_bad_predicate_exits_2(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("goal", "new", "--title", "Ship v1")

@@ -184,6 +184,18 @@ def _build_parser() -> argparse.ArgumentParser:
     gn.add_argument("--body", default="")
     gn.add_argument("--measure")
     gn.add_argument("--target")
+    gn.add_argument("--accountability")
+    gn.add_argument("--checkin-cadence")
+    gs = goal.add_parser("set", parents=[common])
+    gs.add_argument("slug")
+    gs.add_argument("--title", default=argparse.SUPPRESS)
+    gs.add_argument("--body", default=argparse.SUPPRESS)
+    gs.add_argument("--measure", default=argparse.SUPPRESS)
+    gs.add_argument("--target", default=argparse.SUPPRESS)
+    gs.add_argument("--status", choices=docs.GOAL_STATUSES,
+                    default=argparse.SUPPRESS)
+    gs.add_argument("--accountability", default=argparse.SUPPRESS)
+    gs.add_argument("--checkin-cadence", default=argparse.SUPPRESS)
 
     ln = sub.add_parser("link", parents=[common], help="link two records")
     ln.add_argument("src")
@@ -344,9 +356,22 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                                  kind=args.kind, actor=args.actor)
             _emit(_d(n), j, f"{n.slug}  {n.title}")
         case "goal":
-            g = docs.create_goal(conn, title=args.title, body=args.body,
-                                 measure=args.measure, target=args.target,
-                                 actor=args.actor)
+            if args.sub == "new":
+                g = docs.create_goal(
+                    conn, title=args.title, body=args.body, measure=args.measure,
+                    target=args.target, accountability=args.accountability,
+                    checkin_cadence=args.checkin_cadence, actor=args.actor,
+                )
+            else:
+                changes = {
+                    field: getattr(args, field)
+                    for field in (
+                        "title", "body", "status", "measure", "target",
+                        "accountability", "checkin_cadence",
+                    )
+                    if hasattr(args, field)
+                }
+                g = docs.update_goal(conn, args.slug, actor=args.actor, **changes)
             _emit(_d(g), j, f"{g.slug}  {g.title}")
         case "link":
             link = links.create_link(conn, args.src, args.predicate, args.dst)
