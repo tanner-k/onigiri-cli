@@ -27,12 +27,11 @@ notes, goals, and links between any of them.
 
 ## Status
 
-Core (schema + CLI), the test gate, the routines, voice capture, and the web
-UI with charts.
+Core (schema + CLI), the test gate, the routines, and the web UI with charts.
 
 ## Routines
 
-    oni brief                  # what is due, moving, red, and unfiled
+    oni brief                  # what is due, moving, and red
     oni digest                 # what closed today, and what needs a look
     oni export --ics           # write the calendar file
     oni serve-ics              # serve it on 127.0.0.1 for Calendar.app
@@ -67,14 +66,13 @@ The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a
 managed repo has to satisfy.
 
-## Voice
+## Goals
 
-    oni capture memo.wav       # transcribe and file as unfiled rows
-    oni capture                # record from the mic first
-    oni doctor                 # what is installed, what is missing
+    oni goal new --title "Improve reliability"
+    oni goal set RELIABILITY --status met
 
-Backends are config command strings, so swapping one is an edit, not a code
-change. See [docs/voice.md](docs/voice.md).
+Goals are outcomes that project work can advance. View them at `/goals` and
+edit an individual outcome at `/goals/{slug}` in the web UI.
 
 ## Web UI
 
