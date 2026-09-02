@@ -169,6 +169,45 @@ def test_migrates_v0_schema_data_and_parentless_tasks_once(
     ).fetchone()[0] == 1
 
 
+def test_migration_removes_only_links_attached_to_retired_tasks(
+    conn: sqlite3.Connection,
+) -> None:
+    _downgrade_to_v0(conn)
+    project_id = conn.execute(
+        """INSERT INTO item (key,kind,path,title,created_at,updated_at)
+        VALUES ('INBOX','project','INBOX','Inbox',?,?)""",
+        (NOW, NOW),
+    ).lastrowid
+    task_id = conn.execute(
+        """INSERT INTO item (key,kind,path,title,created_at,updated_at)
+        VALUES ('INBOX-1','task','INBOX-1','Loose task',?,?)""",
+        (NOW, NOW),
+    ).lastrowid
+    goal_id = conn.execute(
+        "INSERT INTO goal (slug,title,created_at,updated_at) VALUES ('ship','Ship',?,?)",
+        (NOW, NOW),
+    ).lastrowid
+    conn.executemany(
+        """INSERT INTO link
+        (src_type,src_id,dst_type,dst_id,predicate,created_at)
+        VALUES ('item',?,'goal',?,?,?)""",
+        [
+            (task_id, goal_id, "advances", NOW),
+            (project_id, goal_id, "relates_to", NOW),
+        ],
+    )
+    conn.commit()
+
+    db.init_schema(conn)
+
+    links = conn.execute(
+        "SELECT src_type,src_id,dst_type,dst_id,predicate FROM link"
+    ).fetchall()
+    assert [tuple(link) for link in links] == [
+        ("item", project_id, "goal", goal_id, "relates_to")
+    ]
+
+
 def test_migrates_legacy_goal_event_addresses(conn: sqlite3.Connection) -> None:
     _downgrade_to_v0(conn)
     conn.execute(
