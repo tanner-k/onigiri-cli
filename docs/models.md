@@ -17,7 +17,7 @@ Repo ──< Item ──< Item          repo_id (nullable FK), parent_id (self F
 Note     │   Goal               standalone, slug-addressed
   └──────┴────┘
        Link                     (src_type, src_id) → (dst_type, dst_id), polymorphic
-       Event                    append-only log, addressed by item.key / note.slug
+       Event                    append-only log, addressed by item.key / note.slug / goal.slug
 
 Label ──< item_label >── Item   real FKs, CASCADE both ways
       ──< note_label >── Note
@@ -219,10 +219,9 @@ everywhere it was used.
 **Only items and notes take labels.** A goal is an outcome reached through
 `link`, not a thing you tag — `labels.attach` refuses a goal slug explicitly.
 
-Watch the resolution hazard: slugs are unique only *within* a table, so a note
-and a goal can share one. `links.resolve` checks goals before notes, so passing a
-bare identifier can return the goal and refuse a perfectly labellable note. Pass
-`type_` when you already know it.
+Slugs are unique only *within* a table, so a note and a goal can share one.
+Label service calls therefore require an explicit item or note `type_`; the CLI
+accepts `item:KEY` and `note:slug` and rejects ambiguous bare references.
 
 An attach or detach writes one event with `field="label"` and `new="+name"` or
 `"-name"` — not a field diff, because a label is set membership rather than a

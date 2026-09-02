@@ -57,6 +57,7 @@ def test_goal_styles_preserve_link_focus_and_narrow_layout_contracts() -> None:
     assert ":focus-visible" in css
     assert ".goal-editor" in css and "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
     assert ".goal-field-body" in css and "grid-column: span 2;" in css
+    assert ".table-scroll" in css and "overflow-x: auto;" in css
     assert "@media (max-width: 600px)" in css
     narrow_rules = css.split("@media (max-width: 600px)", maxsplit=1)[1]
     assert "nav {\n    flex-wrap: wrap;" in narrow_rules

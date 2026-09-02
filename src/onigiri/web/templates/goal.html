@@ -48,7 +48,8 @@
   </ul>
   <h2>History</h2>
   {% if history %}
-    <table class="table">
+    <div class="table-scroll">
+      <table class="table">
       <thead>
         <tr><th>When</th><th>Field</th><th>Old</th><th>New</th><th>Actor</th></tr>
       </thead>
@@ -57,7 +58,8 @@
         <tr><td>{{ event.ts }}</td><td>{{ event.field }}</td><td>{{ event.old or "" }}</td><td>{{ event.new or "" }}</td><td><span class="actor {{ 'actor-agent' if event.actor.startswith('agent') else 'actor-human' }}">{{ event.actor }}</span></td></tr>
       {% endfor %}
       </tbody>
-    </table>
+      </table>
+    </div>
   {% else %}
     <p class="fg-muted">No history.</p>
   {% endif %}

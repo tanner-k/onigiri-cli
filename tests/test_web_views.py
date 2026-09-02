@@ -103,7 +103,7 @@ def test_label_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get("/table", params={"label": "urgent"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -131,7 +131,7 @@ def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
     items.update_item(store, k["t1"], status="working", at=NOW)
     items.update_item(store, k["t2"], status="working", at=NOW)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get("/table", params={"status": "working", "label": "urgent"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -168,7 +168,7 @@ def test_q_narrows_by_kind_label_and_under(
     t3 = items.create_item(store, kind="task", title="Implement config", parent_key=s2, at=NOW).key
 
     # The matching task: under k["s"], kind=task, has "urgent" label
-    labels.attach(store, k["t2"], "urgent")
+    labels.attach(store, k["t2"], "urgent", type_="item")
 
     # Filter by kind: both k["t2"] and t3 are kind=task, so this filter is satisfied for both
     # Now test with a non-matching kind to verify filtering works
@@ -176,10 +176,10 @@ def test_q_narrows_by_kind_label_and_under(
     assert k["t2"] not in body and t3 not in body
 
     # Filter by label: only k["t2"] has "urgent"
-    labels.attach(store, t3, "urgent")
+    labels.attach(store, t3, "urgent", type_="item")
     body = client.get("/table", params={"q": "implement", "label": "urgent"}).text
     # Both have "urgent" now, so both should appear. Let's use a different label for filtering.
-    labels.attach(store, k["t2"], "critical")
+    labels.attach(store, k["t2"], "critical", type_="item")
     body = client.get("/table", params={"q": "implement", "label": "critical"}).text
     assert k["t2"] in body and t3 not in body
 
@@ -265,7 +265,7 @@ def test_the_item_view_shows_labels(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    labels.attach(store, k["t1"], "urgent")
+    labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get(f"/item/{k['t1']}").text
     assert "urgent" in body
 
@@ -393,7 +393,7 @@ def test_notes_label_filter_narrows_results(
 ) -> None:
     a = docs.create_note(store, title="Labelled", at=NOW)
     docs.create_note(store, title="Unlabelled", at=NOW)
-    labels.attach(store, a.slug, "urgent")
+    labels.attach(store, a.slug, "urgent", type_="note")
     body = client.get("/notes", params={"label": "urgent"}).text
     assert "Labelled" in body
     assert "Unlabelled" not in body
@@ -675,8 +675,19 @@ def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
     note = docs.create_note(store, title="Shared", body="Old note", at=NOW)
     docs.update_goal(store, goal.slug, status="met", actor="agent:goal", at="2026-08-04T12:00:00")
     docs.update_note(store, note.slug, body="New note", actor="note-actor", at="2026-08-05T12:00:00")
-    links_mod.create_link(store, work["e"], "advances", goal.slug, at=NOW)
-    links_mod.create_link(store, goal.slug, "advances", work["e"], at=NOW)
+    other_work = _tree(store, project_slug="OTHER", title="Other")
+    links_mod.create_link(
+        store, work["e"], "advances", goal.slug,
+        src_type="item", dst_type="goal", at=NOW,
+    )
+    links_mod.create_link(
+        store, goal.slug, "advances", work["e"],
+        src_type="goal", dst_type="item", at=NOW,
+    )
+    links_mod.create_link(
+        store, other_work["e"], "advances", note.slug,
+        src_type="item", dst_type="note", at=NOW,
+    )
 
     body = client.get(f"/goals/{goal.slug}").text
     for value in (goal.title, "Outcome body", "Revenue", "$1m", "Pat", "weekly", "met"):
@@ -695,6 +706,8 @@ def test_goal_view_shows_editable_fields_advancing_work_and_only_goal_history(
         assert f">{label}</label>" in body
     assert "Save goal" in body
     assert body.count(f'href="/item/{work["e"]}"') == 1
+    assert f'href="/item/{other_work["e"]}"' not in body
+    assert '<div class="table-scroll">' in body
     assert 'class="actor actor-agent"' in body
     assert "note-actor" not in body
 

@@ -15,27 +15,32 @@ from onigiri.models import Link
 PREDICATES: tuple[str, ...] = (
     "advances", "blocks", "relates_to", "documents", "supersedes", "duplicates",
 )
+RECORD_TYPES: tuple[str, ...] = ("item", "note", "goal")
 
 
-def resolve(conn: sqlite3.Connection, ident: str) -> tuple[str, int]:
-    """Map an identifier to ``(type, row id)``.
-
-    Item keys are checked first, then goal slugs, then note slugs.
+def resolve(
+    conn: sqlite3.Connection, ident: str, *, type_: str
+) -> tuple[str, int]:
+    """Map an explicitly typed identifier to ``(type, row id)``.
 
     Raises:
-        KeyError: nothing anywhere has this identifier.
+        ValueError: ``type_`` is not a record type.
+        KeyError: no record of ``type_`` has this identifier.
     """
-    for type_, table, column in (
-        ("item", "item", "key"),
-        ("goal", "goal", "slug"),
-        ("note", "note", "slug"),
-    ):
-        row = conn.execute(
-            f"SELECT id FROM {table} WHERE {column} = ?", (ident,)
-        ).fetchone()
-        if row:
-            return type_, int(row["id"])
-    raise KeyError(f"no item, goal, or note with identifier {ident!r}")
+    if type_ == "item":
+        column = "key"
+    elif type_ in ("note", "goal"):
+        column = "slug"
+    else:
+        raise ValueError(
+            f"unknown record type {type_!r}; expected one of {RECORD_TYPES}"
+        )
+    row = conn.execute(
+        f"SELECT id FROM {type_} WHERE {column} = ?", (ident,)
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"no {type_} with identifier {ident!r}")
+    return type_, int(row["id"])
 
 
 def create_link(
@@ -44,6 +49,8 @@ def create_link(
     predicate: str,
     dst_ident: str,
     *,
+    src_type: str,
+    dst_type: str,
     at: str | None = None,
 ) -> Link:
     """Link two records. Re-linking the same triple is a no-op.
@@ -58,8 +65,8 @@ def create_link(
         )
     from onigiri import keys  # local import keeps the module dependency-light
 
-    src_type, src_id = resolve(conn, src_ident)
-    dst_type, dst_id = resolve(conn, dst_ident)
+    _, src_id = resolve(conn, src_ident, type_=src_type)
+    _, dst_id = resolve(conn, dst_ident, type_=dst_type)
     conn.execute(
         "INSERT OR IGNORE INTO link"
         " (src_type,src_id,dst_type,dst_id,predicate,created_at) VALUES (?,?,?,?,?,?)",
@@ -75,10 +82,14 @@ def create_link(
 
 
 def links_for(
-    conn: sqlite3.Connection, ident: str, *, predicate: str | None = None
+    conn: sqlite3.Connection,
+    ident: str,
+    *,
+    type_: str,
+    predicate: str | None = None,
 ) -> list[Link]:
     """Every link touching this record, in either direction."""
-    type_, id_ = resolve(conn, ident)
+    _, id_ = resolve(conn, ident, type_=type_)
     sql = (
         "SELECT * FROM link WHERE ((src_type=? AND src_id=?) OR (dst_type=? AND dst_id=?))"
     )

@@ -177,6 +177,44 @@ def test_link_bad_predicate_exits_2(home, capsys) -> None:
     assert run("link", "AUTH", "refs", "ship-v1") == 2
 
 
+def test_typed_link_and_links_keep_colliding_records_separate(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+
+    assert run("link", "item:AUTH", "advances", "goal:shared") == 0
+    assert run("link", "note:shared", "documents", "item:AUTH") == 0
+    capsys.readouterr()
+
+    assert run("links", "goal:shared", "--json") == 0
+    assert [row["predicate"] for row in json.loads(capsys.readouterr().out)] == [
+        "advances"
+    ]
+    assert run("links", "note:shared", "--json") == 0
+    assert [row["predicate"] for row in json.loads(capsys.readouterr().out)] == [
+        "documents"
+    ]
+
+
+def test_bare_ambiguous_link_ref_exits_2_without_mutation(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+
+    assert run("link", "AUTH", "advances", "shared") == 2
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "note:shared" in err and "goal:shared" in err
+
+    conn = db.connect(config.db_path())
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM link").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_add_task_without_a_parent_fails_before_creating_a_row(home, capsys) -> None:
     assert run("add", "--kind", "task", "--title", "Loose") == 2
     assert "task requires a story parent; pass --parent" in capsys.readouterr().err
@@ -711,6 +749,39 @@ def test_label_json_output(home: pathlib.Path, capsys: pytest.CaptureFixture[str
     out = json.loads(capsys.readouterr().out)
     assert len(out) == 2
     assert all("name" in lb for lb in out)
+
+
+def test_typed_label_targets_a_note_and_bare_ambiguity_does_not_mutate(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run("note", "new", "--title", "Shared")
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+
+    assert run("label", "note:shared", "+decision") == 0
+    capsys.readouterr()
+    assert run("label", "shared", "+wrong") == 2
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "note:shared" in err and "goal:shared" in err
+
+    conn = db.connect(config.db_path())
+    try:
+        names = conn.execute(
+            "SELECT l.name FROM label l JOIN note_label nl ON nl.label_id = l.id"
+            " JOIN note n ON n.id = nl.note_id WHERE n.slug = 'shared'"
+        ).fetchall()
+        assert [row["name"] for row in names] == ["decision"]
+        assert conn.execute("SELECT COUNT(*) FROM label").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_typed_goal_label_ref_is_rejected(home, capsys) -> None:
+    run("goal", "new", "--title", "Shared")
+    capsys.readouterr()
+    assert run("label", "goal:shared", "+wrong") == 2
+    assert "only items and notes take labels" in capsys.readouterr().err
 
 
 def test_ls_filters_by_label(home: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

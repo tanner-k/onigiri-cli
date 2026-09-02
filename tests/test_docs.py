@@ -1,4 +1,5 @@
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -6,6 +7,7 @@ from onigiri import docs
 
 NOW = "2026-08-03T12:00:00"
 LATER = "2026-08-04T09:00:00"
+ROOT = Path(__file__).parent.parent
 
 
 def test_create_note_slugifies_the_title(conn: sqlite3.Connection) -> None:
@@ -117,3 +119,12 @@ def test_get_note_returns_none_when_missing(conn: sqlite3.Connection) -> None:
 def test_update_note_raises_when_missing(conn: sqlite3.Connection) -> None:
     with pytest.raises(KeyError):
         docs.update_note(conn, "nope", body="x", at=LATER)
+
+
+def test_maintained_docs_show_goal_addresses_and_typed_cli_refs() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    models = (ROOT / "docs" / "models.md").read_text(encoding="utf-8")
+
+    assert "oni goal set improve-reliability --status met" in readme
+    assert "item:KEY" in readme and "note:slug" in readme and "goal:slug" in readme
+    assert "item.key / note.slug / goal.slug" in models

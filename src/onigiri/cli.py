@@ -64,6 +64,36 @@ def _day_start(date: str | None) -> str | None:
     return f"{date}T00:00:00"
 
 
+def _record_ref(conn: sqlite3.Connection, ref: str) -> tuple[str, str]:
+    """Resolve ``type:identifier`` or an unambiguous legacy identifier."""
+    type_, separator, ident = ref.partition(":")
+    if separator:
+        if type_ not in links.RECORD_TYPES:
+            raise ValueError(
+                f"unknown record type {type_!r}; use item:, note:, or goal:"
+            )
+        if not ident:
+            raise ValueError(f"empty identifier in record reference {ref!r}")
+        links.resolve(conn, ident, type_=type_)
+        return type_, ident
+
+    matches = []
+    for candidate in links.RECORD_TYPES:
+        try:
+            links.resolve(conn, ref, type_=candidate)
+        except KeyError:
+            continue
+        matches.append(candidate)
+    if not matches:
+        raise KeyError(f"no item, note, or goal with identifier {ref!r}")
+    if len(matches) > 1:
+        typed = ", ".join(f"{candidate}:{ref}" for candidate in matches)
+        raise ValueError(
+            f"ambiguous record reference {ref!r}; use a typed reference: {typed}"
+        )
+    return matches[0], ref
+
+
 def _check_target(
     conn: sqlite3.Connection, repo: Repo | None, target: str
 ) -> str | None:
@@ -374,14 +404,23 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 g = docs.update_goal(conn, args.slug, actor=args.actor, **changes)
             _emit(_d(g), j, f"{g.slug}  {g.title}")
         case "link":
-            link = links.create_link(conn, args.src, args.predicate, args.dst)
+            src_type, src_ident = _record_ref(conn, args.src)
+            dst_type, dst_ident = _record_ref(conn, args.dst)
+            link = links.create_link(
+                conn, src_ident, args.predicate, dst_ident,
+                src_type=src_type, dst_type=dst_type,
+            )
             _emit(_d(link), j, f"{args.src} {args.predicate} {args.dst}")
         case "links":
-            found = links.links_for(conn, args.ident, predicate=args.predicate)
+            type_, ident = _record_ref(conn, args.ident)
+            found = links.links_for(
+                conn, ident, type_=type_, predicate=args.predicate
+            )
             _emit(_d(found), j,
                   "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
                             f"{x.dst_type}:{x.dst_id}" for x in found))
         case "label":
+            type_, ident = _record_ref(conn, args.ident)
             for change in args.changes:
                 if change.startswith("--"):
                     raise ValueError(
@@ -390,13 +429,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                         f" read as a +name or -name change"
                     )
                 if change.startswith("+"):
-                    labels.attach(conn, args.ident, change[1:], actor=args.actor)
+                    labels.attach(
+                        conn, ident, change[1:], type_=type_, actor=args.actor
+                    )
                 elif change.startswith("-"):
-                    labels.detach(conn, args.ident, change[1:], actor=args.actor)
+                    labels.detach(
+                        conn, ident, change[1:], type_=type_, actor=args.actor
+                    )
                 else:
                     raise ValueError(
                         f"{change!r}: each change must start with + or -")
-            current = labels.for_ident(conn, args.ident)
+            current = labels.for_ident(conn, ident, type_=type_)
             _emit(_d(current), j,
                   f"{args.ident}: {' '.join(lb.name for lb in current) or '(none)'}")
             return 0

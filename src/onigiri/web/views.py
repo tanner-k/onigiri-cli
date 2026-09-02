@@ -92,7 +92,9 @@ def goal_view(
 
     advancing: list[Item] = []
     seen_ids: set[int] = set()
-    for link in links_mod.links_for(conn, slug, predicate="advances"):
+    for link in links_mod.links_for(
+        conn, slug, type_="goal", predicate="advances"
+    ):
         for type_, item_id in ((link.src_type, link.src_id), (link.dst_type, link.dst_id)):
             if type_ == "item" and item_id not in seen_ids:
                 item = query.item_by_id(conn, item_id)

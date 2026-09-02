@@ -70,7 +70,7 @@ managed repo has to satisfy.
 ## Goals
 
     oni goal new --title "Improve reliability"
-    oni goal set RELIABILITY --status met
+    oni goal set improve-reliability --status met
 
 Goals are outcomes that project work can advance. View them at `/goals` and
 edit an individual outcome at `/goals/{slug}` in the web UI.
@@ -80,6 +80,10 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
     oni serve                  # http://127.0.0.1:8766/ — summary, table, board,
                                 # item, notes, charts
     oni label AUTH-3 +bug -wip # attach or remove labels
+
+Link and label record references can be explicit: `item:KEY`, `note:slug`, or
+`goal:slug` (goals do not take labels). Bare references remain accepted only
+when exactly one record type matches; use typed syntax when slugs overlap.
 
 Server-rendered, no build step, loopback only. There is no login — the
 security model is the loopback bind plus a `Host` header check, not an
