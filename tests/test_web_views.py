@@ -533,7 +533,7 @@ def test_the_summary_has_no_unfiled_section(
     assert "Unfiled" not in body
 
 
-def test_the_summary_shows_goals_with_advances_links(
+def test_the_summary_shows_compact_recent_active_goals(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     """Summary keeps only the five newest active goals and links to details."""
@@ -627,6 +627,7 @@ def test_goals_list_renders_and_filters_by_status(
     all_goals = client.get("/goals", params={"status": ""})
     assert all_goals.status_code == 200
     assert active.title in all_goals.text and met.title in all_goals.text
+    assert client.get("/goals", params={"status": "bogus"}).status_code == 422
     body = client.get("/goals", params={"status": "met"}).text
     assert met.title in body and active.title not in body
 

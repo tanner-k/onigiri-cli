@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
+from pydantic import BeforeValidator
 
 from onigiri import brief, config, docs, events, links as links_mod
 from onigiri import items as items_mod
@@ -61,10 +62,12 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
 def goals_list(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
-    status: str | None = None,
+    status: Annotated[
+        Literal[docs.GOAL_STATUSES] | None,
+        BeforeValidator(lambda value: None if value == "" else value),
+    ] = None,
 ) -> HTMLResponse:
     """Every goal, optionally narrowed to one outcome status."""
-    status = status or None
     return templates.TemplateResponse(
         request,
         "goals.html",
