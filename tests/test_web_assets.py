@@ -63,3 +63,29 @@ def test_goal_styles_preserve_link_focus_and_narrow_layout_contracts() -> None:
     assert "nav {\n    flex-wrap: wrap;" in narrow_rules
     assert ".goal-editor {\n    grid-template-columns: minmax(0, 1fr);" in narrow_rules
     assert ".goal-field-body {\n    grid-column: auto;" in narrow_rules
+
+
+def test_item_hierarchy_styles_define_theme_tokens_and_fallback() -> None:
+    css = (STATIC / "app.css").read_text(encoding="utf-8")
+    light, dark = css.split("@media (prefers-color-scheme: dark)", maxsplit=1)
+
+    for name, value in {
+        "project": "#2563eb",
+        "epic": "#7c3aed",
+        "story": "#b45309",
+        "task": "#0f766e",
+    }.items():
+        assert f"--kind-{name}: {value};" in light
+
+    for name, value in {
+        "project": "#60a5fa",
+        "epic": "#a78bfa",
+        "story": "#fbbf24",
+        "task": "#2dd4bf",
+    }.items():
+        assert f"--kind-{name}: {value};" in dark
+
+    assert ".kind,\n.kind-badge {\n  --kind-color: var(--border);" in css
+    for name in ("project", "epic", "story", "task"):
+        assert f".kind-{name} {{\n  --kind-color: var(--kind-{name});\n}}" in css
+    assert ".kind-badge {\n  border: 1px solid var(--kind-color);" in css
