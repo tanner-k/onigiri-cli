@@ -136,6 +136,10 @@ h1, h2, h3 {
   cursor: grab;
 }
 
+.card.kind {
+  border-left: 4px solid var(--kind-color);
+}
+
 .card:last-child {
   margin-bottom: 0;
 }
@@ -218,6 +222,10 @@ h1, h2, h3 {
   text-align: left;
   padding: 0.4rem 0.6rem;
   border-bottom: 1px solid var(--border);
+}
+
+.table tr.kind td:first-child {
+  border-left: 4px solid var(--kind-color);
 }
 
 .table th a {

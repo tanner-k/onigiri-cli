@@ -17,8 +17,9 @@
       <div class="column" data-status="{{ status }}">
         <h2>{{ status }}</h2>
         {% for item, item_labels in columns[status] %}
-          <div class="card" data-key="{{ item.key }}">
+          <div class="card kind kind-{{ item.kind }}" data-key="{{ item.key }}">
             <a href="/item/{{ item.key }}">{{ item.key }}</a>
+            <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
             {% if item.test_status == "red" %}
               <span class="red" title="test is red">&#9679;</span>
             {% endif %}

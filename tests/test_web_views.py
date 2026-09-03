@@ -71,6 +71,19 @@ def test_the_table_renders_everything_unfiltered(
     assert k["p"] in body and k["t1"] in body and k["t2"] in body
 
 
+def test_table_rows_expose_kind_classes_and_keep_written_kinds(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    body = client.get("/table").text
+
+    for slot, kind in (("p", "project"), ("e", "epic"), ("s", "story"), ("t1", "task")):
+        link = f'href="/item/{keys[slot]}"'
+        opening_row = body.split(link, maxsplit=1)[0].rsplit("<tr", maxsplit=1)[1].split(">", maxsplit=1)[0]
+        assert f'class="kind kind-{kind}"' in opening_row
+        assert f"<td>{kind}</td>" in body
+
+
 def test_the_key_links_to_the_item_route(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
@@ -317,6 +330,19 @@ def test_the_board_renders_a_column_per_status(
         assert f'data-status="{status}"' in body
     assert f'data-key="{k["t1"]}"' in body
     assert f'href="/item/{k["t1"]}"' in body
+
+
+def test_board_cards_expose_kind_classes_and_written_kind(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    body = client.get("/board").text
+
+    for slot, kind in (("p", "project"), ("e", "epic"), ("s", "story"), ("t1", "task")):
+        key = keys[slot]
+        assert f'class="card kind kind-{kind}" data-key="{key}"' in body
+        card = body.split(f'data-key="{key}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+        assert f'class="label kind-badge kind-{kind}">{kind}</span>' in card
 
 
 def test_the_board_places_cards_in_their_status_column(
