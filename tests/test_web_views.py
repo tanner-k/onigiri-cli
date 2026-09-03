@@ -274,6 +274,22 @@ def test_the_item_view_shows_children(
     assert f'href="/item/{k["t2"]}"' in body
 
 
+def test_item_view_exposes_header_and_child_kinds(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    body = client.get(f"/item/{keys['s']}").text
+
+    assert '<header class="item-header kind kind-story">' in body
+    assert '<span class="label kind-badge kind-story">story</span>' in body
+    for slot in ("t1", "t2"):
+        link = f'href="/item/{keys[slot]}"'
+        opening_row = body.split(link, maxsplit=1)[0].rsplit("<li", maxsplit=1)[1].split(">", maxsplit=1)[0]
+        assert 'class="kind kind-task"' in opening_row
+        child = body.split(link, maxsplit=1)[1].split("</li>", maxsplit=1)[0]
+        assert '<span class="label kind-badge kind-task">task</span>' in child
+
+
 def test_the_item_view_shows_labels(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
@@ -491,6 +507,29 @@ def test_the_summary_shows_every_project(
     p2 = items.create_item(store, kind="project", title="Docs", project_slug="DOCS", at=NOW).key
     body = client.get("/").text
     assert k["p"] in body and p2 in body
+
+
+def test_summary_exposes_project_and_mixed_item_kinds(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.update_item(store, keys["e"], test_target="tests/t.py::x", test_status="red", at=NOW)
+    items.update_item(store, keys["s"], due="2026-08-03", at=NOW)
+    items.update_item(store, keys["t1"], status="working", at=NOW)
+    body = client.get("/").text
+
+    projects = body.split('class="projects-section"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
+    assert '<li class="kind kind-project">' in projects
+
+    for section_class, key, kind in (
+        ("red-section", keys["e"], "epic"),
+        ("due-section", keys["s"], "story"),
+        ("working-section", keys["t1"], "task"),
+    ):
+        section = body.split(f'class="{section_class}"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
+        assert f'<li class="kind kind-{kind}">' in section
+        assert f'href="/item/{key}"' in section
+        assert f'class="label kind-badge kind-{kind}">{kind}</span>' in section
 
 
 def test_the_summary_shows_project_rollup_counts_by_status(

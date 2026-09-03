@@ -295,6 +295,28 @@ h1, h2, h3 {
   border-bottom: 1px solid var(--border);
 }
 
+.item-list {
+  list-style: none;
+  padding: 0;
+}
+
+.item-header.kind,
+.item-children li.kind,
+.item-list li.kind,
+.project-list li.kind {
+  border-left: 4px solid var(--kind-color);
+}
+
+.item-header {
+  padding-left: 0.75rem;
+}
+
+.item-children li.kind,
+.item-list li.kind,
+.project-list li.kind {
+  padding-left: 0.5rem;
+}
+
 /* The note editor: textarea beside a sandboxed preview iframe. */
 .note-editor {
   display: flex;
