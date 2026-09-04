@@ -17,6 +17,10 @@
   --amber: #d97706;
   --card-bg: #ffffff;
   --label-bg: #e5e7eb;
+  --kind-project: #2563eb;
+  --kind-epic: #7c3aed;
+  --kind-story: #b45309;
+  --kind-task: #0f766e;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -32,6 +36,10 @@
     --amber: #fbbf24;
     --card-bg: #202124;
     --label-bg: #2c2d31;
+    --kind-project: #60a5fa;
+    --kind-epic: #a78bfa;
+    --kind-story: #fbbf24;
+    --kind-task: #2dd4bf;
   }
 }
 
@@ -128,6 +136,10 @@ h1, h2, h3 {
   cursor: grab;
 }
 
+.card.kind {
+  border-left: 4px solid var(--kind-color);
+}
+
 .card:last-child {
   margin-bottom: 0;
 }
@@ -140,6 +152,31 @@ h1, h2, h3 {
   padding: 0.1rem 0.5rem;
   font-size: 0.8rem;
   margin-right: 0.3rem;
+}
+
+.kind,
+.kind-badge {
+  --kind-color: var(--border);
+}
+
+.kind-project {
+  --kind-color: var(--kind-project);
+}
+
+.kind-epic {
+  --kind-color: var(--kind-epic);
+}
+
+.kind-story {
+  --kind-color: var(--kind-story);
+}
+
+.kind-task {
+  --kind-color: var(--kind-task);
+}
+
+.kind-badge {
+  border: 1px solid var(--kind-color);
 }
 
 .red {
@@ -185,6 +222,10 @@ h1, h2, h3 {
   text-align: left;
   padding: 0.4rem 0.6rem;
   border-bottom: 1px solid var(--border);
+}
+
+.table tr.kind td:first-child {
+  border-left: 4px solid var(--kind-color);
 }
 
 .table th a {
@@ -252,6 +293,28 @@ h1, h2, h3 {
 .project-list li {
   padding: 0.4rem 0;
   border-bottom: 1px solid var(--border);
+}
+
+.item-list {
+  list-style: none;
+  padding: 0;
+}
+
+.item-header.kind,
+.item-children li.kind,
+.item-list li.kind,
+.project-list li.kind {
+  border-left: 4px solid var(--kind-color);
+}
+
+.item-header {
+  padding-left: 0.75rem;
+}
+
+.item-children li.kind,
+.item-list li.kind,
+.project-list li.kind {
+  padding-left: 0.5rem;
 }
 
 /* The note editor: textarea beside a sandboxed preview iframe. */

@@ -27,7 +27,7 @@
     </thead>
     <tbody>
       {% for item, item_labels in rows %}
-        <tr>
+        <tr class="kind kind-{{ item.kind }}">
           <td><a href="/item/{{ item.key }}">{{ item.key }}</a></td>
           <td>{{ item.kind }}</td>
           <td>{{ item.status }}</td>

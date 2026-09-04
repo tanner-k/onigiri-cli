@@ -8,7 +8,7 @@
       <h2>Projects</h2>
       <ul class="project-list">
         {% for project in projects %}
-          <li>
+          <li class="kind kind-project">
             <span class="label">{{ project.key }}</span>
             <strong>{{ project.title }}</strong>
             {% set counts = project_counts[project.key] %}
@@ -30,9 +30,11 @@
       <h2>Red Tests</h2>
       <ul class="item-list">
         {% for item in red_items %}
-          <li>
+          <li class="kind kind-{{ item.kind }}">
             <a href="/item/{{ item.key }}">
-              <span class="label">{{ item.key }}</span> {{ item.title }}
+              <span class="label">{{ item.key }}</span>
+              <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+              {{ item.title }}
             </a>
           </li>
         {% endfor %}
@@ -45,9 +47,11 @@
       <h2>Due Today or Earlier</h2>
       <ul class="item-list">
         {% for item in due_items %}
-          <li>
+          <li class="kind kind-{{ item.kind }}">
             <a href="/item/{{ item.key }}">
-              <span class="label">{{ item.key }}</span> {{ item.title }}
+              <span class="label">{{ item.key }}</span>
+              <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+              {{ item.title }}
               {% if item.due %}
                 <span class="due-date">{{ item.due }}</span>
               {% endif %}
@@ -63,9 +67,11 @@
       <h2>In Progress</h2>
       <ul class="item-list">
         {% for item in working_items %}
-          <li>
+          <li class="kind kind-{{ item.kind }}">
             <a href="/item/{{ item.key }}">
-              <span class="label">{{ item.key }}</span> {{ item.title }}
+              <span class="label">{{ item.key }}</span>
+              <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+              {{ item.title }}
             </a>
           </li>
         {% endfor %}

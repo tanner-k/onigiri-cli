@@ -8,14 +8,16 @@
     {{ item.key }}
   </p>
 
-  <h1>{{ item.title }}</h1>
-  <p>
-    <span class="label">{{ item.kind }}</span>
-    <span class="label">{{ item.status }}</span>
-    {% if item.test_target %}
-      <span class="label">test: {{ item.test_status }}</span>
-    {% endif %}
-  </p>
+  <header class="item-header kind kind-{{ item.kind }}">
+    <h1>{{ item.title }}</h1>
+    <p>
+      <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+      <span class="label">{{ item.status }}</span>
+      {% if item.test_target %}
+        <span class="label">test: {{ item.test_status }}</span>
+      {% endif %}
+    </p>
+  </header>
 
   {% if item.test_target %}
     <p class="fg-muted">test target: {{ item.test_target }}</p>
@@ -39,9 +41,10 @@
   {% if children %}
     <ul class="item-children">
       {% for child in children %}
-        <li>
+        <li class="kind kind-{{ child.kind }}">
           <a href="/item/{{ child.key }}">{{ child.key }}</a>
           {{ child.title }}
+          <span class="label kind-badge kind-{{ child.kind }}">{{ child.kind }}</span>
           <span class="label">{{ child.status }}</span>
         </li>
       {% endfor %}
