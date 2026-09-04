@@ -65,3 +65,19 @@ Final whole-branch review (opus): 3 Important + 6 Minor, ALL FIXED in b4cc77a..1
   Minors fixed: CSRF defence pinned + documented (it rested on a FastAPI content-type detail); false "shell-quoted" claim corrected in config.py and docs/voice.md; dead index.html deleted; stale build-plan docstrings rewritten.
 
 BRANCH COMPLETE. 673 passing, 95.86%. Verified live: voice capture -> web UI end to end, all six routes 200, titles escaped, labels filter, Done gate holds.
+
+
+# Item hierarchy colors progress
+
+Plan: docs/superpowers/plans/2026-09-02-item-hierarchy-colors.md
+Base: 8d9a1a5
+
+Task 1: complete (commits 8d9a1a5..d21911a, review clean)
+  Verified by controller: tests/test_web_assets.py passed (14/14).
+Task 2: complete (commits d21911a..8de71ba, review clean)
+  Verified by controller: Board/Table web-view selection passed (10/10); Task 1 contract already verified.
+Task 3: complete (commits 8de71ba..a6e549a, review clean after human scope resolution)
+  Verified by controller: tests/test_web_views.py passed (56/56).
+  Human resolution: the no-clipping check covers changed hierarchy-color content; the pre-existing narrow Item History-table overflow remains out of scope.
+
+ALL 3 ITEM HIERARCHY COLOR TASKS COMPLETE. Final whole-branch review next.
