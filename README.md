@@ -57,13 +57,13 @@ A task is done when its test is green.
             --repo ~/code/auth \
             --test tests/test_auth.py::test_login  # dry-run checks the target exists
     oni show PROJ-4 --json                         # read its current revision
-    oni test PROJ-4 --expected-revision 1          # runs it; exit 0 green, 1 red
-    oni set PROJ-4 --status done --expected-revision 2
+    oni test PROJ-4 --expected-revision 2          # runs it; exit 0 green, 1 red
+    oni set PROJ-4 --status done --expected-revision 3
     oni sync-ci PROJ                               # or learn the result from CI
 
 Overriding is possible and recorded:
 
-    oni set PROJ-4 --status done --expected-revision 2 --force --reason "flaky runner, verified by hand"
+    oni set PROJ-4 --status done --expected-revision 3 --force --reason "flaky runner, verified by hand"
 
 The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a

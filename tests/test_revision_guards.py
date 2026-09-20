@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,6 +189,131 @@ def test_move_override_revokes_claimed_descendant_and_audits_it(conn: sqlite3.Co
     ).fetchone()
     assert audit is not None and audit["actor"] == "human"
     assert "agent:one" in audit["new"] and "moving the worktree" in audit["new"]
+
+
+def test_same_parent_move_override_revokes_only_the_root_claim(
+    conn: sqlite3.Connection,
+) -> None:
+    project = _project(conn)
+    epic = items.create_item(conn, kind="epic", title="One", parent_key=project, at=NOW)
+    story = items.create_item(conn, kind="story", title="Story", parent_key=epic.key, at=NOW)
+    task = items.create_item(conn, kind="task", title="Task", parent_key=story.key, at=NOW)
+    acquired = items.claim(
+        conn, story.key, owner="agent:one", session="run-1", expected_revision=1, at=NOW
+    )
+    descendants_before = [
+        tuple(row) for row in conn.execute(
+            "SELECT * FROM item WHERE path LIKE ? ORDER BY id", (f"{story.path}/%",)
+        )
+    ], [
+        tuple(row) for row in conn.execute(
+            "SELECT * FROM event WHERE item_key = ? ORDER BY id", (task.key,)
+        )
+    ]
+
+    moved = items.move_item(
+        conn, story.key, epic.key, actor="human:operator",
+        expected_revision=acquired.item.revision, override_claim=True,
+        reason="ending the agent lease", at=NOW,
+    )
+
+    assert moved.revision == acquired.item.revision + 1
+    assert moved.claim_owner is None
+    assert moved.parent_id == epic.id and moved.path == story.path
+    assert conn.execute(
+        "SELECT new, actor FROM event WHERE item_key = ? AND field = 'claim_overridden'",
+        (story.key,),
+    ).fetchone()["actor"] == "human:operator"
+    descendants_after = [
+        tuple(row) for row in conn.execute(
+            "SELECT * FROM item WHERE path LIKE ? ORDER BY id", (f"{story.path}/%",)
+        )
+    ], [
+        tuple(row) for row in conn.execute(
+            "SELECT * FROM event WHERE item_key = ? ORDER BY id", (task.key,)
+        )
+    ]
+    assert descendants_after == descendants_before
+
+
+@pytest.mark.parametrize("writer", ["update", "move", "test_result"])
+def test_claim_expires_while_waiting_for_write_lock(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, writer: str,
+) -> None:
+    path = tmp_path / "lock-wait.db"
+    setup = db.connect(path)
+    db.init_schema(setup)
+    key = _project(setup)
+    acquired = items.claim(
+        setup, key, owner="agent:one", session="run-1", expected_revision=1,
+        lease_seconds=1, at=NOW,
+    )
+    before = _state(setup, key)
+    setup.close()
+    begin_requested = threading.Event()
+    clock = {"now": "2026-09-19T12:00:00"}
+
+    class GatedConnection:
+        def __init__(self, connection: sqlite3.Connection) -> None:
+            self.connection = connection
+
+        def execute(self, sql: str, parameters: object = ()) -> sqlite3.Cursor:
+            if sql == "BEGIN IMMEDIATE":
+                begin_requested.set()
+            return self.connection.execute(sql, parameters)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.connection, name)
+
+    monkeypatch.setattr(
+        items.keys, "now",
+        lambda: clock["now"],
+    )
+    holder = db.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    errors: list[BaseException] = []
+
+    def write() -> None:
+        connection = db.connect(path)
+        try:
+            guarded = GatedConnection(connection)
+            if writer == "update":
+                items.update_item(
+                    guarded, key, title="After expiry", actor="agent:one",
+                    session="run-1", claim_token=acquired.claim_token,
+                    expected_revision=acquired.item.revision,
+                )
+            elif writer == "move":
+                items.move_item(
+                    guarded, key, None, actor="agent:one", session="run-1",
+                    claim_token=acquired.claim_token, expected_revision=acquired.item.revision,
+                )
+            else:
+                items.record_test_result(
+                    guarded, key, runner.TestRun("green", (), 0, "", "", False, 0.1),
+                    actor="agent:one", session="run-1", claim_token=acquired.claim_token,
+                    expected_revision=acquired.item.revision,
+                )
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    assert begin_requested.wait(timeout=2)
+    clock["now"] = "2026-09-19T12:00:02"
+    holder.commit()
+    holder.close()
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], items.ClaimError)
+    check = db.connect(path)
+    try:
+        assert _state(check, key) == before
+    finally:
+        check.close()
 
 
 def test_event_failure_rolls_back_a_cas_update(

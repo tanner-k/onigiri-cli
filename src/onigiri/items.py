@@ -496,9 +496,9 @@ def update_item(
         sqlite3.IntegrityError: a value violates a CHECK constraint.
     """
     expected = _require_revision(expected_revision)
-    ts = at or keys.now()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        ts = at or keys.now()
         raw_before = _claim_row(conn, key)
         _check_revision(raw_before, expected)
         override = _authorize_claim(
@@ -592,9 +592,9 @@ def move_item(
         sqlite3.IntegrityError: the new parent's kind cannot hold this kind.
     """
     expected = _require_revision(expected_revision)
-    ts = at or keys.now()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        ts = at or keys.now()
         raw_before = _claim_row(conn, key)
         _check_revision(raw_before, expected)
         root_override = _authorize_claim(
@@ -611,8 +611,19 @@ def move_item(
                 raise ValueError(f"{new_parent_key} is {key} or a descendant of it")
             new_parent_id, new_path = parent.id, f"{parent.path}/{before.key}"
         if before.parent_id == new_parent_id:
+            if root_override is not None:
+                changed = conn.execute(
+                    "UPDATE item SET claim_owner = NULL, claim_session = NULL, "
+                    "claim_token = NULL, claim_expires_at = NULL, revision = revision + 1, "
+                    "updated_at = ? WHERE id = ? AND revision = ?",
+                    (ts, before.id, expected),
+                )
+                if changed.rowcount != 1:
+                    raise RevisionConflict(f"{key} changed concurrently")
+                _record_override(conn, key=key, payload=root_override, actor=actor, at=ts)
+                _revision_event(conn, key=key, old=expected, new=expected + 1, actor=actor, at=ts)
             conn.commit()
-            return before
+            return require_item(conn, key)
 
         rows = conn.execute(
             "SELECT * FROM item WHERE path = ? OR path LIKE ? ORDER BY length(path), id",
@@ -702,9 +713,9 @@ def record_test_result(
         KeyError: no such item.
     """
     expected = _require_revision(expected_revision)
-    ts = at or keys.now()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        ts = at or keys.now()
         raw_before = _claim_row(conn, key)
         _check_revision(raw_before, expected)
         override = _authorize_claim(
