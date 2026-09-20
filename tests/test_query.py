@@ -189,9 +189,7 @@ def test_scoped_exceptions_and_rollup_are_complete_and_do_not_leak_projects(
         "blocker": {"key": outside.key, "title": "Outside blocker", "status": "backlog", "external": True},
     }]
     assert [row["key"] for row in report["red_checks"]["items"]] == [k["t2"]]
-    assert [row["key"] for row in report["completion_evidence"]["items"]] == [
-        k["t1"], k["t2"],
-    ]
+    assert [row["key"] for row in report["completion_evidence"]["items"]] == [k["t2"]]
     assert report["review_needed_handoffs"]["items"] == [{
         "key": k["t2"], "title": "Impl", "note": {"slug": handoff.slug, "title": "Review"},
     }]
@@ -219,4 +217,37 @@ def test_rollup_counts_all_leaf_tasks_once_beyond_the_exception_page(conn: sqlit
         conn.execute("UPDATE item SET status = 'done' WHERE key = ?", (task.key,))
     conn.commit()
 
-    assert query.progress_rollup(conn, p)["total"] == 201
+    assert query.progress_rollup(conn, p) == {
+        "total": 201,
+        "done": 201,
+        "verified": 0,
+        "not_applicable": 0,
+        "overridden": 0,
+        "unknown": 201,
+        "failed": 0,
+        "stale": 0,
+    }
+
+
+def test_completion_exceptions_assess_only_a_bounded_done_page(conn: sqlite3.Connection, monkeypatch) -> None:
+    p = items.create_item(conn, kind="project", title="Bounded", project_slug="BOUND", at=NOW).key
+    e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
+    s = items.create_item(conn, kind="story", title="Work", parent_key=e, at=NOW).key
+    for n in range(201):
+        task = items.create_item(conn, kind="task", title=f"Task {n}", parent_key=s, at=NOW)
+        conn.execute("UPDATE item SET status = 'done' WHERE key = ?", (task.key,))
+    conn.commit()
+
+    assessed: list[str] = []
+
+    def assess(_conn, task, **_kwargs):
+        assessed.append(task.key)
+        return items.EvidenceAssessment("unknown", "no structured check evidence")
+
+    monkeypatch.setattr(query.items_mod, "assess_completion_evidence", assess)
+
+    report = query.scoped_exceptions(conn, p, limit=3)
+
+    assert [row["key"] for row in report["completion_evidence"]["items"]] == assessed[:3]
+    assert report["completion_evidence"]["truncated"] is True
+    assert len(assessed) == 4

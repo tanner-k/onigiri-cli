@@ -179,16 +179,16 @@ def scoped_exceptions(
         {"key": row["key"], "title": row["title"], "owner": row["claim_owner"], "session": row["claim_session"], "expires_at": row["claim_expires_at"]}
         for row in conn.execute(
             f"SELECT key,title,claim_owner,claim_session,claim_expires_at FROM item "
-            f"WHERE {scope} AND claim_owner IS NOT NULL AND claim_expires_at <= ? ORDER BY key",
-            (*params, now_text),
+            f"WHERE {scope} AND claim_owner IS NOT NULL AND claim_expires_at <= ? ORDER BY key LIMIT ?",
+            (*params, now_text, page_limit + 1),
         )
     ]
     stale_activity = [
         {"key": row["key"], "title": row["title"], "status": row["status"], "updated_at": row["updated_at"]}
         for row in conn.execute(
             f"SELECT key,title,status,updated_at FROM item WHERE {scope} "
-            "AND status IN ('working','waiting') AND updated_at < ? ORDER BY updated_at,key",
-            (*params, stale_before),
+            "AND status IN ('working','waiting') AND updated_at < ? ORDER BY updated_at,key LIMIT ?",
+            (*params, stale_before, page_limit + 1),
         )
     ]
     dependencies = [
@@ -207,22 +207,30 @@ def scoped_exceptions(
             "ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
             "JOIN item target ON dependency.dst_type = 'item' AND dependency.dst_id = target.id "
             f"WHERE dependency.predicate = 'blocks' AND {scope.replace('path', 'target.path')} "
-            "AND blocker.status != 'done' ORDER BY target.key,blocker.key",
-            params,
+            "AND blocker.status != 'done' ORDER BY target.key,blocker.key LIMIT ?",
+            (*params, page_limit + 1),
         )
     ]
     red_checks = [
         {"key": row["key"], "title": row["title"]}
         for row in conn.execute(
-            f"SELECT key,title FROM item WHERE kind = 'task' AND test_status = 'red' AND {scope} ORDER BY key",
-            params,
+            f"SELECT key,title FROM item WHERE kind = 'task' AND test_status = 'red' AND {scope} ORDER BY key LIMIT ?",
+            (*params, page_limit + 1),
         )
     ]
-    completion_evidence = [
-        {"key": task.key, "title": task.title, "state": assessment.state, "reason": assessment.reason}
-        for task in _scoped_tasks(conn, root)
-        if (assessment := items_mod.assess_completion_evidence(conn, task)).state not in {"verified", "not_applicable"}
-    ]
+    completion_evidence = []
+    for row in conn.execute(
+        f"SELECT * FROM item WHERE kind = 'task' AND status = 'done' AND {scope} ORDER BY key", params
+    ):
+        task = Item.from_row(row)
+        assessment = items_mod.assess_completion_evidence(conn, task)
+        if assessment.state in {"verified", "not_applicable"}:
+            continue
+        completion_evidence.append(
+            {"key": task.key, "title": task.title, "state": assessment.state, "reason": assessment.reason}
+        )
+        if len(completion_evidence) > page_limit:
+            break
     review_needed_handoffs = [
         {"key": row["key"], "title": row["title"], "note": {"slug": row["slug"], "title": row["note_title"]}}
         for row in conn.execute(
@@ -233,8 +241,8 @@ def scoped_exceptions(
             "AND handoff.src_type = 'item')) "
             "JOIN item target ON target.id = CASE WHEN handoff.dst_type = 'item' THEN handoff.dst_id ELSE handoff.src_id END "
             f"WHERE n.kind = 'handoff' AND label.name = 'review-needed' AND {scope.replace('path', 'target.path')} "
-            "ORDER BY target.key,n.slug",
-            params,
+            "ORDER BY target.key,n.slug LIMIT ?",
+            (*params, page_limit + 1),
         )
     ]
     return {
