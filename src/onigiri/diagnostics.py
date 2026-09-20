@@ -30,9 +30,10 @@ def _redact(identity: str) -> str:
     """Remove credentials and query strings from a stored remote identity."""
     parsed = urlsplit(identity)
     if parsed.scheme:
-        return urlunsplit((parsed.scheme, parsed.hostname or parsed.netloc, parsed.path, "", ""))
+        authority = parsed.netloc.rsplit("@", 1)[-1]
+        return urlunsplit((parsed.scheme, authority, parsed.path, "", ""))
     if not identity.startswith("/") and "@" in identity:
-        return identity.rsplit("@", 1)[1]
+        return identity.rsplit("@", 1)[1].split("?", 1)[0].split("#", 1)[0]
     return identity
 
 

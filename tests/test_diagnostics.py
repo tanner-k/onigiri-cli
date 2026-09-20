@@ -8,6 +8,35 @@ import pytest
 from onigiri import cli, config, db, diagnostics
 
 
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [
+        (
+            "https://token:secret@example.test:8443/org/repo.git?access_token=nope#fragment",
+            "https://example.test:8443/org/repo.git",
+        ),
+        (
+            "ssh://token:secret@[2001:db8::1]:2222/org/repo.git?access_token=nope#fragment",
+            "ssh://[2001:db8::1]:2222/org/repo.git",
+        ),
+        (
+            "git@github.example:org/repo.git?access_token=secret#fragment",
+            "github.example:org/repo.git",
+        ),
+    ],
+)
+def test_redact_preserves_ports_and_removes_credentials_and_suffixes(
+    identity: str, expected: str
+) -> None:
+    redacted = diagnostics._redact(identity)
+
+    assert redacted == expected
+    assert "token" not in redacted
+    assert "secret" not in redacted
+    assert "nope" not in redacted
+    assert "fragment" not in redacted
+
+
 def test_doctor_reports_a_missing_store_without_creating_it(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path / "home"))
 
