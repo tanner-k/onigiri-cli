@@ -70,6 +70,53 @@ def test_next_with_nothing_actionable_exits_1(home, capsys) -> None:
     assert run("next") == 1
 
 
+def test_json_flag_before_or_after_a_command_has_equivalent_output(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+
+    assert run("--json", "show", "AUTH") == 0
+    before = json.loads(capsys.readouterr().out)
+    assert run("show", "AUTH", "--json") == 0
+    after = json.loads(capsys.readouterr().out)
+
+    assert before == after == {**before, "key": "AUTH"}
+
+
+def test_nested_json_and_actor_flags_preserve_machine_output_and_event_actor(
+    home, capsys
+) -> None:
+    assert run(
+        "--actor", "agent:test", "note", "new", "--title", "Design", "--json"
+    ) == 0
+    note = json.loads(capsys.readouterr().out)
+
+    conn = db.connect(config.db_path())
+    try:
+        actor = conn.execute(
+            "SELECT actor FROM event WHERE note_slug = ?", (note["slug"],)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert actor == "agent:test"
+
+
+def test_json_empty_next_is_null_with_not_found_exit_code(home, capsys) -> None:
+    assert run("next", "--json") == 1
+    assert json.loads(capsys.readouterr().out) is None
+
+
+def test_json_unknown_key_is_a_structured_not_found_error(home, capsys) -> None:
+    assert run("show", "NOPE-1", "--json") == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"error": "no item with key 'NOPE-1'"}
+
+
+def test_json_invalid_argument_is_a_structured_user_error(home, capsys) -> None:
+    assert run("ls", "--kind", "not-a-kind", "--json") == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert "invalid choice" in payload["error"]
+
+
 def test_search(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Authentication", "--slug", "AUTH")
     capsys.readouterr()

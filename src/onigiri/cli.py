@@ -24,8 +24,50 @@ from onigiri import (
 from onigiri.models import Item, Repo
 
 
+class _ParseError(Exception):
+    """An argparse error that can be emitted as JSON."""
+
+
+class _Parser(argparse.ArgumentParser):
+    json_errors = False
+
+    def error(self, message: str) -> None:
+        if self.json_errors:
+            raise _ParseError(message)
+        super().error(message)
+
+
 def _emit(payload: Any, as_json: bool, human: str) -> None:
     print(json.dumps(payload, indent=2) if as_json else human)
+
+
+def _emit_error(error: Exception | str, as_json: bool) -> None:
+    """Emit a domain or parser error without mixing machine and human output."""
+    message = error.args[0] if isinstance(error, KeyError) else str(error)
+    if as_json:
+        print(json.dumps({"error": message}))
+    else:
+        print(f"error: {error}", file=sys.stderr)
+
+
+def _json_requested(argv: list[str] | None) -> bool:
+    tokens = sys.argv[1:] if argv is None else argv
+    # label's changes use REMAINDER, so flags after the command are labels by
+    # contract rather than global options (see its parser help below).
+    if "label" in tokens:
+        tokens = tokens[:tokens.index("label")]
+    return "--json" in tokens
+
+
+def _actor_requested(argv: list[str] | None) -> str:
+    tokens = sys.argv[1:] if argv is None else argv
+    actor = "human"
+    for index, token in enumerate(tokens):
+        if token == "--actor" and index + 1 < len(tokens):
+            actor = tokens[index + 1]
+        elif token.startswith("--actor="):
+            actor = token.removeprefix("--actor=")
+    return actor
 
 
 def _d(obj: Any) -> Any:
@@ -136,14 +178,15 @@ def _build_parser() -> argparse.ArgumentParser:
     # subcommand (`oni --json show X` and `oni show X --json` both work).
     # A subparser does not inherit its parent's options — argparse requires
     # each one to declare them itself, hence `parents=[common]` everywhere.
-    common = argparse.ArgumentParser(add_help=False)
+    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument("--json", action="store_true", help="structured output")
-    common.add_argument("--actor", default="human", help="who is making this change")
+    common.add_argument("--actor", help="who is making this change")
 
-    p = argparse.ArgumentParser(
+    p = _Parser(
         prog="oni", description="Local-first agent-native planning", parents=[common]
     )
-    sub = p.add_subparsers(dest="cmd")
+    p.set_defaults(json=False, actor="human")
+    sub = p.add_subparsers(dest="cmd", parser_class=_Parser)
 
     add = sub.add_parser("add", parents=[common], help="create an item")
     add.add_argument("--kind", required=True, choices=items.KINDS)
@@ -236,28 +279,26 @@ def _build_parser() -> argparse.ArgumentParser:
     lf.add_argument("ident")
     lf.add_argument("--predicate", choices=links.PREDICATES)
 
-    # No parents=[common]: a subparser's own --json default would clobber the
-    # global one. Label uses REMAINDER, which consumes all tokens after ident,
-    # so the subparser cannot inherit --json without breaking global flag parsing.
+    # Label uses REMAINDER, which consumes all tokens after ident. Its shared
+    # flags therefore work before the changes, while trailing --json/--actor
+    # stays an invalid label change as documented.
     lab = sub.add_parser(
-        "label",
+        "label", parents=[common],
         help="attach or remove labels: oni label AUTH-1 +bug -wip")
     lab.add_argument("ident", help="item key or note slug")
     lab.add_argument("changes", nargs=argparse.REMAINDER, metavar="+NAME|-NAME")
 
-    # No parents=[common]: a subparser's own --json default would clobber the
-    # global one, and `oni --json test KEY` is how an agent calls this.
-    te = sub.add_parser("test", help="run one item's test and record the result")
+    te = sub.add_parser("test", parents=[common], help="run one item's test and record the result")
     te.add_argument("key")
     te.add_argument("--repo", help="override the repo resolved from the item")
 
-    repo = sub.add_parser("repo", help="managed repositories")
+    repo = sub.add_parser("repo", parents=[common], help="managed repositories")
     repo_sub = repo.add_subparsers(dest="sub", required=True)
-    ra = repo_sub.add_parser("add", help="register a repo")
+    ra = repo_sub.add_parser("add", parents=[common], help="register a repo")
     ra.add_argument("path")
-    repo_sub.add_parser("ls", help="list registered repos")
+    repo_sub.add_parser("ls", parents=[common], help="list registered repos")
 
-    sc = sub.add_parser("sync-ci", help="pull the latest CI results onto items")
+    sc = sub.add_parser("sync-ci", parents=[common], help="pull the latest CI results onto items")
     sc.add_argument("repo", help="repo identity, path, directory name, or item key")
     sc.add_argument("--branch", help="restrict to the latest run on this branch")
     sc.add_argument("--artifact", default=ci.ARTIFACT_NAME,
@@ -352,7 +393,10 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         case "next":
             it = query.next_item(conn, kind=args.kind, under=args.under)
             if it is None:
-                print("nothing actionable", file=sys.stderr)
+                if j:
+                    _emit(None, True, "nothing actionable")
+                else:
+                    print("nothing actionable", file=sys.stderr)
                 return 1
             _emit(_d(it), j, _line(it))
         case "set":
@@ -446,10 +490,9 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         case "test":
             it = items.require_item(conn, args.key)
             if not it.test_target:
-                print(
-                    f"error: {it.key} has no test target;"
-                    f" set one with `oni set {it.key} --test-target ...`",
-                    file=sys.stderr,
+                _emit_error(
+                    f"{it.key} has no test target;"
+                    f" set one with `oni set {it.key} --test-target ...`", j
                 )
                 return 2
             repo = repos.require_repo(conn, args.repo or it.key)
@@ -534,7 +577,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             try:
                 executable = agents.oni_path()
             except FileNotFoundError as exc:
-                print(f"error: {exc}", file=sys.stderr)
+                _emit_error(exc, j)
                 return 2
             planned = agents.install(
                 executable=executable, log_dir=log_dir,
@@ -557,10 +600,10 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             # One subcommand, two independent projections: --md and --ics are
             # each optional and may be given together.
             if args.commit and args.md is None:
-                print("error: --commit needs --md", file=sys.stderr)
+                _emit_error("--commit needs --md", j)
                 return 2
             if args.md is None and args.ics is None:
-                print("error: nothing to export; pass --md or --ics", file=sys.stderr)
+                _emit_error("nothing to export; pass --md or --ics", j)
                 return 2
             written: list[str] = []
             if args.md is not None:
@@ -600,9 +643,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns the process exit code."""
+    _Parser.json_errors = _json_requested(argv)
     parser = _build_parser()
     try:
         args = parser.parse_args(argv)
+    except _ParseError as exc:
+        _emit_error(exc, True)
+        return 2
     except SystemExit as exc:
         # argparse calls sys.exit() directly on a parse error (e.g. an
         # invalid --status choice) instead of raising something main() can
@@ -612,6 +659,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd is None:
         parser.print_help(sys.stderr)
         return 2
+    # Every parser level accepts the common flags, but argparse assigns an
+    # absent descendant default after a present ancestor. Recover the command
+    # line value once so prefix and suffix forms remain equivalent.
+    args.json = _json_requested(argv)
+    args.actor = _actor_requested(argv)
 
     conn = db.connect(config.db_path())
     try:
@@ -624,10 +676,10 @@ def main(argv: list[str] | None = None) -> int:
     # FNF already becomes its own error type before it could reach here, and
     # catching it globally would silently turn the next stray `open()` — say,
     # a broken install's missing schema.sql — into a misleading "user error".
-    except (KeyError, ValueError, sqlite3.IntegrityError,
-            repos.ConfigError, items.DoneGateError, junit.JUnitError,
-            export.ExportError, labels.LabelError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (KeyError, ValueError, sqlite3.IntegrityError, repos.ConfigError,
+            items.DoneGateError, junit.JUnitError, export.ExportError,
+            labels.LabelError) as exc:
+        _emit_error(exc, args.json)
         return 2
     finally:
         conn.close()
