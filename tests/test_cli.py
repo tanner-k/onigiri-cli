@@ -3,7 +3,7 @@ import pathlib
 
 import pytest
 
-from onigiri import cli, config, db
+from onigiri import cli, config, db, docs
 
 
 @pytest.fixture
@@ -98,6 +98,78 @@ def test_nested_json_and_actor_flags_preserve_machine_output_and_event_actor(
     finally:
         conn.close()
     assert actor == "agent:test"
+
+
+def test_note_show_returns_the_full_note_without_writing(home, capsys) -> None:
+    body = "第一行\nemoji: 🥟\n" + "λ" * 4_000
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        note = docs.create_note(
+            conn, title="Long Unicode", body=body, kind="decision",
+            at="2026-09-06T10:00:00",
+        )
+        before = {
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug,title,body,kind,created_at,updated_at FROM note"
+                )
+            ],
+            "events": [tuple(row) for row in conn.execute("SELECT * FROM event")],
+        }
+    finally:
+        conn.close()
+
+    assert run("note", "show", note.slug, "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "id": note.id,
+        "slug": "long-unicode",
+        "title": "Long Unicode",
+        "body": body,
+        "kind": "decision",
+        "created_at": "2026-09-06T10:00:00",
+        "updated_at": "2026-09-06T10:00:00",
+    }
+
+    conn = db.connect(config.db_path())
+    try:
+        after = {
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug,title,body,kind,created_at,updated_at FROM note"
+                )
+            ],
+            "events": [tuple(row) for row in conn.execute("SELECT * FROM event")],
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_note_ls_is_stably_ordered_and_uses_the_default_bound(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        for number in range(201):
+            docs.create_note(
+                conn, title=f"Note {number:03d}", at="2026-09-06T10:00:00"
+            )
+    finally:
+        conn.close()
+
+    assert run("note", "ls", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [note["slug"] for note in payload] == [
+        f"note-{number:03d}" for number in range(200)
+    ]
+
+
+def test_note_show_missing_slug_is_a_structured_error(home, capsys) -> None:
+    assert run("note", "show", "missing", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no note with slug 'missing'"
+    }
 
 
 def test_json_empty_next_is_null_with_not_found_exit_code(home, capsys) -> None:

@@ -248,6 +248,9 @@ def _build_parser() -> argparse.ArgumentParser:
     nn.add_argument("--title", required=True)
     nn.add_argument("--body", default="")
     nn.add_argument("--kind")
+    ns = note.add_parser("show", parents=[common], help="one note by slug")
+    ns.add_argument("slug")
+    note.add_parser("ls", parents=[common], help="the 200 most recently updated notes")
 
     goal = sub.add_parser("goal", parents=[common], help="goals").add_subparsers(
         dest="sub", required=True
@@ -428,9 +431,22 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                   "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
                             for h in hits))
         case "note":
-            n = docs.create_note(conn, title=args.title, body=args.body,
-                                 kind=args.kind, actor=args.actor)
-            _emit(_d(n), j, f"{n.slug}  {n.title}")
+            if args.sub == "new":
+                n = docs.create_note(conn, title=args.title, body=args.body,
+                                     kind=args.kind, actor=args.actor)
+                _emit(_d(n), j, f"{n.slug}  {n.title}")
+            elif args.sub == "show":
+                n = docs.get_note(conn, args.slug)
+                if n is None:
+                    raise KeyError(f"no note with slug {args.slug!r}")
+                _emit(
+                    _d(n), j,
+                    f"{n.slug}  {n.title}\nkind: {n.kind or 'note'}\n"
+                    f"created: {n.created_at}\nupdated: {n.updated_at}\n\n{n.body}",
+                )
+            else:
+                found = query.list_notes(conn)
+                _emit(_d(found), j, "\n".join(f"{n.slug}  {n.title}" for n in found))
         case "goal":
             if args.sub == "new":
                 g = docs.create_goal(
