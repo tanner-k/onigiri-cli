@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from onigiri import events, keys, runner
+from onigiri import events, keys, repos, runner
 from onigiri.models import ClaimResult, Item
 
 KINDS: tuple[str, ...] = ("project", "epic", "story", "task")
@@ -500,7 +501,108 @@ class DoneGateError(Exception):
     """
 
 
-def _check_done_gate(item: Item, *, force: bool, reason: str | None) -> str | None:
+@dataclass(frozen=True, slots=True)
+class EvidenceAssessment:
+    """Whether stored evidence currently verifies a task's delivered scope."""
+
+    state: str
+    reason: str
+
+    @property
+    def verified(self) -> bool:
+        return self.state in {"verified", "not_applicable"}
+
+
+def _effective_repo(conn: sqlite3.Connection, item: Item, repo_id: int | None):
+    if repo_id is None:
+        return repos.repo_for_item(conn, item.key)
+    row = conn.execute("SELECT * FROM repo WHERE id = ?", (repo_id,)).fetchone()
+    return None if row is None else repos.Repo.from_row(row)
+
+
+def assess_completion_evidence(
+    conn: sqlite3.Connection,
+    item: Item,
+    *,
+    test_target: str | None = None,
+    repo_id: int | None = None,
+    status: str | None = None,
+) -> EvidenceAssessment:
+    """Assess the latest check against an item's current (or proposed) scope.
+
+    Revisions protect recording an observation.  The observed source identity,
+    target, and repository determine whether that observation still describes
+    what will be delivered after later administrative item edits.
+    """
+    effective_status = item.status if status is None else status
+    if effective_status == "waiting":
+        return EvidenceAssessment("unknown", "waiting work is not verified")
+    if status is None and conn.execute(
+        "SELECT 1 FROM item WHERE status = 'waiting' AND key IN (%s)" % ",".join("?" * len(item.path.split("/"))),
+        item.path.split("/"),
+    ).fetchone() is not None:
+        return EvidenceAssessment("unknown", "blocked by waiting work")
+    if item.kind != "task":
+        return EvidenceAssessment("unknown", "only tasks carry completion evidence")
+    try:
+        evidence = json.loads(item.last_check) if item.last_check else None
+    except json.JSONDecodeError:
+        evidence = None
+    if not isinstance(evidence, dict):
+        return EvidenceAssessment("unknown", "no structured check evidence")
+
+    target = item.test_target if test_target is None else test_target
+    repo = _effective_repo(conn, item, repo_id)
+    repository = repo.identity if repo else None
+    if evidence.get("target") != target or evidence.get("repository") != repository:
+        return EvidenceAssessment("stale", "evidence does not match the current check scope")
+
+    source = evidence.get("source")
+    if source == "not_applicable":
+        reason = evidence.get("reason")
+        if evidence.get("outcome") == "not_applicable" and isinstance(reason, str) and reason.strip():
+            return EvidenceAssessment("not_applicable", "not applicable")
+        return EvidenceAssessment("failed", "not-applicable evidence needs a reason")
+
+    if (
+        source not in {"local", "ci"}
+        or evidence.get("outcome") != "green"
+        or evidence.get("provenance_suitable") is not True
+    ):
+        return EvidenceAssessment("failed", "no current passing evidence")
+    if repo is None:
+        return EvidenceAssessment("failed", "passing evidence has no managed repository")
+
+    current = runner.capture_source_identity(repo.path)
+    if source == "local":
+        fields = {
+            "worktree": current["worktree"],
+            "commit": current["commit"],
+            "dirty": current["dirty"],
+            "source_fingerprint_after": current["fingerprint"],
+        }
+        if (
+            not isinstance(current["fingerprint"], str)
+            or evidence.get("source_fingerprint_before") != current["fingerprint"]
+            or any(evidence.get(field) != value for field, value in fields.items())
+        ):
+            return EvidenceAssessment("stale", "local evidence does not match delivered source")
+        return EvidenceAssessment("verified", "current local pass")
+
+    if not isinstance(current["commit"], str) or evidence.get("commit") != current["commit"]:
+        return EvidenceAssessment("stale", "CI evidence does not match delivered commit")
+    return EvidenceAssessment("verified", "current CI pass")
+
+
+def _check_done_gate(
+    conn: sqlite3.Connection,
+    item: Item,
+    *,
+    test_target: str | None,
+    repo_id: int | None,
+    force: bool,
+    reason: str | None,
+) -> str | None:
     """Decide whether ``item`` may become done.
 
     Returns:
@@ -508,22 +610,25 @@ def _check_done_gate(item: Item, *, force: bool, reason: str | None) -> str | No
         return means the caller must record a ``done_forced`` event.
 
     Raises:
-        DoneGateError: the task is not green and was not forced with a reason.
+        DoneGateError: the task lacks matching evidence and was not forced with a reason.
     """
-    if item.kind != "task" or item.test_status == "green":
+    if item.kind != "task":
         return None
-    if not force:
+    assessment = assess_completion_evidence(
+        conn, item, test_target=test_target, repo_id=repo_id, status="done"
+    )
+    if not force and not assessment.verified:
         raise DoneGateError(
-            f"{item.key} is a task with test_status={item.test_status!r};"
-            f" run `oni test {item.key}` until it is green,"
+            f"{item.key} lacks matching completion evidence ({assessment.reason});"
+            f" run `oni test {item.key}` or record --not-applicable with a reason,"
             f" or override with --force --reason '...'"
         )
-    if not (reason or "").strip():
+    if force and not (reason or "").strip():
         raise DoneGateError(
-            f"forcing {item.key} done past a {item.test_status!r} test requires"
+            f"forcing {item.key} done requires"
             f" --reason; overrides are recorded and show up in the digest"
         )
-    return reason.strip()
+    return reason.strip() if force else None
 
 
 def update_item(
@@ -593,7 +698,14 @@ def update_item(
 
         forced_reason: str | None = None
         if changes.get("status") == "done":
-            forced_reason = _check_done_gate(before, force=force, reason=reason)
+            forced_reason = _check_done_gate(
+                conn,
+                before,
+                test_target=changes.get("test_target", before.test_target),
+                repo_id=changes.get("repo_id", before.repo_id),
+                force=force,
+                reason=reason,
+            )
 
         assignments = [f"{field} = ?" for field in changes]
         params: list[object] = list(changes.values())

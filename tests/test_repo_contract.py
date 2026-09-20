@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 import pytest
 import stubs
@@ -49,6 +50,12 @@ def test_onigiri_never_writes_into_a_managed_repo(home, tmp_path) -> None:
     (d / "tests").mkdir(parents=True)
     (d / "tests" / "test_auth.py").write_text("def test_login(): pass\n")
     (d / ".onigiri.toml").write_text(CONFIG, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    subprocess.run(["git", "-C", str(d), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(d), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"], check=True,
+    )
 
     run("repo", "add", str(d))
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH", "--repo", str(d))

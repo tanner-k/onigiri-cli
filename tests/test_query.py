@@ -64,7 +64,7 @@ def test_next_prefers_earlier_due_at_equal_priority(conn: sqlite3.Connection) ->
 def test_next_skips_done_and_dropped(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
     items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, test_status="green", at=NOW)  # the Done gate
-    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, status="done", at=NOW)
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, status="done", force=True, reason="query fixture", at=NOW)
     items.update_item(conn, k["t2"], expected_revision=items.require_item(conn, k["t2"]).revision, status="dropped", at=NOW)
     assert query.next_item(conn, kind="task") is None
 
@@ -91,9 +91,9 @@ def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> No
     for title in ("Yesterday", "Today"):
         items.create_item(conn, kind="task", title=title, parent_key=story)
     items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="green")
-    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done", at="2026-08-03T18:00:00")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done", force=True, reason="query fixture", at="2026-08-03T18:00:00")
     items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, test_status="green")
-    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="done", at="2026-08-04T09:00:00")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="done", force=True, reason="query fixture", at="2026-08-04T09:00:00")
 
     got = query.list_items(conn, done_on="2026-08-04")
 

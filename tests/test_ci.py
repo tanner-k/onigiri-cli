@@ -210,7 +210,7 @@ def test_sync_does_not_touch_items_from_another_repo(
     assert items.require_item(board, task.key).test_status == "none"
 
 
-def test_sync_never_opens_the_done_gate_by_itself(
+def test_sync_rejects_ci_evidence_when_its_sha_is_not_delivered(
     board, repo, monkeypatch, tmp_path
 ) -> None:
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
@@ -218,8 +218,9 @@ def test_sync_never_opens_the_done_gate_by_itself(
     # AUTH-4 came back red, so it is still refused.
     with pytest.raises(items.DoneGateError):
         items.update_item(board, "AUTH-4", expected_revision=items.require_item(board, "AUTH-4").revision, status="done")
-    # AUTH-3 came back green, so it is now allowed.
-    assert items.update_item(board, "AUTH-3", expected_revision=items.require_item(board, "AUTH-3").revision, status="done").status == "done"
+    # AUTH-3 is green, but the synthetic CI SHA cannot describe this checkout.
+    with pytest.raises(items.DoneGateError, match="delivered commit"):
+        items.update_item(board, "AUTH-3", expected_revision=items.require_item(board, "AUTH-3").revision, status="done")
 
 
 def test_sync_rejects_a_result_when_the_item_changes_during_download(

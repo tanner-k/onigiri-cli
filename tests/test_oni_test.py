@@ -1,5 +1,6 @@
 import json
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -58,6 +59,12 @@ def managed(home, tmp_path):
     (d / "tests").mkdir(parents=True)
     (d / "tests" / "test_auth.py").write_text("def test_login(): pass\n")
     (d / ".onigiri.toml").write_text(CONFIG_GREEN, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    subprocess.run(["git", "-C", str(d), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(d), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"], check=True,
+    )
 
     run("repo", "add", str(d))
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH",
@@ -262,8 +269,7 @@ def test_oni_test_records_local_source_identity(managed, capsys) -> None:
     assert evidence["target"] == TARGET
     assert evidence["repository"]
     assert evidence["worktree"] == str(managed.resolve())
-    assert evidence["source_fingerprint_before"] is None
-    assert evidence["source_fingerprint_after"] is None
+    assert evidence["source_fingerprint_before"] == evidence["source_fingerprint_after"]
 
 
 def test_source_fingerprint_distinguishes_dirty_content(tmp_path: Path) -> None:
@@ -311,6 +317,7 @@ def test_oni_test_marks_a_tracked_mode_change_during_the_run_unsuitable(managed,
 
 
 def test_oni_test_marks_an_initialized_repository_without_head_unsuitable(managed, capsys) -> None:
+    shutil.rmtree(managed / ".git")
     subprocess.run(["git", "init", "-q", str(managed)], check=True)
     subprocess.run(["git", "-C", str(managed), "add", "."], check=True)
 

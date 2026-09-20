@@ -168,7 +168,7 @@ class TestRun:
 def _git_bytes(repo_path: Path, args: list[str]) -> bytes | None:
     try:
         done = subprocess.run(
-            ["git", "-C", str(repo_path), *args], shell=False,
+            ["git", "--no-optional-locks", "-C", str(repo_path), *args], shell=False,
             capture_output=True, timeout=10,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):

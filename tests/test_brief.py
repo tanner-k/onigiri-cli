@@ -57,10 +57,9 @@ def test_date_is_derived_from_the_injected_clock(conn: sqlite3.Connection) -> No
 
 def test_closed_items_are_not_in_the_brief(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    # Green first, then done: the Done gate reads the item as it was *before*
-    # the call, so a green submitted alongside `done` is not evidence.
+    # This fixture is about brief filtering, so record the explicit override.
     items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="green")
-    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done", force=True, reason="brief fixture")
     items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="dropped")
     result = brief.build_brief(conn, at="2026-08-04T07:00:00")
     assert result.due == ()
@@ -233,9 +232,9 @@ def test_a_successful_push_is_recorded_too(conn: sqlite3.Connection) -> None:
 
 
 def _close(conn: sqlite3.Connection, key: str, *, at: str) -> None:
-    """Take a task green and then done — the only path the Done gate allows."""
+    """Close a fixture task without making fake test status into evidence."""
     items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, test_status="green", at=at)
-    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="done", at=at)
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="done", force=True, reason="digest fixture", at=at)
 
 
 def test_digest_lists_what_closed_that_day(conn: sqlite3.Connection) -> None:
