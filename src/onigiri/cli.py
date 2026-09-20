@@ -306,10 +306,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser("brief", parents=[common], help="morning brief")
     br.add_argument("--date", help="YYYY-MM-DD; defaults to today")
+    br.add_argument("--publish", action="store_true", help="save as a note")
     br.add_argument("--push", action="store_true", help="also send to ntfy")
 
     dg = sub.add_parser("digest", parents=[common], help="evening digest")
     dg.add_argument("--date", help="YYYY-MM-DD; defaults to today")
+    dg.add_argument("--publish", action="store_true", help="save as a note")
     dg.add_argument("--push", action="store_true", help="also send to ntfy")
     ia = sub.add_parser("install-agents", parents=[common],
                         help="render the launchd agents; --write to install them")
@@ -538,12 +540,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 "\n".join(f"{s:<6} {k}" for k, s in updated) or "nothing matched",
             )
         case "brief":
+            if args.push and not args.publish:
+                _emit_error("--push needs --publish", j)
+                return 2
             snapshot = brief.build_brief(conn, at=_day_start(args.date))
             text = brief.render_brief(snapshot)
-            note, push = brief.publish(
-                conn, title=f"Brief {snapshot.date}", body=text, kind="brief",
-                push=args.push, actor=args.actor, at=snapshot.at,
-            )
+            note = push = None
+            if args.publish:
+                note, push = brief.publish(
+                    conn, title=f"Brief {snapshot.date}", body=text, kind="brief",
+                    push=args.push, actor=args.actor, at=snapshot.at,
+                )
             if push is not None and not push.ok and not j:
                 # The failure is already an event and shows up in tonight's
                 # digest — that path stays silent, by spec, for the unattended
@@ -554,12 +561,17 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 {"brief": _d(snapshot), "note": _d(note), "push": _d(push)}, j, text
             )
         case "digest":
+            if args.push and not args.publish:
+                _emit_error("--push needs --publish", j)
+                return 2
             summary = brief.build_digest(conn, at=_day_start(args.date))
             text = brief.render_digest(summary)
-            note, push = brief.publish(
-                conn, title=f"Digest {summary.date}", body=text, kind="digest",
-                push=args.push, actor=args.actor, at=summary.at,
-            )
+            note = push = None
+            if args.publish:
+                note, push = brief.publish(
+                    conn, title=f"Digest {summary.date}", body=text, kind="digest",
+                    push=args.push, actor=args.actor, at=summary.at,
+                )
             if push is not None and not push.ok and not j:
                 print(f"warning: push failed: {push.error}", file=sys.stderr)
             _emit(
@@ -665,7 +677,12 @@ def main(argv: list[str] | None = None) -> int:
     args.json = _json_requested(argv)
     args.actor = _actor_requested(argv)
 
-    conn = db.connect(config.db_path())
+    path = config.db_path()
+    summary = args.cmd in ("brief", "digest") and not args.publish
+    if summary and not path.exists():
+        conn = db.connect(":memory:")
+    else:
+        conn = db.connect(path, read_only=summary)
     try:
         db.init_schema(conn)
         return _dispatch(args, conn)

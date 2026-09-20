@@ -53,6 +53,11 @@ def test_the_digest_fires_in_the_evening(tmp_path: Path) -> None:
     assert {e["Hour"] for e in data["StartCalendarInterval"]} == {18}
 
 
+def test_scheduled_summaries_publish_and_push() -> None:
+    assert _by_name("morning-brief").args == ("brief", "--publish", "--push")
+    assert _by_name("evening-digest").args == ("digest", "--publish", "--push")
+
+
 def test_the_nightly_export_has_no_weekday(tmp_path: Path) -> None:
     data = _plist(_by_name("markdown-export"), tmp_path)
     assert len(data["StartCalendarInterval"]) == 1

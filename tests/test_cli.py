@@ -544,7 +544,7 @@ def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
 
 
-def test_brief_prints_and_persists(capsys, home) -> None:
+def test_brief_prints_without_persisting(capsys, home) -> None:
     assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
     capsys.readouterr()
     assert run("brief", "--date", "2026-08-04") == 0
@@ -556,7 +556,7 @@ def test_brief_prints_and_persists(capsys, home) -> None:
         rows = conn.execute("SELECT kind, title FROM note").fetchall()
     finally:
         conn.close()
-    assert [(r["kind"], r["title"]) for r in rows] == [("brief", "Brief 2026-08-04")]
+    assert rows == []
 
 
 def test_brief_json_carries_every_section(capsys, home) -> None:
@@ -564,8 +564,99 @@ def test_brief_json_carries_every_section(capsys, home) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["brief"]["date"] == "2026-08-04"
     assert payload["brief"]["due"] == []
+    assert payload["note"] is None
+    assert payload["push"] is None
+
+
+def test_empty_brief_does_not_create_a_store(capsys, home) -> None:
+    assert not config.db_path().exists()
+    assert run("brief", "--date", "2026-08-04") == 0
+    capsys.readouterr()
+    assert not config.db_path().exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "heading"), [("brief", "Brief"), ("digest", "Digest")]
+)
+def test_summaries_read_a_read_only_store_without_changing_it(
+    capsys, home, command, heading
+) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    path = config.db_path()
+    conn = db.connect(path)
+    try:
+        before = {
+            "items": [
+                tuple(row) for row in conn.execute(
+                    "SELECT key, created_at, updated_at FROM item ORDER BY id"
+                )
+            ],
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug, created_at, updated_at FROM note ORDER BY id"
+                )
+            ],
+            "events": [
+                tuple(row) for row in conn.execute(
+                    "SELECT id, ts FROM event ORDER BY id"
+                )
+            ],
+        }
+    finally:
+        conn.close()
+    path.chmod(0o444)
+    try:
+        assert run(command, "--date", "2026-08-04") == 0
+    finally:
+        path.chmod(0o644)
+    assert f"{heading} 2026-08-04" in capsys.readouterr().out
+    conn = db.connect(path)
+    try:
+        after = {
+            "items": [
+                tuple(row) for row in conn.execute(
+                    "SELECT key, created_at, updated_at FROM item ORDER BY id"
+                )
+            ],
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug, created_at, updated_at FROM note ORDER BY id"
+                )
+            ],
+            "events": [
+                tuple(row) for row in conn.execute(
+                    "SELECT id, ts FROM event ORDER BY id"
+                )
+            ],
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_brief_publish_creates_one_attributed_note_event(capsys, home) -> None:
+    assert run(
+        "brief", "--date", "2026-08-04", "--publish", "--actor", "agent:test", "--json"
+    ) == 0
+    payload = json.loads(capsys.readouterr().out)
     assert payload["note"]["kind"] == "brief"
     assert payload["push"] is None
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute(
+            "SELECT field, new, actor FROM event WHERE note_slug = ?",
+            (payload["note"]["slug"],),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [tuple(row) for row in rows] == [("created", "brief", "agent:test")]
+
+
+def test_brief_push_requires_explicit_publish(capsys, home) -> None:
+    assert run("brief", "--date", "2026-08-04", "--push") == 2
+    assert "--push needs --publish" in capsys.readouterr().err
 
 
 def test_brief_rejects_a_bad_date(capsys, home) -> None:
@@ -615,7 +706,7 @@ def test_export_commit_on_a_user_supplied_dir_still_errors(
 def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     # No config.toml exists, so there is no topic: the push fails and the
     # brief is still in the database.
-    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push", "--json") == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["push"]["ok"] is False
     assert "topic" in payload["push"]["error"]
@@ -630,9 +721,9 @@ def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
 
 def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> None:
     # The digest surfaces this failure by spec (§14) — that's for the
-    # unattended job. An interactive `oni brief --push` should not make the
+    # unattended job. An interactive `oni brief --publish --push` should not make the
     # user wait until evening to learn their push is broken.
-    assert run("brief", "--date", "2026-08-04", "--push") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push") == 0
     err = capsys.readouterr().err
     assert "warning: push failed:" in err
     assert "topic" in err
@@ -641,27 +732,22 @@ def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> N
 def test_brief_push_failure_is_silent_in_json_mode(capsys, home) -> None:
     # The payload already carries push.ok / push.error; --json is for a
     # machine reader, not a place to also print a human warning.
-    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push", "--json") == 0
     assert "warning:" not in capsys.readouterr().err
 
 
-def test_digest_prints_and_persists(capsys, home) -> None:
+def test_digest_prints_without_persisting(capsys, home) -> None:
+    assert not config.db_path().exists()
     assert run("digest", "--date", "2026-08-04") == 0
     assert "Digest 2026-08-04" in capsys.readouterr().out
-
-    conn = db.connect(config.db_path())
-    try:
-        rows = conn.execute("SELECT kind FROM note").fetchall()
-    finally:
-        conn.close()
-    assert [r["kind"] for r in rows] == ["digest"]
+    assert not config.db_path().exists()
 
 
 def test_digest_json_carries_the_note_and_no_push(capsys, home) -> None:
     assert run("digest", "--date", "2026-08-04", "--json") == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["digest"]["date"] == "2026-08-04"
-    assert payload["note"]["kind"] == "digest"
+    assert payload["note"] is None
     assert payload["push"] is None
 
 

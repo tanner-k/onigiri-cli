@@ -127,8 +127,9 @@ and no test.
 | `kind` | `str \| None` | Free-form: `idea`, `spec`, `decision`, `reference`, `log`. Unconstrained by design — notes are a scratch surface. |
 | `created_at` / `updated_at` | `str` | As on `Item`. |
 
-`oni brief` and `oni digest` write a note *before* they push a notification, so a
-dead ntfy server costs an alert and never a record.
+`oni brief` and `oni digest` only render a summary. `--publish` writes a note
+before an optional `--push`, so a dead ntfy server costs an alert and never a
+record.
 
 ---
 

@@ -4,8 +4,8 @@ Four scheduled jobs, all optional, all local.
 
 | Agent | Schedule | Command |
 |---|---|---|
-| `morning-brief` | weekdays 07:00 | `oni brief --push` |
-| `evening-digest` | weekdays 18:00 | `oni digest --push` |
+| `morning-brief` | weekdays 07:00 | `oni brief --publish --push` |
+| `evening-digest` | weekdays 18:00 | `oni digest --publish --push` |
 | `markdown-export` | nightly 23:30 | `oni export --md --commit` |
 | `calendar` | always up | `oni serve-ics` |
 
@@ -33,10 +33,10 @@ port = 8765
 
 ## Notifications
 
-`oni brief` and `oni digest` write a `note` row **before** they push. A dead
-ntfy server costs you a phone alert and never a record — the notification
-service is not the system of record, so `oni search` still finds every brief you
-have ever generated.
+`oni brief` and `oni digest` only render a summary. Add `--publish` to save it
+as a note; `--push` then optionally sends that saved note to ntfy. A dead ntfy
+server costs you a phone alert and never a record — the notification service is
+not the system of record, so `oni search` still finds every published brief.
 
 ntfy topics are unauthenticated: anyone who knows the topic can read it. Use a
 long random name, or self-host. The default sends `Cache: no`, which turns off
@@ -68,7 +68,7 @@ A quick way to tell retention is working, against your own server:
 curl -s "http://127.0.0.1:8090/<your-topic>/json?poll=1"
 ```
 
-An empty result after a successful `oni brief --push` means `Cache: no` is still
+An empty result after a successful `oni brief --publish --push` means `Cache: no` is still
 in play — set `cache = true`.
 
 ### Reaching your own server from the same machine
@@ -76,7 +76,7 @@ in play — set `cache = true`.
 Point `[ntfy].server` at `http://127.0.0.1:<port>`, not the LAN address, when
 Onigiri and ntfy run on the same Mac. macOS 26 gates local-network access per
 executable and *silently blackholes* connections rather than refusing them, so a
-LAN address makes `oni brief --push` fail with an opaque `URLError: timed out`
+LAN address makes `oni brief --publish --push` fail with an opaque `URLError: timed out`
 while `curl` from the same shell succeeds. Loopback is not subject to that gate.
 Your phone still uses the LAN address, via the server's own `base-url`.
 
@@ -101,7 +101,7 @@ The consequence is that **the calendar is Mac-only. Your iPhone cannot see it.**
 An iCloud subscription would sync to the phone but cannot reach loopback; a
 direct subscription on the phone would need this Mac reachable over the LAN,
 which `serve` refuses. That is the design working as intended, not a gap — for
-awareness away from the desk, use `oni brief --push`, which goes to your phone
+awareness away from the desk, use `oni brief --publish --push`, which goes to your phone
 over ntfy.
 
 Set the refresh to 5 minutes. Subscribed calendars are read-only in Calendar.app,

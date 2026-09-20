@@ -41,8 +41,8 @@ Core (schema + CLI), the test gate, the routines, and the web UI with charts.
                                 # existing directory
     oni install-agents         # launchd plists for all of the above
 
-Both `brief` and `digest` are persisted as notes before anything is pushed, so a
-notification service is never the system of record. See
+Both `brief` and `digest` are read-only by default; add `--publish` to save a
+note, then `--push` to notify. See
 [docs/routines.md](docs/routines.md) for the ntfy topic, the calendar
 subscription, and why Google Calendar is not the supported path.
 

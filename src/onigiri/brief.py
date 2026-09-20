@@ -1,8 +1,8 @@
-"""The morning brief: what is due, what is moving, and what is red.
+"""Read-only summaries and their optional published notes.
 
-A brief is a ``note`` row before it is a notification. ``publish`` commits the
-row first and pushes second, so a dead ntfy server costs you a phone alert and
-never a record — a notification service is never the system of record.
+``publish`` commits a note first and pushes second, so a dead ntfy server costs
+you a phone alert and never a record — a notification service is never the
+system of record.
 """
 
 from __future__ import annotations
