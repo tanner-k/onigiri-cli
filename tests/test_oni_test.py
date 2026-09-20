@@ -285,6 +285,45 @@ def test_source_fingerprint_distinguishes_dirty_content(tmp_path: Path) -> None:
     assert clean["fingerprint"] != dirty["fingerprint"]
 
 
+def test_oni_test_marks_a_tracked_mode_change_during_the_run_unsuitable(managed, capsys) -> None:
+    command = (
+        "import os, pathlib, sys; os.chmod('tests/test_auth.py', 0o755); "
+        f"pathlib.Path(sys.argv[1]).write_text({stubs.one_case(TARGET)!r})"
+    )
+    (managed / ".onigiri.toml").write_text(
+        stubs.config(test=f"{PY} -c {shlex.quote(command)} {{report}} {{target}}"),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q", str(managed)], check=True)
+    subprocess.run(["git", "-C", str(managed), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(managed), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source_fingerprint_before"] != evidence["source_fingerprint_after"]
+    assert evidence["provenance_suitable"] is False
+
+
+def test_oni_test_marks_an_initialized_repository_without_head_unsuitable(managed, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(managed)], check=True)
+    subprocess.run(["git", "-C", str(managed), "add", "."], check=True)
+
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["commit"] is None
+    assert evidence["source_fingerprint_before"] is None
+    assert evidence["source_fingerprint_after"] is None
+    assert evidence["provenance_suitable"] is False
+
+
 def test_oni_test_records_explicit_not_applicable_reason(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Loose", "--slug", "INBOX")
     run("add", "--kind", "epic", "--title", "v1", "--parent", "INBOX")

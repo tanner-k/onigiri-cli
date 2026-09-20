@@ -213,7 +213,7 @@ def capture_source_identity(repo_path: Path | str) -> dict[str, object | None]:
     index_path = _git_bytes(root, ["rev-parse", "--git-path", "index"])
     tracked = _git_bytes(root, ["ls-files", "-z"])
     untracked = _git_bytes(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-    if status is None or index_path is None or tracked is None or untracked is None:
+    if head is None or status is None or index_path is None or tracked is None or untracked is None:
         return {"worktree": str(root), "commit": None, "dirty": None, "fingerprint": None}
     try:
         index = Path(os.fsdecode(index_path).strip())
@@ -227,7 +227,7 @@ def capture_source_identity(repo_path: Path | str) -> dict[str, object | None]:
     if tracked_digest is None or untracked_digest is None:
         return {"worktree": str(root), "commit": None, "dirty": None, "fingerprint": None}
     digest = sha256()
-    for value in (head or b"", index_digest.encode(), tracked_digest.encode(), untracked_digest.encode()):
+    for value in (head, status, index_digest.encode(), tracked_digest.encode(), untracked_digest.encode()):
         digest.update(value + b"\0")
     return {
         "worktree": str(root),
