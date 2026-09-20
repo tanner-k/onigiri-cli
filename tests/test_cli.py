@@ -591,10 +591,9 @@ def test_help_does_not_list_triage(home, capsys) -> None:
     assert "triage" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("command", ("capture", "doctor"))
-def test_help_does_not_list_removed_voice_commands(home, capsys, command: str) -> None:
+def test_help_does_not_list_removed_voice_capture_command(home, capsys) -> None:
     assert run("--help") == 0
-    assert command not in capsys.readouterr().out
+    assert "capture" not in capsys.readouterr().out
 
 
 def test_mv_reparents(home, capsys) -> None:

@@ -18,7 +18,7 @@ import sys
 from typing import Any
 
 from onigiri import (
-    agents, brief, ci, config, db, docs, events, export, ics, items, junit, keys, labels,
+    agents, brief, ci, config, db, diagnostics, docs, events, export, ics, items, junit, keys, labels,
     links, query, repos, runner, search,
 )
 from onigiri.models import Event, Item, Note, Repo
@@ -467,6 +467,9 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="where to write; defaults to ~/Library/LaunchAgents")
     ia.add_argument("--log-dir", dest="log_dir",
                     help="agent log destination; defaults to $ONIGIRI_HOME/logs")
+
+    sub.add_parser("doctor", parents=[common],
+                   help="report installation, store, and repository diagnostics")
 
     # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
     # the default None, present-without-a-value gives the const "", and "" means
@@ -968,6 +971,16 @@ def main(argv: list[str] | None = None) -> int:
     # line value once so prefix and suffix forms remain equivalent.
     args.json = _json_requested(argv)
     args.actor = _actor_requested(argv)
+
+    if args.cmd == "doctor":
+        report = diagnostics.report()
+        _emit(report, args.json, "\n".join([
+            f"executable: {report['executable']['path'] or 'not found'}",
+            f"package: {report['package']['path']} ({report['package']['version'] or 'unknown'})",
+            f"checkout: {report['checkout']['path']}",
+            f"store: {report['store']['path']} ({report['store']['status']})",
+        ]))
+        return 0
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
