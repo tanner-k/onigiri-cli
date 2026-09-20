@@ -37,7 +37,9 @@ DASHBOARD_LABELS = {
 def _age(updated_at: str) -> str:
     """A compact age from Onigiri's ISO timestamps for dashboard context."""
     then = datetime.fromisoformat(updated_at)
-    now = datetime.now(UTC).replace(tzinfo=None)
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
     seconds = max(0, int((now - then).total_seconds()))
     if seconds < 60:
         return "now"

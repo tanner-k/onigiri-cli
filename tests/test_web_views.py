@@ -445,6 +445,23 @@ def test_board_distinguishes_owner_age_and_completion_evidence(
     assert f'href="/item/{keys["t1"]}#context"' in unknown_card
 
 
+@pytest.mark.parametrize(
+    "updated_at",
+    ["2026-08-03T12:00:00Z", "2026-08-03T14:00:00+02:00"],
+)
+def test_dashboard_routes_render_timezone_aware_updated_at(
+    client: TestClient, store: sqlite3.Connection, updated_at: str
+) -> None:
+    keys = _tree(store)
+    store.execute("UPDATE item SET updated_at = ? WHERE key = ?", (updated_at, keys["t1"]))
+    store.commit()
+
+    for path in (f"/board?under={keys['p']}", f"/item/{keys['t1']}"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "Updated " in response.text
+
+
 def test_the_board_under_filter_scopes_to_a_subtree(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
