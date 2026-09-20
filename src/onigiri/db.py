@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
 SCHEMA_VERSION = 3
@@ -69,6 +70,77 @@ def validate_schema_version(conn: sqlite3.Connection) -> None:
         raise RuntimeError(
             f"database schema version {version} needs migration to {SCHEMA_VERSION}"
         )
+
+
+def _backup_snapshot(conn: sqlite3.Connection) -> dict[str, list[Any]]:
+    """The authoritative rows whose committed identity proves a restore."""
+    item_columns = {row[1] for row in conn.execute("PRAGMA table_info(item)")}
+    return {
+        "keys": [row[0] for row in conn.execute("SELECT key FROM item ORDER BY key")],
+        "links": [tuple(row) for row in conn.execute(
+            "SELECT src_type,src_id,dst_type,dst_id,predicate FROM link ORDER BY id"
+        )],
+        "evidence": [tuple(row) for row in conn.execute(
+            "SELECT key,last_check FROM item WHERE last_check IS NOT NULL ORDER BY key"
+        )] if "last_check" in item_columns else [],
+        "events": [tuple(row) for row in conn.execute(
+            "SELECT id,ts,item_key,note_slug,goal_slug,field,old,new,actor FROM event ORDER BY id"
+        )],
+    }
+
+
+def backup(source: Path | str, destination: Path | str) -> dict[str, object]:
+    """Copy ``source`` with SQLite's backup API and validate the new restore.
+
+    The source is opened read-only and never initialized or migrated, so this
+    also works for a supported pre-upgrade store.  ``destination`` must not
+    exist: a backup never replaces a store selected by the caller.
+    """
+    source_path = Path(source)
+    destination_path = Path(destination)
+    if not source_path.is_file():
+        raise ValueError(f"source database does not exist: {source_path}")
+    try:
+        with destination_path.open("xb"):
+            pass
+    except FileExistsError as exc:
+        raise ValueError(f"backup destination already exists: {destination_path}") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot create backup destination {destination_path}: {exc}") from exc
+
+    source_conn: sqlite3.Connection | None = None
+    destination_conn: sqlite3.Connection | None = None
+    try:
+        source_conn = connect(source_path, read_only=True)
+        source_conn.execute("BEGIN")
+        snapshot = _backup_snapshot(source_conn)
+        destination_conn = sqlite3.connect(destination_path)
+        source_conn.backup(destination_conn)
+        destination_conn.close()
+        destination_conn = None
+
+        restored = connect(destination_path, read_only=True)
+        try:
+            integrity = [row[0] for row in restored.execute("PRAGMA integrity_check")]
+            if integrity != ["ok"]:
+                raise ValueError("backup validation failed: integrity_check did not return ok")
+            if _backup_snapshot(restored) != snapshot:
+                raise ValueError("backup validation failed: restored rows differ from source snapshot")
+        finally:
+            restored.close()
+    except sqlite3.Error as exc:
+        raise ValueError(f"backup failed: {exc}") from exc
+    finally:
+        if destination_conn is not None:
+            destination_conn.close()
+        if source_conn is not None:
+            source_conn.close()
+
+    return {
+        "source": str(source_path),
+        "destination": str(destination_path),
+        **{name: len(rows) for name, rows in snapshot.items()},
+    }
 
 
 def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:

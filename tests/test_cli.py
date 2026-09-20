@@ -1,5 +1,6 @@
 import json
 import pathlib
+import sqlite3
 
 import pytest
 
@@ -37,6 +38,36 @@ def test_add_project_and_show(home, capsys) -> None:
     assert run("show", "AUTH", "--json") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["key"] == "AUTH" and out["kind"] == "project"
+
+
+def test_backup_copies_an_older_store_without_initializing_or_migrating_it(home, tmp_path, capsys) -> None:
+    source = config.db_path()
+    conn = db.connect(source)
+    try:
+        db.init_schema(conn)
+        conn.execute("ALTER TABLE item DROP COLUMN last_check")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_expires_at")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_token")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_session")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_owner")
+        conn.execute("ALTER TABLE item DROP COLUMN revision")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+    destination = tmp_path / "copy.db"
+
+    assert run("backup", str(destination), "--json") == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == str(source)
+    assert result["destination"] == str(destination)
+    for path in (source, destination):
+        conn = sqlite3.connect(path)
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        finally:
+            conn.close()
 
 
 def test_add_child_requires_parent(home, capsys) -> None:

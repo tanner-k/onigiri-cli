@@ -471,6 +471,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[common],
                    help="report installation, store, and repository diagnostics")
 
+    backup = sub.add_parser("backup", parents=[common],
+                            help="copy and validate the store at a new path")
+    backup.add_argument("destination", help="new SQLite backup destination")
+
     # nargs="?" is what makes `--ics` and `--ics PATH` both work: absent leaves
     # the default None, present-without-a-value gives the const "", and "" means
     # "use the default path". Two flags instead of four. `--md` follows the same
@@ -979,6 +983,21 @@ def main(argv: list[str] | None = None) -> int:
             f"package: {report['package']['path']} ({report['package']['version'] or 'unknown'})",
             f"checkout: {report['checkout']['path']}",
             f"store: {report['store']['path']} ({report['store']['status']})",
+        ]))
+        return 0
+
+    if args.cmd == "backup":
+        try:
+            report = db.backup(config.home() / "onigiri.db", args.destination)
+        except ValueError as exc:
+            _emit_error(exc, args.json)
+            return 2
+        _emit(report, args.json, "\n".join([
+            f"backup: {report['destination']}",
+            f"keys: {report['keys']}",
+            f"links: {report['links']}",
+            f"evidence: {report['evidence']}",
+            f"events: {report['events']}",
         ]))
         return 0
 
