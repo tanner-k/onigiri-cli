@@ -6,6 +6,7 @@ import importlib.metadata
 import os
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -28,11 +29,40 @@ def _package_version() -> str | None:
 def _redact(identity: str) -> str:
     """Remove credentials and query strings from a stored remote identity."""
     parsed = urlsplit(identity)
-    if parsed.scheme and parsed.netloc:
-        return urlunsplit((parsed.scheme, parsed.hostname or "", parsed.path, "", ""))
+    if parsed.scheme:
+        return urlunsplit((parsed.scheme, parsed.hostname or parsed.netloc, parsed.path, "", ""))
     if not identity.startswith("/") and "@" in identity:
         return identity.rsplit("@", 1)[1]
     return identity
+
+
+def _repository(identity: str, repo_path: str) -> dict[str, object]:
+    path = Path(repo_path)
+    result: dict[str, object] = {"identity": _redact(identity), "path": repo_path}
+    try:
+        if not path.is_dir():
+            return result | {"status": "missing", "readable": None, "writable": None,
+                             "accessible": None}
+        readable = os.access(path, os.R_OK)
+        writable = os.access(path, os.W_OK)
+        accessible = os.access(path, os.X_OK)
+    except OSError:
+        return result | {"status": "inaccessible", "readable": False, "writable": False,
+                         "accessible": False}
+    return result | {
+        "status": "resolved" if readable and accessible else "inaccessible",
+        "readable": readable,
+        "writable": writable,
+        "accessible": accessible,
+    }
+
+
+def _checkout(package: Path) -> dict[str, object]:
+    candidate = package.parent.parent
+    source_package = candidate / "src" / "onigiri"
+    if (candidate / ".git").exists() and source_package.resolve() == package.resolve():
+        return {"path": str(candidate), "version": onigiri.__version__, "matches_package": True}
+    return {"path": None, "version": None, "matches_package": False}
 
 
 def _store(path: Path) -> tuple[dict[str, object], list[dict[str, object]]]:
@@ -72,14 +102,7 @@ def _store(path: Path) -> tuple[dict[str, object], list[dict[str, object]]]:
         except sqlite3.Error as exc:
             report["repositories_error"] = str(exc)
             return report, []
-        return report, [
-            {
-                "identity": _redact(identity),
-                "path": repo_path,
-                "status": "resolved" if Path(repo_path).is_dir() else "missing",
-            }
-            for identity, repo_path in rows
-        ]
+        return report, [_repository(identity, repo_path) for identity, repo_path in rows]
     except sqlite3.Error as exc:
         report.update(status="inaccessible", readable=False, error=str(exc))
         return report, []
@@ -89,21 +112,27 @@ def _store(path: Path) -> tuple[dict[str, object], list[dict[str, object]]]:
 
 def report() -> dict[str, object]:
     """Describe the current installation and store without changing either."""
-    checkout = Path(__file__).resolve().parents[2]
     package = Path(onigiri.__file__).resolve().parent
     executable = shutil.which("oni")
     store, repositories = _store(_absolute(config.home()) / "onigiri.db")
+    invocation = Path(sys.argv[0]).resolve()
+    candidate = Path(executable).resolve() if executable else None
+    if store["status"] == "current" and "repositories_error" not in store:
+        repositories_status = "available"
+    elif store["status"] in ("older", "newer"):
+        repositories_status = "unavailable_schema"
+    else:
+        repositories_status = "unavailable_store"
     return {
+        "invocation": {"path": str(invocation)},
         "executable": {
-            "path": str(Path(executable).resolve()) if executable else None,
-            "version": _package_version(),
+            "path": str(candidate) if candidate else None,
+            "version": None,
+            "matches_invocation": candidate == invocation if candidate else None,
         },
-        "package": {"path": str(package), "version": _package_version()},
-        "checkout": {
-            "path": str(checkout),
-            "version": onigiri.__version__,
-            "matches_package": package.parent == checkout / "src",
-        },
+        "package": {"path": str(package), "version": onigiri.__version__},
+        "checkout": _checkout(package),
         "store": store,
         "repositories": repositories,
+        "repositories_status": repositories_status,
     }

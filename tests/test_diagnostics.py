@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -64,8 +66,136 @@ def test_doctor_resolves_repositories_without_exposing_remote_credentials(
         "identity": "https://example.test/org/repo.git",
         "path": str(repo),
         "status": "resolved",
+        "readable": True,
+        "writable": True,
+        "accessible": True,
     }]
     assert "token" not in payload and "secret" not in payload and "nope" not in payload
+
+
+def test_doctor_redacts_file_remote_query_and_fragment(tmp_path, monkeypatch, capsys) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    path = home / "onigiri.db"
+    conn = db.connect(path)
+    db.init_schema(conn)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    conn.execute(
+        "INSERT INTO repo (identity, path, added_at) VALUES (?, ?, ?)",
+        ("file://token:secret@localhost/repo?access_token=secret#fragment", str(repo), "now"),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("ONIGIRI_HOME", str(home))
+
+    assert cli.main(["doctor", "--json"]) == 0
+
+    payload = capsys.readouterr().out
+    assert json.loads(payload)["repositories"][0]["identity"] == "file://localhost/repo"
+    assert "secret" not in payload and "fragment" not in payload
+
+
+def test_report_keeps_path_candidate_version_unknown_and_reports_mismatch(monkeypatch) -> None:
+    monkeypatch.setattr(diagnostics.shutil, "which", lambda _: "/stale/bin/oni")
+    monkeypatch.setattr(sys, "argv", ["/active/bin/oni"])
+    monkeypatch.setattr(sys, "executable", "/active/bin/python")
+    monkeypatch.setenv("ONIGIRI_HOME", "/tmp/isolated-onigiri-home")
+
+    report = diagnostics.report()
+
+    assert report["invocation"]["path"] == "/active/bin/oni"
+    assert report["package"]["version"] == diagnostics.onigiri.__version__
+    assert report["executable"] == {
+        "path": "/stale/bin/oni",
+        "version": None,
+        "matches_invocation": False,
+    }
+
+
+def test_report_does_not_claim_a_wheel_install_is_a_checkout(monkeypatch, tmp_path) -> None:
+    package = tmp_path / "site-packages" / "onigiri"
+    package.mkdir(parents=True)
+    module = package / "diagnostics.py"
+    module.touch()
+    monkeypatch.setattr(diagnostics, "__file__", str(module))
+    monkeypatch.setattr(diagnostics.onigiri, "__file__", str(package / "__init__.py"))
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path / "home"))
+
+    report = diagnostics.report()
+
+    assert report["checkout"] == {"path": None, "version": None, "matches_package": False}
+
+
+def test_report_recognizes_checkout_containing_the_loaded_package(monkeypatch, tmp_path) -> None:
+    checkout = tmp_path / "checkout"
+    package = checkout / "src" / "onigiri"
+    package.mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    module = package / "diagnostics.py"
+    module.touch()
+    monkeypatch.setattr(diagnostics, "__file__", str(module))
+    monkeypatch.setattr(diagnostics.onigiri, "__file__", str(package / "__init__.py"))
+    monkeypatch.setenv("ONIGIRI_HOME", str(tmp_path / "home"))
+
+    report = diagnostics.report()
+
+    assert report["checkout"] == {
+        "path": str(checkout),
+        "version": diagnostics.onigiri.__version__,
+        "matches_package": True,
+    }
+
+
+def test_doctor_reports_repository_access_permissions(tmp_path, monkeypatch, capsys) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    path = home / "onigiri.db"
+    conn = db.connect(path)
+    db.init_schema(conn)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    conn.execute(
+        "INSERT INTO repo (identity, path, added_at) VALUES (?, ?, ?)",
+        ("ssh://example.test/repo", str(repo), "now"),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("ONIGIRI_HOME", str(home))
+    real_access = diagnostics.os.access
+
+    def access(candidate, mode):
+        if Path(candidate) == repo:
+            return False
+        return real_access(candidate, mode)
+
+    monkeypatch.setattr(diagnostics.os, "access", access)
+
+    assert cli.main(["doctor", "--json"]) == 0
+
+    repository = json.loads(capsys.readouterr().out)["repositories"][0]
+    assert repository["status"] == "inaccessible"
+    assert repository["readable"] is False
+    assert repository["accessible"] is False
+
+
+@pytest.mark.parametrize("version", [2, 4])
+def test_doctor_explains_when_schema_prevents_repository_inspection(
+    tmp_path, monkeypatch, capsys, version: int
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    path = home / "onigiri.db"
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version = {version}")
+    conn.close()
+    monkeypatch.setenv("ONIGIRI_HOME", str(home))
+
+    assert cli.main(["doctor", "--json"]) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["repositories"] == []
+    assert report["repositories_status"] == "unavailable_schema"
 
 
 def test_doctor_reports_an_inaccessible_store(tmp_path, monkeypatch, capsys) -> None:
