@@ -186,11 +186,13 @@ _ALLOWED_ACTIONS = frozenset({
     sqlite3.SQLITE_RECURSIVE,
 })
 
+_PRIVATE_ITEM_COLUMNS = frozenset({"claim_token"})
+
 
 def _read_only(
     action: int, arg1: str | None, arg2: str | None, dbname: str | None, source: str | None
 ) -> int:
-    """SQLite authorizer: allow reads, refuse everything else.
+    """SQLite authorizer: allow public reads, refuse everything else.
 
     ``mode=ro`` alone is not enough, which is worth stating because it is the
     obvious assumption. It does make SQLite refuse INSERT, UPDATE, and DELETE
@@ -204,7 +206,15 @@ def _read_only(
     be sent in the same call. That is a thin thing to rest on: swapping in
     ``executescript`` to support multi-statement configs would silently remove
     it. This allowlist means the guarantee does not depend on that detail.
+
+    ``item.claim_token`` is an acquisition credential, not chart data. Deny
+    its ``SQLITE_READ`` action so SQLite rejects direct, star, aliased, and
+    expression projections before rows can be serialized. A chart that asks
+    for it therefore fails as a broken query instead of receiving a null or
+    secret-bearing column.
     """
+    if action == sqlite3.SQLITE_READ and arg1 == "item" and arg2 in _PRIVATE_ITEM_COLUMNS:
+        return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK if action in _ALLOWED_ACTIONS else sqlite3.SQLITE_DENY
 
 
