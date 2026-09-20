@@ -17,14 +17,15 @@
       <h2>Scope {{ under }}</h2>
       <p>
         {% for name, count in scope_overview["rollup"].items() %}
-          <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+          <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
         {% endfor %}
         <a href="/item/{{ under }}#context">Full context</a>
       </p>
+      {% if scope_overview["has_exceptions"] %}<h3>Needs attention</h3>{% endif %}
       {% for name, page in scope_overview["exceptions"].items() %}
         {% if page["items"] %}
           <p class="dashboard-overview">
-            <span class="count">{{ name.replace("_", " ") }}: {{ page["items"]|length }}</span>
+            <span class="count">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ page["items"]|length }}</span>
             {% for row in page["items"] %}
               <a href="/item/{{ row["key"] }}#context">{{ row["key"] }}</a>
             {% endfor %}
@@ -47,7 +48,7 @@
             {% endif %}
             {% if meta["owner"] %}<small>Owner: {{ meta["owner"] }}</small>{% endif %}
             {% if meta["session"] %}<small>Session: {{ meta["session"] }}</small>{% endif %}
-            <small title="{{ meta["updated_at"] }}">Age: {{ meta["age"] }}</small>
+            <small title="{{ meta["updated_at"] }}">Updated {{ meta["age"] }}</small>
             {% if meta["evidence"] %}
               <small title="{{ meta["evidence_reason"] }}">Evidence: {{ meta["evidence"] }}</small>
             {% endif %}

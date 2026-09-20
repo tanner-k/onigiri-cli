@@ -22,13 +22,14 @@
             {% set overview = project_overviews[project.key] %}
             <p class="fg-muted dashboard-overview">
               {% for name, count in overview["rollup"].items() %}
-                <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+                <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
               {% endfor %}
             </p>
+            {% if overview["has_exceptions"] %}<p class="dashboard-overview"><strong>Needs attention</strong></p>{% endif %}
             <p class="dashboard-overview">
               {% for name, page in overview["exceptions"].items() %}
                 {% if page["items"] %}
-                  <span class="count">{{ name.replace("_", " ") }}: {{ page["items"]|length }}</span>
+                  <span class="count">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ page["items"]|length }}</span>
                 {% endif %}
               {% endfor %}
               <a href="/item/{{ project.key }}#context">Context</a>

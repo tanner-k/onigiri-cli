@@ -27,6 +27,12 @@ from onigiri.web.app import get_conn, templates
 
 router = APIRouter()
 
+DASHBOARD_LABELS = {
+    "total": "tasks",
+    "not_applicable": "Not applicable",
+    "completion_evidence": "Completion evidence needs review",
+}
+
 
 def _age(updated_at: str) -> str:
     """A compact age from Onigiri's ISO timestamps for dashboard context."""
@@ -57,9 +63,11 @@ def _dashboard_meta(conn: sqlite3.Connection, item: Item) -> dict[str, str | Non
 
 def _scope_overview(conn: sqlite3.Connection, key: str) -> dict[str, object]:
     """Shared read-only rollup and exception overview for one dashboard scope."""
+    exceptions = query.scoped_exceptions(conn, key)
     return {
         "rollup": query.progress_rollup(conn, key),
-        "exceptions": query.scoped_exceptions(conn, key),
+        "exceptions": exceptions,
+        "has_exceptions": any(page["items"] for page in exceptions.values()),
     }
 
 
@@ -86,6 +94,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "projects": projects,
             "project_counts": project_counts,
             "project_overviews": project_overviews,
+            "dashboard_labels": DASHBOARD_LABELS,
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
@@ -355,6 +364,7 @@ def board(
             "under": under,
             "unknown_under_key": unknown_under_key,
             "scope_overview": scope_overview,
+            "dashboard_labels": DASHBOARD_LABELS,
         },
     )
 
@@ -392,6 +402,7 @@ def item_view(
             "history": events.for_item(conn, key),
             "item_meta": _dashboard_meta(conn, item),
             "scope_overview": _scope_overview(conn, key),
+            "dashboard_labels": DASHBOARD_LABELS,
         },
     )
 

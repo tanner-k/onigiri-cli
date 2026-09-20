@@ -28,20 +28,21 @@
     <p>
       {% if item_meta["owner"] %}<span>Owner: {{ item_meta["owner"] }}</span>{% endif %}
       {% if item_meta["session"] %}<span>Session: {{ item_meta["session"] }}</span>{% endif %}
-      <span title="{{ item_meta["updated_at"] }}">Age: {{ item_meta["age"] }}</span>
+      <span title="{{ item_meta["updated_at"] }}">Updated {{ item_meta["age"] }}</span>
       {% if item_meta["evidence"] %}
         <span title="{{ item_meta["evidence_reason"] }}">Evidence: {{ item_meta["evidence"] }}</span>
       {% endif %}
     </p>
     <p>
       {% for name, count in scope_overview["rollup"].items() %}
-        <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+        <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
       {% endfor %}
     </p>
+    {% if scope_overview["has_exceptions"] %}<h3>Needs attention</h3>{% endif %}
     {% for name, page in scope_overview["exceptions"].items() %}
       {% if page["items"] %}
         <div class="dashboard-overview">
-          <strong>{{ name.replace("_", " ") }} ({{ page["items"]|length }})</strong>
+          <strong>{{ dashboard_labels.get(name, name.replace("_", " ")) }} ({{ page["items"]|length }})</strong>
           {% for row in page["items"] %}
             <a href="/item/{{ row["key"] }}#context">{{ row["key"] }}</a>
             {% if row.get("owner") %}<span>Owner: {{ row["owner"] }}</span>{% endif %}

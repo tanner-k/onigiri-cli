@@ -314,7 +314,7 @@ def test_item_view_exposes_context_metadata_and_task_counts(
 
     assert 'id="context"' in body
     assert "Owner: agent:release" in body and "Session: preview" in body
-    assert "Age:" in body and "Evidence: unknown" in body
+    assert "Updated " in body and "Evidence: unknown" in body
     assert "tasks: 1" in body and "unknown: 1" in body
 
 
@@ -438,7 +438,8 @@ def test_board_distinguishes_owner_age_and_completion_evidence(
     failed_card = body.split(f'data-key="{failed.key}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
     overridden_card = body.split(f'data-key="{keys["t2"]}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
     assert "Owner: agent:release" in unknown_card and "Session: preview" in unknown_card
-    assert "Age:" in unknown_card and "Evidence: unknown" in unknown_card
+    assert "Updated " in unknown_card and "Evidence: unknown" in unknown_card
+    assert "Not applicable: 0" in body
     assert "Evidence: failed" in failed_card
     assert "Evidence: overridden" in overridden_card
     assert f'href="/item/{keys["t1"]}#context"' in unknown_card
@@ -613,7 +614,10 @@ def test_summary_shows_scoped_rollup_and_exception_oversight(
     body = client.get("/").text
     project = body.split('class="kind kind-project"', maxsplit=1)[1].split("</li>", maxsplit=1)[0]
 
-    for count in ("tasks: 2", "done: 1", "overridden: 1", "unknown: 1", "expired claims: 1"):
+    for count in (
+        "tasks: 2", "done: 1", "overridden: 1", "unknown: 1", "Needs attention",
+        "expired claims: 1", "Completion evidence needs review: 1",
+    ):
         assert count in project
     assert f'href="/item/{keys["p"]}#context"' in project
     assert f'href="/item/{keys["t1"]}#context"' in body
