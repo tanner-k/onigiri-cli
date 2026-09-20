@@ -13,7 +13,22 @@ def home(tmp_path, monkeypatch):
 
 
 def run(*args: str) -> int:
-    return cli.main(list(args))
+    argv = list(args)
+    if argv and argv[0] in {"set", "mv", "claim", "renew", "release", "test"} and "--expected-revision" not in argv:
+        conn = db.connect(config.db_path())
+        try:
+            item = items.get_item(conn, argv[1])
+        finally:
+            conn.close()
+        if item is not None:
+            argv.extend(("--expected-revision", str(item.revision)))
+    return cli.main(argv)
+
+
+def test_set_requires_an_explicit_revision(home, capsys) -> None:
+    cli.main(["add", "--kind", "project", "--title", "Auth", "--slug", "AUTH"])
+    assert cli.main(["set", "AUTH", "--status", "working"]) == 2
+    assert "expected-revision" in capsys.readouterr().err
 
 
 def test_add_project_and_show(home, capsys) -> None:
@@ -293,7 +308,7 @@ def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
         )
         for priority in range(3):
             items.update_item(
-                conn, task.key, priority=priority + 1,
+                conn, task.key, expected_revision=items.require_item(conn, task.key).revision, priority=priority + 1,
                 at=f"2026-09-06T13:0{priority}:00",
             )
         before = {
@@ -364,8 +379,8 @@ def test_context_activity_full_read_returns_exact_long_unicode_event_values(home
     try:
         db.init_schema(conn)
         task = items.create_item(conn, kind="project", title="History", project_slug="HIST")
-        items.update_item(conn, task.key, body=original)
-        items.update_item(conn, task.key, body=replacement)
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, body=original)
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, body=replacement)
     finally:
         conn.close()
 

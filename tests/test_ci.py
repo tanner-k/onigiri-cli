@@ -122,7 +122,7 @@ def test_an_artifact_with_no_xml_is_a_clear_error(repo, monkeypatch, tmp_path) -
 @pytest.fixture
 def board(conn, repo):
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    items.update_item(conn, "AUTH", repo_id=repo.id)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=repo.id)
     items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
     items.create_item(conn, kind="story", title="Login", parent_key="AUTH-1")
     items.create_item(conn, kind="task", title="Log in", parent_key="AUTH-2",
@@ -186,7 +186,7 @@ def test_sync_does_not_touch_items_from_another_repo(
         board, kind="task", title="Elsewhere", parent_key=story.key,
         test_target="tests/test_auth.py::test_login",
     )
-    items.update_item(board, task.key, repo_id=other.id)
+    items.update_item(board, task.key, expected_revision=items.require_item(board, task.key).revision, repo_id=other.id)
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
     ci.sync(board, repo)
     assert items.require_item(board, task.key).test_status == "none"
@@ -199,6 +199,33 @@ def test_sync_never_opens_the_done_gate_by_itself(
     ci.sync(board, repo)
     # AUTH-4 came back red, so it is still refused.
     with pytest.raises(items.DoneGateError):
-        items.update_item(board, "AUTH-4", status="done")
+        items.update_item(board, "AUTH-4", expected_revision=items.require_item(board, "AUTH-4").revision, status="done")
     # AUTH-3 came back green, so it is now allowed.
-    assert items.update_item(board, "AUTH-3", status="done").status == "done"
+    assert items.update_item(board, "AUTH-3", expected_revision=items.require_item(board, "AUTH-3").revision, status="done").status == "done"
+
+
+def test_sync_rejects_a_result_when_the_item_changes_during_download(
+    board, repo, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
+
+    def download(repo, run_id, dest, name=ci.ARTIFACT_NAME):
+        items.update_item(
+            board, "AUTH-3", title="Changed while CI downloaded",
+            expected_revision=items.require_item(board, "AUTH-3").revision,
+        )
+        return [_xml(tmp_path, "junit.xml", PYTEST_XML)]
+
+    monkeypatch.setattr(ci, "download_artifact", download)
+    before = board.execute(
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-3' AND field = 'test_status'"
+    ).fetchone()[0]
+
+    with pytest.raises(items.RevisionConflict, match="stale"):
+        ci.sync(board, repo)
+
+    assert items.require_item(board, "AUTH-3").test_status == "none"
+    after = board.execute(
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-3' AND field = 'test_status'"
+    ).fetchone()[0]
+    assert after == before

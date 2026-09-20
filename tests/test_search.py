@@ -52,7 +52,7 @@ def test_search_snippets_a_title_only_note_match(conn: sqlite3.Connection) -> No
 
 def test_update_is_reflected(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH", body="now about SAML", at=NOW)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, body="now about SAML", at=NOW)
     assert search.search(conn, "oauth") == []
     assert search.search(conn, "saml")
 

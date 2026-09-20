@@ -55,9 +55,21 @@ def _tree(conn: sqlite3.Connection) -> dict[str, str]:
     return {"p": p, "e": e, "s": s, "t1": t1, "t2": t2, "t3": t3}
 
 
+def _move(
+    client: TestClient, conn: sqlite3.Connection, key: str, **payload: object
+):
+    return client.post(
+        f"/api/items/{key}/move",
+        json={
+            **payload,
+            "expected_revision": items.require_item(conn, key).revision,
+        },
+    )
+
+
 def test_dragging_a_card_moves_it(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
-    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "working"})
+    response = _move(client, store, k["t1"], status="working")
     assert response.status_code == 200
     body = response.json()
     assert body["key"] == k["t1"]
@@ -69,7 +81,7 @@ def test_dropping_into_an_empty_column_lands_at_zero(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "waiting"})
+    response = _move(client, store, k["t1"], status="waiting")
     assert response.status_code == 200
     assert response.json()["position"] == 0
 
@@ -79,13 +91,10 @@ def test_dropping_between_two_cards_lands_between_them(
 ) -> None:
     k = _tree(store)
     # Two cards already in "working" with distinct positions.
-    items.update_item(store, k["t1"], status="working", position=1.0, at=NOW)
-    items.update_item(store, k["t2"], status="working", position=2.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=1.0, at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="working", position=2.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t3']}/move",
-        json={"status": "working", "after": k["t1"], "before": k["t2"]},
-    )
+    response = _move(client, store, k["t3"], status="working", after=k["t1"], before=k["t2"])
     assert response.status_code == 200
     position = response.json()["position"]
     assert 1.0 < position < 2.0
@@ -95,12 +104,9 @@ def test_dropping_at_the_top_of_a_column(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=5.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t2']}/move",
-        json={"status": "working", "before": k["t1"]},
-    )
+    response = _move(client, store, k["t2"], status="working", before=k["t1"])
     assert response.status_code == 200
     assert response.json()["position"] < 5.0
 
@@ -109,12 +115,9 @@ def test_dropping_at_the_bottom_of_a_column(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=5.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t2']}/move",
-        json={"status": "working", "after": k["t1"]},
-    )
+    response = _move(client, store, k["t2"], status="working", after=k["t1"])
     assert response.status_code == 200
     assert response.json()["position"] > 5.0
 
@@ -123,23 +126,25 @@ def test_the_done_gate_refuses_a_red_task_with_409(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], test_target="tests/t.py::x", at=NOW)
-    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_target="tests/t.py::x", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_status="red", at=NOW)
 
-    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "done"})
+    response = _move(client, store, k["t1"], status="done")
     assert response.status_code == 409
     assert "test" in response.json()["error"].lower()
     assert items.get_item(store, k["t1"]).status != "done"
 
 
 def test_an_unknown_key_is_404(client: TestClient, store: sqlite3.Connection) -> None:
-    response = client.post("/api/items/NOPE-9/move", json={"status": "working"})
+    response = client.post(
+        "/api/items/NOPE-9/move", json={"status": "working", "expected_revision": 1}
+    )
     assert response.status_code == 404
 
 
 def test_an_unknown_status_is_422(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
-    response = client.post(f"/api/items/{k['t1']}/move", json={"status": "bogus"})
+    response = _move(client, store, k["t1"], status="bogus")
     assert response.status_code == 422
 
 
@@ -147,7 +152,7 @@ def test_a_move_writes_an_event_attributed_to_the_browser(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    client.post(f"/api/items/{k['t1']}/move", json={"status": "working"})
+    _move(client, store, k["t1"], status="working")
     history = events.for_item(store, k["t1"])
     status_events = [e for e in history if e.field == "status"]
     assert len(status_events) == 1
@@ -159,10 +164,7 @@ def test_a_neighbor_key_that_does_not_exist_is_ignored(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    response = client.post(
-        f"/api/items/{k['t1']}/move",
-        json={"status": "working", "after": "NOPE-9"},
-    )
+    response = _move(client, store, k["t1"], status="working", after="NOPE-9")
     assert response.status_code == 200
     assert response.json()["position"] == 0.0
 
@@ -171,12 +173,9 @@ def test_a_neighbor_key_naming_the_moved_card_itself_is_ignored(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", position=5.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=5.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t1']}/move",
-        json={"status": "working", "after": k["t1"]},
-    )
+    response = _move(client, store, k["t1"], status="working", after=k["t1"])
     assert response.status_code == 200
     assert response.json()["position"] == 0.0
 
@@ -186,12 +185,9 @@ def test_a_neighbor_in_a_different_column_is_ignored(
 ) -> None:
     k = _tree(store)
     # t1 sits in "waiting", not the "working" column the drop targets.
-    items.update_item(store, k["t1"], status="waiting", position=5.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="waiting", position=5.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t2']}/move",
-        json={"status": "working", "after": k["t1"]},
-    )
+    response = _move(client, store, k["t2"], status="working", after=k["t1"])
     assert response.status_code == 200
     assert response.json()["position"] == 0.0
 
@@ -200,13 +196,10 @@ def test_equal_neighbor_positions_land_strictly_after_the_after_card(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", position=3.0, at=NOW)
-    items.update_item(store, k["t2"], status="working", position=3.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=3.0, at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="working", position=3.0, at=NOW)
 
-    response = client.post(
-        f"/api/items/{k['t3']}/move",
-        json={"status": "working", "after": k["t1"], "before": k["t2"]},
-    )
+    response = _move(client, store, k["t3"], status="working", after=k["t1"], before=k["t2"])
     assert response.status_code == 200
     assert response.json()["position"] == 4.0
 

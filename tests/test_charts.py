@@ -69,7 +69,7 @@ def db_path(tmp_path: Path) -> Path:
     story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key, at=NOW)
     task = items.create_item(conn, kind="task", title="t", parent_key=story.key, at=NOW)
     items.update_item(
-        conn, task.key, status="done", force=True, reason="chart fixture",
+        conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True, reason="chart fixture",
         at="2026-08-02T00:00:00",
     )
     conn.close()
@@ -214,7 +214,7 @@ def test_chart_sql_cannot_read_claim_tokens(
 ) -> None:
     conn = db.connect(db_path)
     token = items.claim(
-        conn, "AUTH-3", owner="agent:chart", session="chart-test", at=NOW
+        conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, owner="agent:chart", session="chart-test", at=NOW
     ).claim_token
     conn.close()
 

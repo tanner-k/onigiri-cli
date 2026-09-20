@@ -21,6 +21,23 @@ class ClaimError(ValueError):
     """A claim cannot be acquired, renewed, or released."""
 
 
+class RevisionConflict(ValueError):
+    """A write was based on an item revision that is no longer current."""
+
+
+def _require_revision(expected_revision: int | None) -> int:
+    if isinstance(expected_revision, bool) or not isinstance(expected_revision, int):
+        raise RevisionConflict("expected_revision is required")
+    return expected_revision
+
+
+def _check_revision(row: sqlite3.Row, expected_revision: int) -> None:
+    if row["revision"] != expected_revision:
+        raise RevisionConflict(
+            f"stale expected_revision {expected_revision}; {row['key']} is at revision {row['revision']}"
+        )
+
+
 def _lease_seconds(value: int) -> int:
     if (
         isinstance(value, bool)
@@ -70,6 +87,59 @@ def _claim_matches(
     )
 
 
+def _override_payload(row: sqlite3.Row, reason: str) -> str:
+    return json.dumps(
+        {
+            "expires_at": row["claim_expires_at"],
+            "owner": row["claim_owner"],
+            "reason": reason,
+            "session": row["claim_session"],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _authorize_claim(
+    row: sqlite3.Row,
+    *,
+    owner: str | None,
+    session: str | None,
+    token: str | None,
+    now: str,
+    override_claim: bool,
+    reason: str | None,
+    actor: str,
+) -> str | None:
+    """Validate a row's lease, returning an override audit payload if revoked."""
+    if row["claim_owner"] is None:
+        return None
+    if override_claim:
+        if actor.split(":", 1)[0] != "human":
+            raise ClaimError("only a human may override a claim")
+        if not (reason or "").strip():
+            raise ClaimError("overriding a claim requires a nonempty reason")
+        return _override_payload(row, reason.strip())
+    if (
+        owner is None
+        or session is None
+        or token is None
+        or not _claim_matches(row, owner=owner, session=session, token=token, now=now)
+    ):
+        raise ClaimError(
+            f"{row['key']} is claimed; current unexpired claim credentials are required"
+        )
+    return None
+
+
+def _record_override(
+    conn: sqlite3.Connection, *, key: str, payload: str, actor: str, at: str
+) -> None:
+    events.record(
+        conn, field="claim_overridden", new=payload, item_key=key, actor=actor, at=at
+    )
+
+
 def _claim_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row:
     row = conn.execute("SELECT * FROM item WHERE key = ?", (key,)).fetchone()
     if row is None:
@@ -92,6 +162,7 @@ def claim(
     *,
     owner: str,
     session: str,
+    expected_revision: int | None = None,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
     takeover: bool = False,
     at: str | None = None,
@@ -99,10 +170,12 @@ def claim(
     """Acquire an unclaimed item, or explicitly reclaim an expired lease."""
     _claim_identity(owner, session)
     seconds = _lease_seconds(lease_seconds)
+    expected = _require_revision(expected_revision)
     conn.execute("BEGIN IMMEDIATE")
     try:
         ts, current = _claim_time(at)
         before = _claim_row(conn, key)
+        _check_revision(before, expected)
         expiry = (current + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S")
         if before["claim_owner"] is not None:
             if before["claim_expires_at"] > ts:
@@ -117,8 +190,9 @@ def claim(
         token = secrets.token_urlsafe(32)
         updated = conn.execute(
             "UPDATE item SET claim_owner = ?, claim_session = ?, claim_token = ?, "
-            "claim_expires_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-            (owner, session, token, expiry, ts, before["id"]),
+            "claim_expires_at = ?, revision = revision + 1, updated_at = ? "
+            "WHERE id = ? AND revision = ?",
+            (owner, session, token, expiry, ts, before["id"], expected),
         )
         if updated.rowcount != 1:
             raise ClaimError(f"{key} claim changed concurrently")
@@ -144,24 +218,28 @@ def renew(
     owner: str,
     session: str,
     token: str,
+    expected_revision: int | None = None,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
     at: str | None = None,
 ) -> ClaimResult:
     """Extend one current claim generation without changing its token."""
     _claim_identity(owner, session)
     seconds = _lease_seconds(lease_seconds)
+    expected = _require_revision(expected_revision)
     conn.execute("BEGIN IMMEDIATE")
     try:
         ts, current = _claim_time(at)
         before = _claim_row(conn, key)
+        _check_revision(before, expected)
         if not _claim_matches(
             before, owner=owner, session=session, token=token, now=ts
         ):
             raise ClaimError(f"{key} claim generation is not current")
         expiry = (current + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S")
         updated = conn.execute(
-            "UPDATE item SET claim_expires_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
-            (expiry, ts, before["id"]),
+            "UPDATE item SET claim_expires_at = ?, revision = revision + 1, updated_at = ? "
+            "WHERE id = ? AND revision = ?",
+            (expiry, ts, before["id"], expected),
         )
         if updated.rowcount != 1:
             raise ClaimError(f"{key} claim changed concurrently")
@@ -187,14 +265,17 @@ def release(
     owner: str,
     session: str,
     token: str,
+    expected_revision: int | None = None,
     at: str | None = None,
 ) -> Item:
     """Release one current claim generation."""
     _claim_identity(owner, session)
+    expected = _require_revision(expected_revision)
     conn.execute("BEGIN IMMEDIATE")
     try:
         ts, _ = _claim_time(at)
         before = _claim_row(conn, key)
+        _check_revision(before, expected)
         if not _claim_matches(
             before, owner=owner, session=session, token=token, now=ts
         ):
@@ -202,8 +283,9 @@ def release(
         event_payload = _claim_event_payload(before)
         updated = conn.execute(
             "UPDATE item SET claim_owner = NULL, claim_session = NULL, claim_token = NULL, "
-            "claim_expires_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?",
-            (ts, before["id"]),
+            "claim_expires_at = NULL, revision = revision + 1, updated_at = ? "
+            "WHERE id = ? AND revision = ?",
+            (ts, before["id"], expected),
         )
         if updated.rowcount != 1:
             raise ClaimError(f"{key} claim changed concurrently")
@@ -393,6 +475,10 @@ def update_item(
     force: bool = False,
     reason: str | None = None,
     actor: str = "human",
+    expected_revision: int | None = None,
+    session: str | None = None,
+    claim_token: str | None = None,
+    override_claim: bool = False,
     at: str | None = None,
 ) -> Item:
     """Update fields, writing one event per field that actually changed.
@@ -409,58 +495,76 @@ def update_item(
         runner.TargetError: ``test_target`` is unsafe or escapes the repo.
         sqlite3.IntegrityError: a value violates a CHECK constraint.
     """
-    before = require_item(conn, key)
+    expected = _require_revision(expected_revision)
     ts = at or keys.now()
-    proposed = {
-        "title": title, "body": body, "status": status, "type": type,
-        "priority": priority, "position": position, "test_target": test_target,
-        "test_status": test_status, "repo_id": repo_id, "due": due,
-    }
-    changes = {
-        f: v for f, v in proposed.items()
-        if v is not None and v != getattr(before, f)
-    }
-    if not changes:
-        return before
-
-    if "test_target" in changes:
-        # Use the repo being attached in this same call, if there is one.
-        effective_repo_id = changes.get("repo_id", before.repo_id)
-        runner.validate_target(
-            changes["test_target"], _repo_path(conn, effective_repo_id)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        raw_before = _claim_row(conn, key)
+        _check_revision(raw_before, expected)
+        override = _authorize_claim(
+            raw_before, owner=actor, session=session, token=claim_token, now=ts,
+            override_claim=override_claim, reason=reason, actor=actor,
         )
+        before = Item.from_row(raw_before)
+        proposed = {
+            "title": title, "body": body, "status": status, "type": type,
+            "priority": priority, "position": position, "test_target": test_target,
+            "test_status": test_status, "repo_id": repo_id, "due": due,
+        }
+        changes = {
+            f: v for f, v in proposed.items()
+            if v is not None and v != getattr(before, f)
+        }
+        if not changes and override is None:
+            conn.commit()
+            return before
 
-    forced_reason: str | None = None
-    if changes.get("status") == "done":
-        # `before`, not the proposed changes: a green submitted in the same call
-        # as `done` is not evidence that a test was ever run.
-        forced_reason = _check_done_gate(before, force=force, reason=reason)
+        if "test_target" in changes:
+            effective_repo_id = changes.get("repo_id", before.repo_id)
+            runner.validate_target(changes["test_target"], _repo_path(conn, effective_repo_id))
 
-    assignments = ", ".join(f"{f} = ?" for f in changes)
-    params: list[object] = list(changes.values())
+        forced_reason: str | None = None
+        if changes.get("status") == "done":
+            forced_reason = _check_done_gate(before, force=force, reason=reason)
 
-    if "status" in changes:
-        if changes["status"] == "done":
-            assignments += ", done_at = ?"
-            params.append(ts)
-        elif before.status == "done":
-            assignments += ", done_at = NULL"
-
-    params.extend([ts, before.id])
-    conn.execute(f"UPDATE item SET {assignments}, updated_at = ? WHERE id = ?", params)
-
-    for field, value in changes.items():
-        events.record(
-            conn, field=field, old=str(getattr(before, field)), new=str(value),
-            item_key=key, actor=actor, at=ts,
+        assignments = [f"{field} = ?" for field in changes]
+        params: list[object] = list(changes.values())
+        if "status" in changes:
+            if changes["status"] == "done":
+                assignments.append("done_at = ?")
+                params.append(ts)
+            elif before.status == "done":
+                assignments.append("done_at = NULL")
+        if override is not None:
+            assignments.extend([
+                "claim_owner = NULL", "claim_session = NULL", "claim_token = NULL",
+                "claim_expires_at = NULL",
+            ])
+        assignments.extend(["revision = revision + 1", "updated_at = ?"])
+        params.extend([ts, before.id, expected])
+        changed = conn.execute(
+            f"UPDATE item SET {', '.join(assignments)} WHERE id = ? AND revision = ?", params
         )
-    if forced_reason is not None:
-        events.record(
-            conn, field="done_forced", old=before.test_status, new=forced_reason,
-            item_key=key, actor=actor, at=ts,
-        )
-    conn.commit()
-    return require_item(conn, key)
+        if changed.rowcount != 1:
+            raise RevisionConflict(f"{key} changed concurrently")
+        for field, value in changes.items():
+            events.record(
+                conn, field=field, old=str(getattr(before, field)), new=str(value),
+                item_key=key, actor=actor, at=ts,
+            )
+        if override is not None:
+            _record_override(conn, key=key, payload=override, actor=actor, at=ts)
+        if forced_reason is not None:
+            events.record(
+                conn, field="done_forced", old=before.test_status, new=forced_reason,
+                item_key=key, actor=actor, at=ts,
+            )
+        _revision_event(conn, key=key, old=expected, new=expected + 1, actor=actor, at=ts)
+        conn.commit()
+        return require_item(conn, key)
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def move_item(
@@ -469,6 +573,11 @@ def move_item(
     new_parent_key: str | None,
     *,
     actor: str = "human",
+    expected_revision: int | None = None,
+    session: str | None = None,
+    claim_token: str | None = None,
+    override_claim: bool = False,
+    reason: str | None = None,
     at: str | None = None,
 ) -> Item:
     """Reparent an item and rewrite the materialized path of its whole subtree.
@@ -482,38 +591,84 @@ def move_item(
             the item itself or one of its descendants.
         sqlite3.IntegrityError: the new parent's kind cannot hold this kind.
     """
-    before = require_item(conn, key)
-    require_parent_key(before.kind, new_parent_key)
+    expected = _require_revision(expected_revision)
     ts = at or keys.now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        raw_before = _claim_row(conn, key)
+        _check_revision(raw_before, expected)
+        root_override = _authorize_claim(
+            raw_before, owner=actor, session=session, token=claim_token, now=ts,
+            override_claim=override_claim, reason=reason, actor=actor,
+        )
+        before = Item.from_row(raw_before)
+        require_parent_key(before.kind, new_parent_key)
+        if new_parent_key is None:
+            new_parent_id, new_path = None, before.key
+        else:
+            parent = require_item(conn, new_parent_key)
+            if parent.path == before.path or parent.path.startswith(f"{before.path}/"):
+                raise ValueError(f"{new_parent_key} is {key} or a descendant of it")
+            new_parent_id, new_path = parent.id, f"{parent.path}/{before.key}"
+        if before.parent_id == new_parent_id:
+            conn.commit()
+            return before
 
-    if new_parent_key is None:
-        new_parent_id = None
-        new_path = before.key
-    else:
-        parent = require_item(conn, new_parent_key)
-        if parent.path == before.path or parent.path.startswith(f"{before.path}/"):
-            raise ValueError(f"{new_parent_key} is {key} or a descendant of it")
-        new_parent_id = parent.id
-        new_path = f"{parent.path}/{before.key}"
+        rows = conn.execute(
+            "SELECT * FROM item WHERE path = ? OR path LIKE ? ORDER BY length(path), id",
+            (before.path, f"{before.path}/%"),
+        ).fetchall()
+        overrides: dict[int, str] = {}
+        for row in rows[1:]:
+            if row["claim_owner"] is not None:
+                if not override_claim:
+                    raise ClaimError(
+                        f"{row['key']} is a claimed descendant; release it or use --override-claim --reason"
+                    )
+                descendant_override = _authorize_claim(
+                    row, owner=None, session=None, token=None, now=ts,
+                    override_claim=True, reason=reason, actor=actor,
+                )
+                assert descendant_override is not None
+                overrides[row["id"]] = descendant_override
+        if root_override is not None:
+            overrides[raw_before["id"]] = root_override
 
-    conn.execute(
-        "UPDATE item SET parent_id = ?, path = ?, updated_at = ? WHERE id = ?",
-        (new_parent_id, new_path, ts, before.id),
-    )
-    # onigiri: path is denormalized, so a move rewrites every descendant row.
-    # Fine at personal scale (tens of rows). If a move ever touches thousands,
-    # drop the column and use a WITH RECURSIVE CTE over parent_id instead.
-    conn.execute(
-        "UPDATE item SET path = ? || substr(path, ?), updated_at = ?"
-        " WHERE path LIKE ? || '/%'",
-        (new_path, len(before.path) + 1, ts, before.path),
-    )
-    events.record(
-        conn, field="moved", old=before.path, new=new_path,
-        item_key=key, actor=actor, at=ts,
-    )
-    conn.commit()
-    return require_item(conn, key)
+        for row in rows:
+            is_root = row["id"] == raw_before["id"]
+            old_path = row["path"]
+            path = new_path if is_root else new_path + old_path[len(before.path):]
+            assignments = ["path = ?", "updated_at = ?", "revision = revision + 1"]
+            params: list[object] = [path, ts]
+            if is_root:
+                assignments.insert(0, "parent_id = ?")
+                params.insert(0, new_parent_id)
+            if row["id"] in overrides:
+                assignments.extend([
+                    "claim_owner = NULL", "claim_session = NULL", "claim_token = NULL",
+                    "claim_expires_at = NULL",
+                ])
+            params.extend([row["id"], row["revision"]])
+            changed = conn.execute(
+                f"UPDATE item SET {', '.join(assignments)} WHERE id = ? AND revision = ?", params
+            )
+            if changed.rowcount != 1:
+                raise RevisionConflict(f"{row['key']} changed concurrently")
+            if is_root:
+                events.record(conn, field="moved", old=old_path, new=path,
+                              item_key=row["key"], actor=actor, at=ts)
+            else:
+                events.record(conn, field="path", old=old_path, new=path,
+                              item_key=row["key"], actor=actor, at=ts)
+            if row["id"] in overrides:
+                _record_override(conn, key=row["key"], payload=overrides[row["id"]], actor=actor, at=ts)
+            _revision_event(conn, key=row["key"], old=row["revision"],
+                            new=row["revision"] + 1, actor=actor, at=ts)
+        conn.commit()
+        return require_item(conn, key)
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def record_test_result(
@@ -522,6 +677,11 @@ def record_test_result(
     run: runner.TestRun,
     *,
     actor: str = "human",
+    expected_revision: int | None = None,
+    session: str | None = None,
+    claim_token: str | None = None,
+    override_claim: bool = False,
+    reason: str | None = None,
     at: str | None = None,
 ) -> Item:
     """Store the outcome of one test execution.
@@ -541,25 +701,43 @@ def record_test_result(
     Raises:
         KeyError: no such item.
     """
-    before = require_item(conn, key)
+    expected = _require_revision(expected_revision)
     ts = at or keys.now()
-    conn.execute(
-        "UPDATE item SET test_status = ?, test_ran_at = ?, updated_at = ? WHERE id = ?",
-        (run.status, ts, ts, before.id),
-    )
-    events.record(
-        conn, field="test_status", old=before.test_status, new=run.status,
-        item_key=key, actor=actor, at=ts,
-    )
-    if run.reason:
-        events.record(
-            conn, field="test_reason", old=None, new=run.reason,
-            item_key=key, actor=actor, at=ts,
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        raw_before = _claim_row(conn, key)
+        _check_revision(raw_before, expected)
+        override = _authorize_claim(
+            raw_before, owner=actor, session=session, token=claim_token, now=ts,
+            override_claim=override_claim, reason=reason, actor=actor,
         )
-    if run.timed_out:
-        events.record(
-            conn, field="test_timeout", old=None,
-            new=f"killed after {run.duration_s:.0f}s", item_key=key, actor=actor, at=ts,
+        before = Item.from_row(raw_before)
+        assignments = ["test_status = ?", "test_ran_at = ?", "updated_at = ?", "revision = revision + 1"]
+        params: list[object] = [run.status, ts, ts]
+        if override is not None:
+            assignments.extend([
+                "claim_owner = NULL", "claim_session = NULL", "claim_token = NULL",
+                "claim_expires_at = NULL",
+            ])
+        params.extend([before.id, expected])
+        changed = conn.execute(
+            f"UPDATE item SET {', '.join(assignments)} WHERE id = ? AND revision = ?", params
         )
-    conn.commit()
-    return require_item(conn, key)
+        if changed.rowcount != 1:
+            raise RevisionConflict(f"{key} changed concurrently")
+        events.record(conn, field="test_status", old=before.test_status, new=run.status,
+                      item_key=key, actor=actor, at=ts)
+        if override is not None:
+            _record_override(conn, key=key, payload=override, actor=actor, at=ts)
+        if run.reason:
+            events.record(conn, field="test_reason", old=None, new=run.reason,
+                          item_key=key, actor=actor, at=ts)
+        if run.timed_out:
+            events.record(conn, field="test_timeout", old=None,
+                          new=f"killed after {run.duration_s:.0f}s", item_key=key, actor=actor, at=ts)
+        _revision_event(conn, key=key, old=expected, new=expected + 1, actor=actor, at=ts)
+        conn.commit()
+        return require_item(conn, key)
+    except Exception:
+        conn.rollback()
+        raise

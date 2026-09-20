@@ -29,8 +29,13 @@ class Move(BaseModel):
     """
 
     status: Literal[STATUSES]
+    expected_revision: int
     after: str | None = None
     before: str | None = None
+    session: str | None = None
+    claim_token: str | None = None
+    override_claim: bool = False
+    reason: str | None = None
 
 
 def _resolve_neighbor(
@@ -94,10 +99,13 @@ def move_card(
     try:
         item = items_mod.update_item(
             conn, key, status=move.status, position=position, actor="human",
+            expected_revision=move.expected_revision, session=move.session,
+            claim_token=move.claim_token, override_claim=move.override_claim,
+            reason=move.reason,
         )
     except KeyError:
         return JSONResponse({"error": f"no item with key {key!r}"}, status_code=404)
-    except items_mod.DoneGateError as e:
+    except (items_mod.DoneGateError, items_mod.ClaimError, items_mod.RevisionConflict) as e:
         return JSONResponse({"error": str(e)}, status_code=409)
     return JSONResponse(asdict(item))
 

@@ -29,7 +29,18 @@ def home(tmp_path, monkeypatch):
 
 
 def run(*args: str) -> int:
-    return cli.main(list(args))
+    argv = list(args)
+    command = next((arg for arg in argv if arg in {"set", "mv", "claim", "renew", "release", "test"}), None)
+    if command is not None and "--expected-revision" not in argv:
+        key = argv[argv.index(command) + 1]
+        conn = db.connect(config.db_path())
+        try:
+            item = items.get_item(conn, key)
+        finally:
+            conn.close()
+        if item is not None:
+            argv.extend(("--expected-revision", str(item.revision)))
+    return cli.main(argv)
 
 
 def _task(conn, *, slug: str = "AUTH"):
@@ -64,7 +75,7 @@ def test_repo_for_item_walks_up_to_an_ancestor(conn, tmp_path: Path) -> None:
     d.mkdir()
     repo = repos.add_repo(conn, d)
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    items.update_item(conn, "AUTH", repo_id=repo.id)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=repo.id)
     items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
     items.create_item(conn, kind="story", title="Login", parent_key="AUTH-1")
     items.create_item(conn, kind="task", title="Log in", parent_key="AUTH-2")
@@ -85,7 +96,7 @@ def test_record_test_result_stamps_status_and_time(conn) -> None:
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    after = items.record_test_result(conn, it.key, run_result, actor="agent:claude")
+    after = items.record_test_result(conn, it.key, run_result, expected_revision=items.require_item(conn, it.key).revision, actor="agent:claude")
     assert after.test_status == "green"
     assert after.test_ran_at is not None
     row = conn.execute(
@@ -102,8 +113,8 @@ def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
         status="red", argv=("pytest", "x"), returncode=1,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    items.record_test_result(conn, it.key, red)
-    items.record_test_result(conn, it.key, red)
+    items.record_test_result(conn, it.key, red, expected_revision=items.require_item(conn, it.key).revision)
+    items.record_test_result(conn, it.key, red, expected_revision=items.require_item(conn, it.key).revision)
     count = conn.execute(
         "SELECT count(*) c FROM event WHERE item_key = ? AND field = 'test_status'",
         (it.key,),
@@ -120,7 +131,7 @@ def test_record_test_result_records_the_reason_a_verdict_defied_the_exit_code(
         stdout="", stderr="", timed_out=False, duration_s=0.4,
         reason="'tests/test_auth.py::test_typo' matched no executed test",
     )
-    items.record_test_result(conn, it.key, no_evidence)
+    items.record_test_result(conn, it.key, no_evidence, expected_revision=items.require_item(conn, it.key).revision)
     row = conn.execute(
         "SELECT new FROM event WHERE item_key = ? AND field = 'test_reason'", (it.key,)
     ).fetchone()
@@ -133,7 +144,7 @@ def test_record_test_result_records_no_reason_event_for_an_ordinary_result(conn)
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    items.record_test_result(conn, it.key, plain)
+    items.record_test_result(conn, it.key, plain, expected_revision=items.require_item(conn, it.key).revision)
     count = conn.execute(
         "SELECT count(*) c FROM event WHERE item_key = ? AND field = 'test_reason'",
         (it.key,),
@@ -148,7 +159,7 @@ def test_record_test_result_records_a_timeout_event(conn) -> None:
         stdout="", stderr="timed out after 1s and was killed",
         timed_out=True, duration_s=1.0,
     )
-    items.record_test_result(conn, it.key, timed_out)
+    items.record_test_result(conn, it.key, timed_out, expected_revision=items.require_item(conn, it.key).revision)
     row = conn.execute(
         "SELECT new FROM event WHERE item_key = ? AND field = 'test_timeout'", (it.key,)
     ).fetchone()

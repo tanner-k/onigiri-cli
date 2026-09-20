@@ -59,16 +59,16 @@ def test_closed_items_are_not_in_the_brief(conn: sqlite3.Connection) -> None:
     _seed(conn)
     # Green first, then done: the Done gate reads the item as it was *before*
     # the call, so a green submitted alongside `done` is not evidence.
-    items.update_item(conn, "AUTH-3", test_status="green")
-    items.update_item(conn, "AUTH-3", status="done")
-    items.update_item(conn, "AUTH-4", status="dropped")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="green")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="dropped")
     result = brief.build_brief(conn, at="2026-08-04T07:00:00")
     assert result.due == ()
 
 
 def test_working_items_are_listed(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH-6", status="working")
+    items.update_item(conn, "AUTH-6", expected_revision=items.require_item(conn, "AUTH-6").revision, status="working")
     result = brief.build_brief(conn, at="2026-08-04T07:00:00")
     assert [i.key for i in result.working] == ["AUTH-6"]
 
@@ -77,11 +77,11 @@ def test_red_tests_are_listed_and_closed_ones_are_not(
     conn: sqlite3.Connection,
 ) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH-3", test_status="red")
-    items.update_item(conn, "AUTH-4", test_status="red")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="red")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, test_status="red")
     # Closing a red task is possible, but only on the record.
     items.update_item(
-        conn, "AUTH-4", status="done", force=True, reason="verified by hand"
+        conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="done", force=True, reason="verified by hand"
     )
     result = brief.build_brief(conn, at="2026-08-04T07:00:00")
     assert [i.key for i in result.red] == ["AUTH-3"]
@@ -234,8 +234,8 @@ def test_a_successful_push_is_recorded_too(conn: sqlite3.Connection) -> None:
 
 def _close(conn: sqlite3.Connection, key: str, *, at: str) -> None:
     """Take a task green and then done — the only path the Done gate allows."""
-    items.update_item(conn, key, test_status="green", at=at)
-    items.update_item(conn, key, status="done", at=at)
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, test_status="green", at=at)
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="done", at=at)
 
 
 def test_digest_lists_what_closed_that_day(conn: sqlite3.Connection) -> None:
@@ -254,16 +254,16 @@ def test_digest_ignores_what_closed_on_another_day(conn: sqlite3.Connection) -> 
 
 def test_digest_carries_the_still_red_tests(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH-4", test_status="red", at="2026-08-04T15:00:00")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, test_status="red", at="2026-08-04T15:00:00")
     result = brief.build_digest(conn, at="2026-08-04T18:00:00")
     assert [i.key for i in result.red] == ["AUTH-4"]
 
 
 def test_a_forced_done_needs_attention(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH-3", test_status="red", at="2026-08-04T14:00:00")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="red", at="2026-08-04T14:00:00")
     items.update_item(
-        conn, "AUTH-3", status="done", force=True,
+        conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done", force=True,
         reason="flaky runner, verified by hand", at="2026-08-04T15:00:00",
     )
     result = brief.build_digest(conn, at="2026-08-04T18:00:00")

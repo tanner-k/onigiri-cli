@@ -13,21 +13,21 @@ def task(conn):
 
 def test_a_task_with_no_test_cannot_be_done(conn, task) -> None:
     with pytest.raises(items.DoneGateError) as exc:
-        items.update_item(conn, task.key, status="done")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
     message = str(exc.value)
     assert task.key in message
     assert "oni test" in message
 
 
 def test_a_red_task_cannot_be_done(conn, task) -> None:
-    items.update_item(conn, task.key, test_status="red")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, test_status="red")
     with pytest.raises(items.DoneGateError, match="red"):
-        items.update_item(conn, task.key, status="done")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
 
 
 def test_a_green_task_can_be_done(conn, task) -> None:
-    items.update_item(conn, task.key, test_status="green")
-    it = items.update_item(conn, task.key, status="done")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, test_status="green")
+    it = items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
     assert it.status == "done"
     assert it.done_at is not None
 
@@ -35,7 +35,7 @@ def test_a_green_task_can_be_done(conn, task) -> None:
 def test_a_refused_transition_changes_nothing(conn, task) -> None:
     before_events = conn.execute("SELECT count(*) c FROM event").fetchone()["c"]
     with pytest.raises(items.DoneGateError):
-        items.update_item(conn, task.key, status="done", title="Renamed")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", title="Renamed")
     after = items.require_item(conn, task.key)
     assert after.status == "backlog"
     assert after.title == "Log in"  # the co-submitted title change did not land
@@ -46,28 +46,28 @@ def test_a_refused_transition_changes_nothing(conn, task) -> None:
 # AUTH is the project, AUTH-1 the epic, AUTH-2 the story, AUTH-3 the task.
 @pytest.mark.parametrize("key", ["AUTH", "AUTH-1", "AUTH-2"])
 def test_only_tasks_are_gated(conn, task, key: str) -> None:
-    it = items.update_item(conn, key, status="done")
+    it = items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="done")
     assert it.status == "done"
 
 
 def test_dropping_a_red_task_is_not_gated(conn, task) -> None:
-    it = items.update_item(conn, task.key, status="dropped")
+    it = items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="dropped")
     assert it.status == "dropped"
 
 
 def test_force_without_a_reason_is_refused(conn, task) -> None:
     with pytest.raises(items.DoneGateError, match="reason"):
-        items.update_item(conn, task.key, status="done", force=True)
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True)
 
 
 def test_force_with_a_blank_reason_is_refused(conn, task) -> None:
     with pytest.raises(items.DoneGateError, match="reason"):
-        items.update_item(conn, task.key, status="done", force=True, reason="   ")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True, reason="   ")
 
 
 def test_force_with_a_reason_is_allowed_and_recorded(conn, task) -> None:
     it = items.update_item(
-        conn, task.key, status="done", force=True,
+        conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True,
         reason="flaky CI runner, verified by hand", actor="agent:claude",
     )
     assert it.status == "done"
@@ -81,8 +81,8 @@ def test_force_with_a_reason_is_allowed_and_recorded(conn, task) -> None:
 
 
 def test_force_on_a_green_task_records_no_override(conn, task) -> None:
-    items.update_item(conn, task.key, test_status="green")
-    items.update_item(conn, task.key, status="done", force=True, reason="belt and braces")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, test_status="green")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True, reason="belt and braces")
     row = conn.execute(
         "SELECT 1 FROM event WHERE item_key = ? AND field = 'done_forced'", (task.key,)
     ).fetchone()
@@ -96,12 +96,12 @@ def test_turning_green_in_the_same_call_does_not_open_the_gate(conn, task) -> No
     first, in its own call, before it can close the task.
     """
     with pytest.raises(items.DoneGateError):
-        items.update_item(conn, task.key, status="done", test_status="green")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", test_status="green")
 
 
 def test_editing_an_already_done_task_does_not_re_trigger_the_gate(conn, task) -> None:
-    items.update_item(conn, task.key, test_status="green")
-    items.update_item(conn, task.key, status="done")
-    items.update_item(conn, task.key, test_status="red")
-    it = items.update_item(conn, task.key, title="Log in, properly")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, test_status="green")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, test_status="red")
+    it = items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, title="Log in, properly")
     assert it.title == "Log in, properly" and it.status == "done"

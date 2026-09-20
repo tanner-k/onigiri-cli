@@ -21,7 +21,7 @@ def test_list_filters_by_kind(conn: sqlite3.Connection) -> None:
 
 def test_list_filters_by_status(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["t1"], status="working", at=NOW)
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, status="working", at=NOW)
     assert [i.key for i in query.list_items(conn, status="working")] == [k["t1"]]
 
 
@@ -33,7 +33,7 @@ def test_list_scopes_by_under(conn: sqlite3.Connection) -> None:
 
 def test_list_filters_by_test_status(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["t1"], test_status="red", at=NOW)
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, test_status="red", at=NOW)
     assert [i.key for i in query.list_items(conn, test_status="red")] == [k["t1"]]
 
 
@@ -51,27 +51,27 @@ def test_tree_respects_depth_limit(conn: sqlite3.Connection) -> None:
 
 def test_next_prefers_higher_priority(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["t2"], priority=5, at=NOW)
+    items.update_item(conn, k["t2"], expected_revision=items.require_item(conn, k["t2"]).revision, priority=5, at=NOW)
     assert query.next_item(conn, kind="task").key == k["t2"]
 
 
 def test_next_prefers_earlier_due_at_equal_priority(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["t2"], due="2026-08-10", at=NOW)
+    items.update_item(conn, k["t2"], expected_revision=items.require_item(conn, k["t2"]).revision, due="2026-08-10", at=NOW)
     assert query.next_item(conn, kind="task").key == k["t2"]
 
 
 def test_next_skips_done_and_dropped(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["t1"], test_status="green", at=NOW)  # the Done gate
-    items.update_item(conn, k["t1"], status="done", at=NOW)
-    items.update_item(conn, k["t2"], status="dropped", at=NOW)
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, test_status="green", at=NOW)  # the Done gate
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, status="done", at=NOW)
+    items.update_item(conn, k["t2"], expected_revision=items.require_item(conn, k["t2"]).revision, status="dropped", at=NOW)
     assert query.next_item(conn, kind="task") is None
 
 
 def test_next_skips_items_blocked_by_a_waiting_ancestor(conn: sqlite3.Connection) -> None:
     k = _tree(conn)
-    items.update_item(conn, k["e"], status="waiting", at=NOW)
+    items.update_item(conn, k["e"], expected_revision=items.require_item(conn, k["e"]).revision, status="waiting", at=NOW)
     assert query.next_item(conn, kind="task") is None
 
 
@@ -90,10 +90,10 @@ def test_done_on_matches_only_that_days_closures(conn: sqlite3.Connection) -> No
     story = items.create_item(conn, kind="story", title="Login", parent_key=epic).key
     for title in ("Yesterday", "Today"):
         items.create_item(conn, kind="task", title=title, parent_key=story)
-    items.update_item(conn, "AUTH-3", test_status="green")
-    items.update_item(conn, "AUTH-3", status="done", at="2026-08-03T18:00:00")
-    items.update_item(conn, "AUTH-4", test_status="green")
-    items.update_item(conn, "AUTH-4", status="done", at="2026-08-04T09:00:00")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="green")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, status="done", at="2026-08-03T18:00:00")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, test_status="green")
+    items.update_item(conn, "AUTH-4", expected_revision=items.require_item(conn, "AUTH-4").revision, status="done", at="2026-08-04T09:00:00")
 
     got = query.list_items(conn, done_on="2026-08-04")
 

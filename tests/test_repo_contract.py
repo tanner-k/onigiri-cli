@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import stubs
 
-from onigiri import cli
+from onigiri import cli, config, db, items
 
 TARGET = "tests/test_auth.py::test_login"
 CONFIG = '[project]\nkey = "AUTH"\n\n' + stubs.config(
@@ -18,7 +18,16 @@ def home(tmp_path, monkeypatch):
 
 
 def run(*args: str) -> int:
-    return cli.main(list(args))
+    argv = list(args)
+    if argv and argv[0] in {"set", "mv", "claim", "renew", "release", "test"} and "--expected-revision" not in argv:
+        conn = db.connect(config.db_path())
+        try:
+            item = items.get_item(conn, argv[1])
+        finally:
+            conn.close()
+        if item is not None:
+            argv.extend(("--expected-revision", str(item.revision)))
+    return cli.main(argv)
 
 
 def _snapshot(root: Path) -> dict[str, float]:

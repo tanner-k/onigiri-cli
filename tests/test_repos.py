@@ -95,14 +95,14 @@ def test_require_repo_raises_with_the_ident_in_the_message(conn) -> None:
 def test_get_repo_resolves_an_item_key_to_its_repo(conn, git_repo: Path) -> None:
     added = repos.add_repo(conn, git_repo)
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    items.update_item(conn, "AUTH", repo_id=added.id)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=added.id)
     assert repos.get_repo(conn, "AUTH").id == added.id
 
 
 def test_update_item_records_a_repo_id_event(conn, git_repo: Path) -> None:
     added = repos.add_repo(conn, git_repo)
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    it = items.update_item(conn, "AUTH", repo_id=added.id, actor="human")
+    it = items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=added.id, actor="human")
     assert it.repo_id == added.id
     row = conn.execute(
         "SELECT field, new FROM event WHERE item_key = 'AUTH' AND field = 'repo_id'"

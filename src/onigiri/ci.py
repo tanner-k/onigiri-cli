@@ -119,14 +119,14 @@ def download_artifact(
 
 def _targeted_items(
     conn: sqlite3.Connection, repo: Repo
-) -> list[tuple[str, str, str]]:
-    """``(key, test_target, test_status)`` for every item this repo owns.
+) -> list[tuple[str, str, str, int]]:
+    """``(key, test_target, test_status, revision)`` for every item this repo owns.
 
     Ownership is the same rule :func:`repos.repo_for_item` uses: the item itself
     is attached, or an ancestor on its materialized path is.
     """
     rows = conn.execute(
-        "SELECT i.key, i.test_target, i.test_status FROM item i"
+        "SELECT i.key, i.test_target, i.test_status, i.revision FROM item i"
         " WHERE i.test_target IS NOT NULL"
         "   AND (i.repo_id = :rid"
         "        OR EXISTS (SELECT 1 FROM item a WHERE a.repo_id = :rid"
@@ -134,7 +134,7 @@ def _targeted_items(
         " ORDER BY i.key",
         {"rid": repo.id},
     ).fetchall()
-    return [(r["key"], r["test_target"], r["test_status"]) for r in rows]
+    return [(r["key"], r["test_target"], r["test_status"], r["revision"]) for r in rows]
 
 
 def sync(
@@ -156,13 +156,17 @@ def sync(
         junit.JUnitError: any step of the `gh` or XML path failed. `gh` failures
             are the :class:`CIError` subclass.
     """
+    # This is the observation that the downloaded CI result is allowed to
+    # describe. Do not refresh it after network I/O: a concurrent edit must
+    # reject persistence rather than silently attach the old result to new work.
+    targets = _targeted_items(conn, repo)
     run_id = latest_run_id(repo, branch=branch)
     with tempfile.TemporaryDirectory(prefix="onigiri-ci-") as tmp:
         paths = download_artifact(repo, run_id, Path(tmp), name=artifact)
         results = junit.parse_junit(paths)
 
     updated: list[tuple[str, str]] = []
-    for key, target, _current in _targeted_items(conn, repo):
+    for key, target, _current, observed_revision in targets:
         status = junit.lookup(results, target)
         if status is None:
             continue
@@ -181,6 +185,7 @@ def sync(
                 duration_s=0.0,
             ),
             actor=actor,
+            expected_revision=observed_revision,
             at=at,
         )
         updated.append((key, status))

@@ -36,7 +36,7 @@ def test_claim_acquires_a_generation_without_exposing_its_token_in_item_or_event
     key = _item(conn)
 
     result = items.claim(
-        conn, key, owner="agent:one", session="run-1", lease_seconds=10, at=NOW
+        conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", lease_seconds=10, at=NOW
     )
 
     assert result.claim_token
@@ -54,15 +54,15 @@ def test_claim_requires_explicit_takeover_after_expiry_and_rotates_generation(
     conn: sqlite3.Connection,
 ) -> None:
     key = _item(conn)
-    first = items.claim(conn, key, owner="agent:one", session="run-1", lease_seconds=10, at=NOW)
+    first = items.claim(conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", lease_seconds=10, at=NOW)
     before = _state(conn, key)
 
     with pytest.raises(items.ClaimError, match="takeover"):
-        items.claim(conn, key, owner="agent:two", session="run-2", at=EXPIRED)
+        items.claim(conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:two", session="run-2", at=EXPIRED)
 
     assert _state(conn, key) == before
     reclaimed = items.claim(
-        conn, key, owner="agent:two", session="run-2", takeover=True, at=EXPIRED
+        conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:two", session="run-2", takeover=True, at=EXPIRED
     )
     assert reclaimed.claim_token != first.claim_token
     assert reclaimed.item.revision == 3
@@ -75,29 +75,29 @@ def test_renew_and_release_reject_an_expired_generation_after_reclaim(
     conn: sqlite3.Connection,
 ) -> None:
     key = _item(conn)
-    first = items.claim(conn, key, owner="agent:one", session="run-1", lease_seconds=10, at=NOW)
+    first = items.claim(conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", lease_seconds=10, at=NOW)
     reclaimed = items.claim(
-        conn, key, owner="agent:two", session="run-2", takeover=True, at=EXPIRED
+        conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:two", session="run-2", takeover=True, at=EXPIRED
     )
     before = _state(conn, key)
 
     with pytest.raises(items.ClaimError):
         items.renew(
-            conn, key, owner="agent:one", session="run-1", token=first.claim_token, at=EXPIRED
+            conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", token=first.claim_token, at=EXPIRED
         )
     with pytest.raises(items.ClaimError):
         items.release(
-            conn, key, owner="agent:one", session="run-1", token=first.claim_token, at=EXPIRED
+            conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", token=first.claim_token, at=EXPIRED
         )
 
     assert _state(conn, key) == before
     renewed = items.renew(
-        conn, key, owner="agent:two", session="run-2", token=reclaimed.claim_token, at=EXPIRED
+        conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:two", session="run-2", token=reclaimed.claim_token, at=EXPIRED
     )
     assert renewed.claim_token == reclaimed.claim_token
     assert renewed.item.revision == 4
     released = items.release(
-        conn, key, owner="agent:two", session="run-2", token=reclaimed.claim_token, at=EXPIRED
+        conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:two", session="run-2", token=reclaimed.claim_token, at=EXPIRED
     )
     assert (released.claim_owner, released.claim_session, released.claim_expires_at) == (None, None, None)
     assert released.revision == 5
@@ -111,7 +111,7 @@ def test_claim_rejects_invalid_lease_without_writing(
     before = _state(conn, key)
 
     with pytest.raises(ValueError, match="lease_seconds"):
-        items.claim(conn, key, owner="agent:one", session="run-1", lease_seconds=lease_seconds, at=NOW)  # type: ignore[arg-type]
+        items.claim(conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", lease_seconds=lease_seconds, at=NOW)  # type: ignore[arg-type]
 
     assert _state(conn, key) == before
 
@@ -128,8 +128,8 @@ def test_competing_connections_have_one_claim_winner(tmp_path: Path) -> None:
         connection = db.connect(path)
         try:
             barrier.wait()
-            return items.claim(connection, key, owner=owner, session=owner, at=NOW).item.claim_owner or ""
-        except items.ClaimError:
+            return items.claim(connection, key, expected_revision=items.require_item(connection, key).revision, owner=owner, session=owner, at=NOW).item.claim_owner or ""
+        except (items.ClaimError, items.RevisionConflict):
             return "lost"
         finally:
             connection.close()
@@ -152,6 +152,6 @@ def test_event_failure_rolls_back_claim_and_revision(
 
     monkeypatch.setattr(items.events, "record", fail_event)
     with pytest.raises(RuntimeError, match="event sink failed"):
-        items.claim(conn, key, owner="agent:one", session="run-1", at=NOW)
+        items.claim(conn, key, expected_revision=items.require_item(conn, key).revision, owner="agent:one", session="run-1", at=NOW)
 
     assert _state(conn, key) == before

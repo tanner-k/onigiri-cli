@@ -68,7 +68,7 @@ def test_uid_differs_between_keys() -> None:
 def test_sequence_grows_with_the_event_log(conn: sqlite3.Connection) -> None:
     key = _due(conn, "Ship", "2026-08-04")
     before = ics.sequence(conn, key)
-    items.update_item(conn, key, title="Ship it", at="2026-08-04T10:00:00")
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, title="Ship it", at="2026-08-04T10:00:00")
     assert ics.sequence(conn, key) > before
 
 
@@ -81,13 +81,13 @@ def test_all_day_dtend_is_the_following_day(conn: sqlite3.Connection) -> None:
 
 def test_status_maps_dropped_to_cancelled(conn: sqlite3.Connection) -> None:
     key = _due(conn, "Ship", "2026-08-04")
-    items.update_item(conn, key, status="dropped", at="2026-08-04T10:00:00")
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="dropped", at="2026-08-04T10:00:00")
     assert "STATUS:CANCELLED" in ics.render(conn, at="2026-08-04T11:00:00")
 
 
 def test_status_maps_waiting_to_tentative(conn: sqlite3.Connection) -> None:
     key = _due(conn, "Ship", "2026-08-04")
-    items.update_item(conn, key, status="waiting", at="2026-08-04T10:00:00")
+    items.update_item(conn, key, expected_revision=items.require_item(conn, key).revision, status="waiting", at="2026-08-04T10:00:00")
     assert "STATUS:TENTATIVE" in ics.render(conn, at="2026-08-04T11:00:00")
 
 
@@ -109,7 +109,7 @@ def test_render_omits_items_with_no_due_date(conn: sqlite3.Connection) -> None:
 def test_render_is_ordered_by_key(conn: sqlite3.Connection) -> None:
     first = _due(conn, "Alpha", "2026-08-09")
     second = _due(conn, "Beta", "2026-08-04")
-    items.update_item(conn, second, priority=9, at="2026-08-04T10:00:00")
+    items.update_item(conn, second, expected_revision=items.require_item(conn, second).revision, priority=9, at="2026-08-04T10:00:00")
     text = ics.render(conn, at="2026-08-04T11:00:00")
     # Priority orders `oni ls`; it must not reorder a file that gets diffed.
     assert text.index(ics.uid(first)) < text.index(ics.uid(second))

@@ -101,6 +101,7 @@ document.addEventListener("DOMContentLoaded", () => {
    */
   async function onDrop(evt) {
     const key = evt.item.dataset.key;
+    const expected_revision = Number(evt.item.dataset.revision);
     const status = evt.to.dataset.status;
     const after = cardKey(evt.item.previousElementSibling);
     const before = cardKey(evt.item.nextElementSibling);
@@ -110,7 +111,7 @@ document.addEventListener("DOMContentLoaded", () => {
       response = await fetch(`/api/items/${encodeURIComponent(key)}/move`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, after, before }),
+        body: JSON.stringify({ status, after, before, expected_revision }),
       });
     } catch (err) {
       revert(evt);
@@ -118,7 +119,11 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    if (response.ok) return;
+    if (response.ok) {
+      const item = await response.json();
+      evt.item.dataset.revision = String(item.revision);
+      return;
+    }
 
     revert(evt);
     let message = `Move failed (${response.status}).`;
@@ -129,6 +134,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // No JSON body — keep the generic message.
     }
     toast(message);
+    if (response.status === 409) window.location.reload();
   }
 
   board.querySelectorAll(".column").forEach((column) => {

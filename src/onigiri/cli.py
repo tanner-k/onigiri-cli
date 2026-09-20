@@ -83,6 +83,12 @@ def _context_item(item: Item) -> dict[str, object]:
         "priority": item.priority,
         "due": item.due,
         "updated_at": item.updated_at,
+        "revision": item.revision,
+        "claim": {
+            "owner": item.claim_owner,
+            "session": item.claim_session,
+            "expires_at": item.claim_expires_at,
+        },
         "full_read": full_read,
     }
 
@@ -328,11 +334,16 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--force", action="store_true",
                     help="close a task whose test is not green (requires --reason)")
     st.add_argument("--reason", help="why the test gate was overridden")
+    st.add_argument("--expected-revision", type=int, required=True)
+    st.add_argument("--session")
+    st.add_argument("--claim-token")
+    st.add_argument("--override-claim", action="store_true")
     st.add_argument("--due")
 
     claim = sub.add_parser("claim", parents=[common], help="acquire an item lease")
     claim.add_argument("key")
     claim.add_argument("--session", required=True)
+    claim.add_argument("--expected-revision", type=int, required=True)
     claim.add_argument("--lease-seconds", type=int, default=items.DEFAULT_LEASE_SECONDS)
     claim.add_argument("--takeover", action="store_true",
                        help="reclaim an expired lease")
@@ -341,16 +352,23 @@ def _build_parser() -> argparse.ArgumentParser:
     renew.add_argument("key")
     renew.add_argument("--session", required=True)
     renew.add_argument("--claim-token", required=True)
+    renew.add_argument("--expected-revision", type=int, required=True)
     renew.add_argument("--lease-seconds", type=int, default=items.DEFAULT_LEASE_SECONDS)
 
     release = sub.add_parser("release", parents=[common], help="release an item lease")
     release.add_argument("key")
     release.add_argument("--session", required=True)
     release.add_argument("--claim-token", required=True)
+    release.add_argument("--expected-revision", type=int, required=True)
 
     mv = sub.add_parser("mv", parents=[common], help="reparent an item")
     mv.add_argument("key")
     mv.add_argument("--parent", default=None)
+    mv.add_argument("--expected-revision", type=int, required=True)
+    mv.add_argument("--session")
+    mv.add_argument("--claim-token")
+    mv.add_argument("--override-claim", action="store_true")
+    mv.add_argument("--reason")
 
     se = sub.add_parser("search", parents=[common], help="full-text search")
     se.add_argument("query")
@@ -412,6 +430,11 @@ def _build_parser() -> argparse.ArgumentParser:
     te = sub.add_parser("test", parents=[common], help="run one item's test and record the result")
     te.add_argument("key")
     te.add_argument("--repo", help="override the repo resolved from the item")
+    te.add_argument("--expected-revision", type=int, required=True)
+    te.add_argument("--session")
+    te.add_argument("--claim-token")
+    te.add_argument("--override-claim", action="store_true")
+    te.add_argument("--reason")
 
     repo = sub.add_parser("repo", parents=[common], help="managed repositories")
     repo_sub = repo.add_subparsers(dest="sub", required=True)
@@ -492,7 +515,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             )
             if repo_row is not None:
                 it = items.update_item(conn, it.key, repo_id=repo_row.id,
-                                       actor=args.actor)
+                                       actor=args.actor, expected_revision=it.revision)
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
             _emit(_d(it), j, _line(it))
@@ -593,7 +616,9 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 conn, args.key, title=args.title, body=args.body, status=args.status,
                 priority=args.priority, test_target=args.test_target, due=args.due,
                 repo_id=repo_id, force=args.force, reason=args.reason,
-                actor=args.actor,
+                actor=args.actor, expected_revision=args.expected_revision,
+                session=args.session, claim_token=args.claim_token,
+                override_claim=args.override_claim,
             )
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
@@ -601,23 +626,30 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         case "claim":
             result = items.claim(
                 conn, args.key, owner=args.actor, session=args.session,
-                lease_seconds=args.lease_seconds, takeover=args.takeover,
+                expected_revision=args.expected_revision, lease_seconds=args.lease_seconds,
+                takeover=args.takeover,
             )
             _emit(_d(result), j, f"{_line(result.item)}\nclaim token: {result.claim_token}")
         case "renew":
             result = items.renew(
                 conn, args.key, owner=args.actor, session=args.session,
-                token=args.claim_token, lease_seconds=args.lease_seconds,
+                token=args.claim_token, expected_revision=args.expected_revision,
+                lease_seconds=args.lease_seconds,
             )
             _emit(_d(result), j, f"{_line(result.item)}\nclaim token: {result.claim_token}")
         case "release":
             it = items.release(
                 conn, args.key, owner=args.actor, session=args.session,
-                token=args.claim_token,
+                token=args.claim_token, expected_revision=args.expected_revision,
             )
             _emit(_d(it), j, _line(it))
         case "mv":
-            it = items.move_item(conn, args.key, args.parent, actor=args.actor)
+            it = items.move_item(
+                conn, args.key, args.parent, actor=args.actor,
+                expected_revision=args.expected_revision, session=args.session,
+                claim_token=args.claim_token, override_claim=args.override_claim,
+                reason=args.reason,
+            )
             _emit(_d(it), j, _line(it))
         case "search":
             hits = search.search(conn, args.query, want_items=not args.notes_only,
@@ -719,7 +751,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             outcome = runner.run_test(
                 repo.path, template, it.test_target, timeout=cfg.timeout
             )
-            it = items.record_test_result(conn, it.key, outcome, actor=args.actor)
+            it = items.record_test_result(
+                conn, it.key, outcome, actor=args.actor,
+                expected_revision=args.expected_revision, session=args.session,
+                claim_token=args.claim_token, override_claim=args.override_claim,
+                reason=args.reason,
+            )
             _emit(
                 {"item": _d(it), "run": _d(outcome)},
                 j,
@@ -915,7 +952,8 @@ def main(argv: list[str] | None = None) -> int:
     # catching it globally would silently turn the next stray `open()` — say,
     # a broken install's missing schema.sql — into a misleading "user error".
     except (KeyError, ValueError, sqlite3.IntegrityError, repos.ConfigError,
-            items.DoneGateError, junit.JUnitError, export.ExportError,
+            items.DoneGateError, items.ClaimError, items.RevisionConflict,
+            junit.JUnitError, export.ExportError,
             labels.LabelError) as exc:
         _emit_error(exc, args.json)
         return 2
