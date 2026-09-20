@@ -3,7 +3,7 @@ import pathlib
 
 import pytest
 
-from onigiri import cli, config, db, docs
+from onigiri import cli, config, db, docs, items, links
 
 
 @pytest.fixture
@@ -189,6 +189,162 @@ def test_note_show_missing_slug_is_a_structured_error(home, capsys) -> None:
     assert run("note", "show", "missing", "--json") == 2
     assert json.loads(capsys.readouterr().out) == {
         "error": "no note with slug 'missing'"
+    }
+
+
+def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        project = items.create_item(
+            conn, kind="project", title="Auth", project_slug="AUTH",
+            body="project context", at="2026-09-06T08:00:00",
+        )
+        epic = items.create_item(
+            conn, kind="epic", title="v1", parent_key=project.key,
+            at="2026-09-06T08:01:00",
+        )
+        story = items.create_item(
+            conn, kind="story", title="Session", parent_key=epic.key,
+            at="2026-09-06T08:02:00",
+        )
+        task = items.create_item(
+            conn, kind="task", title="Refresh", parent_key=story.key,
+            body="criterion: preserve sessions\\n" + "x" * 4_000,
+            at="2026-09-06T08:03:00",
+        )
+        handoff_old = docs.create_note(
+            conn, title="Old handoff", body="old", kind="handoff",
+            at="2026-09-06T09:00:00",
+        )
+        handoff_new = docs.create_note(
+            conn, title="New handoff", body="handoff " + "y" * 4_000,
+            kind="handoff", at="2026-09-06T11:00:00",
+        )
+        decision = docs.create_note(
+            conn, title="Decision", body="keep SQLite", kind="decision",
+            at="2026-09-06T10:00:00",
+        )
+        newest_arbitrary = docs.create_note(
+            conn, title="Newest arbitrary", body="not a handoff", kind="log",
+            at="2026-09-06T12:00:00",
+        )
+        evidence = [
+            docs.create_note(
+                conn, title=f"Evidence {number}", body=f"evidence {number}",
+                kind="evidence", at=f"2026-09-06T1{number}:00:00",
+            )
+            for number in range(3)
+        ]
+        for note in (handoff_old, handoff_new, decision, newest_arbitrary, *evidence):
+            links.create_link(
+                conn, note.slug, "documents", task.key,
+                src_type="note", dst_type="item", at=note.updated_at,
+            )
+        blocker = items.create_item(
+            conn, kind="task", title="Blocker", parent_key=story.key,
+            at="2026-09-06T08:04:00",
+        )
+        links.create_link(
+            conn, blocker.key, "blocks", task.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:00:00",
+        )
+        other_project = items.create_item(
+            conn, kind="project", title="Other", project_slug="OTHER",
+            at="2026-09-06T08:00:00",
+        )
+        other_epic = items.create_item(
+            conn, kind="epic", title="v1", parent_key=other_project.key,
+            at="2026-09-06T08:01:00",
+        )
+        other_story = items.create_item(
+            conn, kind="story", title="Other story", parent_key=other_epic.key,
+            at="2026-09-06T08:02:00",
+        )
+        unrelated = items.create_item(
+            conn, kind="task", title="Unrelated", parent_key=other_story.key,
+            body="external implementation detail",
+            at="2026-09-06T08:03:00",
+        )
+        links.create_link(
+            conn, unrelated.key, "blocks", task.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:01:00",
+        )
+        links.create_link(
+            conn, task.key, "blocks", blocker.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:02:00",
+        )
+        for priority in range(3):
+            items.update_item(
+                conn, task.key, priority=priority + 1,
+                at=f"2026-09-06T13:0{priority}:00",
+            )
+        before = {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("item", "note", "link", "event")
+        }
+    finally:
+        conn.close()
+
+    assert run("context", task.key, "--limit", "2", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["task"]["key"] == task.key
+    assert payload["criteria_and_context"] == {
+        "text": task.body[:1_000],
+        "truncated": True,
+        "full_read": f"oni show {task.key} --json",
+    }
+    assert [item["key"] for item in payload["ancestors"]["items"]] == [
+        project.key, epic.key, story.key,
+    ]
+    assert payload["ancestors"]["truncated"] is False
+    assert payload["references"]["handoff"]["slug"] == handoff_new.slug
+    assert payload["references"]["handoff"]["body"]["truncated"] is True
+    assert payload["references"]["handoff"]["body"]["full_read"] == (
+        f"oni note show {handoff_new.slug} --json"
+    )
+    assert payload["references"]["decision"]["slug"] == decision.slug
+    assert payload["references"]["evidence"]["truncated"] is True
+    assert len(payload["references"]["evidence"]["items"]) == 2
+    blockers = payload["incoming_blockers"]["items"]
+    assert [item["key"] for item in blockers] == [unrelated.key, blocker.key]
+    assert blockers[0] == {
+        "key": unrelated.key,
+        "status": unrelated.status,
+        "full_read": f"oni show {unrelated.key} --json",
+    }
+    assert payload["activity"]["truncated"] is True
+    assert len(payload["activity"]["items"]) == 2
+    assert payload["source_revision"] == "unknown"
+    assert "Newest arbitrary" not in json.dumps(payload)
+    assert other_story.key not in json.dumps(payload)
+    assert unrelated.body not in json.dumps(payload)
+
+    conn = db.connect(config.db_path())
+    try:
+        after = {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("item", "note", "link", "event")
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_context_missing_key_is_a_structured_error(home, capsys) -> None:
+    assert run("context", "NOPE-1", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no item with key 'NOPE-1'"
+    }
+    assert not config.db_path().exists()
+
+
+@pytest.mark.parametrize("limit", ["0", "201"])
+def test_context_rejects_limits_outside_its_bound(home, capsys, limit) -> None:
+    assert run("context", "NOPE-1", "--limit", limit, "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "argument --limit: context limit must be an integer from 1 to 200"
     }
 
 

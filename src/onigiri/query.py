@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from onigiri import items as items_mod
-from onigiri.models import Goal, Item, Note
+from onigiri.models import Event, Goal, Item, Note
 
 ACTIONABLE: tuple[str, ...] = ("backlog", "working")
 
@@ -139,6 +139,80 @@ def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
     """One item by its internal row id, for resolving a link's endpoint."""
     row = conn.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
     return Item.from_row(row) if row else None
+
+
+def _bounded(rows: list[object], limit: int) -> tuple[list[object], bool]:
+    """Keep one sentinel row so callers can say when a list was cut short."""
+    return rows[:limit], len(rows) > limit
+
+
+def task_context(
+    conn: sqlite3.Connection, key: str, *, limit: int
+) -> dict[str, object]:
+    """Read only the records that form one task's handoff packet.
+
+    Notes and blockers must be directly linked to the task. This avoids a
+    global search while retaining an explicit cross-project blocker.
+    """
+    task = items_mod.require_item(conn, key)
+    ancestor_keys = task.path.split("/")[:-1]
+    ancestors = [items_mod.require_item(conn, ancestor) for ancestor in ancestor_keys]
+
+    note_sql = """
+        SELECT DISTINCT n.* FROM note n
+        JOIN link l ON (
+            (l.src_type = 'note' AND l.src_id = n.id AND l.dst_type = 'item' AND l.dst_id = ?)
+         OR (l.dst_type = 'note' AND l.dst_id = n.id AND l.src_type = 'item' AND l.src_id = ?)
+        )
+        WHERE lower(COALESCE(n.kind, '')) = ?
+        ORDER BY n.updated_at DESC, n.id DESC
+    """
+
+    def notes(kind: str, count: int) -> list[Note]:
+        return [
+            Note.from_row(row)
+            for row in conn.execute(note_sql + " LIMIT ?", (task.id, task.id, kind, count))
+        ]
+
+    handoffs = notes("handoff", 1)
+    decisions = notes("decision", 1)
+    evidence_rows = notes("evidence", limit + 1)
+    evidence, evidence_truncated = _bounded(evidence_rows, limit)
+
+    blocker_rows = [
+        Item.from_row(row)
+        for row in conn.execute(
+            """
+            SELECT i.* FROM link l
+            JOIN item i ON l.src_type = 'item' AND l.src_id = i.id
+            WHERE l.predicate = 'blocks' AND l.dst_type = 'item' AND l.dst_id = ?
+            ORDER BY l.created_at DESC, l.id DESC
+            LIMIT ?
+            """,
+            (task.id, limit + 1),
+        )
+    ]
+    blockers, blockers_truncated = _bounded(blocker_rows, limit)
+    activity_rows = [
+        Event.from_row(row)
+        for row in conn.execute(
+            "SELECT * FROM event WHERE item_key = ? ORDER BY ts DESC, id DESC LIMIT ?",
+            (task.key, limit + 1),
+        )
+    ]
+    activity, activity_truncated = _bounded(activity_rows, limit)
+    return {
+        "task": task,
+        "ancestors": ancestors,
+        "handoff": handoffs[0] if handoffs else None,
+        "decision": decisions[0] if decisions else None,
+        "evidence": evidence,
+        "evidence_truncated": evidence_truncated,
+        "blockers": blockers,
+        "blockers_truncated": blockers_truncated,
+        "activity": activity,
+        "activity_truncated": activity_truncated,
+    }
 
 def tree(
     conn: sqlite3.Connection, key: str, depth: int | None = None

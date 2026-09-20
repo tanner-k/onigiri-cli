@@ -21,7 +21,7 @@ from onigiri import (
     agents, brief, ci, config, db, docs, export, ics, items, junit, keys, labels,
     links, query, repos, runner, search,
 )
-from onigiri.models import Item, Repo
+from onigiri.models import Event, Item, Note, Repo
 
 
 class _ParseError(Exception):
@@ -45,6 +45,86 @@ def _note_limit(value: str) -> int:
     if not 1 <= limit <= 200:
         raise argparse.ArgumentTypeError("note limit must be an integer from 1 to 200")
     return limit
+
+
+def _context_limit(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("context limit must be an integer from 1 to 200") from exc
+    if not 1 <= limit <= 200:
+        raise argparse.ArgumentTypeError("context limit must be an integer from 1 to 200")
+    return limit
+
+
+_CONTEXT_TEXT_LIMIT = 1_000
+_CONTEXT_TITLE_LIMIT = 240
+
+
+def _context_text(value: str | None, full_read: str) -> dict[str, object]:
+    """Bound a potentially large stored string without hiding its read path."""
+    text = value or ""
+    return {
+        "text": text[:_CONTEXT_TEXT_LIMIT],
+        "truncated": len(text) > _CONTEXT_TEXT_LIMIT,
+        "full_read": full_read,
+    }
+
+
+def _context_item(item: Item) -> dict[str, object]:
+    full_read = f"oni show {item.key} --json"
+    return {
+        "key": item.key,
+        "kind": item.kind,
+        "title": item.title[:_CONTEXT_TITLE_LIMIT],
+        "title_truncated": len(item.title) > _CONTEXT_TITLE_LIMIT,
+        "status": item.status,
+        "test_status": item.test_status,
+        "priority": item.priority,
+        "due": item.due,
+        "updated_at": item.updated_at,
+        "full_read": full_read,
+    }
+
+
+def _context_blocker(item: Item) -> dict[str, object]:
+    return {
+        "key": item.key,
+        "status": item.status,
+        "full_read": f"oni show {item.key} --json",
+    }
+
+
+def _context_note(note: Note) -> dict[str, object]:
+    """Small note projection with a command for the complete body."""
+    full_read = f"oni note show {note.slug} --json"
+    return {
+        "slug": note.slug,
+        "title": note.title[:_CONTEXT_TITLE_LIMIT],
+        "title_truncated": len(note.title) > _CONTEXT_TITLE_LIMIT,
+        "kind": note.kind,
+        "updated_at": note.updated_at,
+        "body": _context_text(note.body, full_read),
+        "full_read": full_read,
+    }
+
+
+def _context_event(event: Event, full_read: str) -> dict[str, object]:
+    return {
+        "id": event.id,
+        "ts": event.ts,
+        "field": event.field,
+        "old": _context_text(event.old, full_read),
+        "new": _context_text(event.new, full_read),
+        "actor": event.actor,
+        "full_read": full_read,
+    }
+
+
+def _context_collection(
+    values: list[dict[str, object]], *, truncated: bool, full_read: str
+) -> dict[str, object]:
+    return {"items": values, "truncated": truncated, "full_read": full_read}
 
 
 def _emit(payload: Any, as_json: bool, human: str) -> None:
@@ -228,6 +308,11 @@ def _build_parser() -> argparse.ArgumentParser:
     nxt = sub.add_parser("next", parents=[common], help="highest-priority actionable item")
     nxt.add_argument("--kind", choices=items.KINDS)
     nxt.add_argument("--under")
+
+    context = sub.add_parser("context", parents=[common], help="bounded task handoff packet")
+    context.add_argument("key")
+    context.add_argument("--limit", type=_context_limit, default=10,
+                         help="per-list rows (1-200; default: 10)")
 
     st = sub.add_parser("set", parents=[common], help="update fields")
     st.add_argument("key")
@@ -416,6 +501,58 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     print("nothing actionable", file=sys.stderr)
                 return 1
             _emit(_d(it), j, _line(it))
+        case "context":
+            packet = query.task_context(conn, args.key, limit=args.limit)
+            task = packet["task"]
+            assert isinstance(task, Item)
+            task_read = f"oni show {task.key} --json"
+            evidence = packet["evidence"]
+            blockers = packet["blockers"]
+            activity = packet["activity"]
+            ancestors = packet["ancestors"]
+            assert all(isinstance(item, Item) for item in ancestors)
+            assert all(isinstance(item, Item) for item in blockers)
+            handoff = packet["handoff"]
+            decision = packet["decision"]
+            payload = {
+                "task": _context_item(task),
+                "criteria_and_context": _context_text(task.body, task_read),
+                "ancestors": _context_collection(
+                    [_context_item(item) for item in ancestors],
+                    truncated=False,
+                    full_read=task_read,
+                ),
+                "references": {
+                    "handoff": _context_note(handoff) if handoff is not None else None,
+                    "decision": _context_note(decision) if decision is not None else None,
+                    "evidence": _context_collection(
+                        [_context_note(note) for note in evidence],
+                        truncated=bool(packet["evidence_truncated"]),
+                        full_read=f"oni links item:{task.key} --json",
+                    ),
+                },
+                "incoming_blockers": _context_collection(
+                    [_context_blocker(item) for item in blockers],
+                    truncated=bool(packet["blockers_truncated"]),
+                    full_read=f"oni links item:{task.key} --json",
+                ),
+                "activity": _context_collection(
+                    [_context_event(event, f"oni context {task.key} --limit 200 --json")
+                     for event in activity],
+                    truncated=bool(packet["activity_truncated"]),
+                    full_read=f"oni context {task.key} --limit 200 --json",
+                ),
+                "source_revision": "unknown",
+            }
+            _emit(
+                payload, j,
+                "\n".join([
+                    f"{task.key}  {task.title[:_CONTEXT_TITLE_LIMIT]}",
+                    f"handoff: {getattr(handoff, 'slug', 'none')}",
+                    f"decision: {getattr(decision, 'slug', 'none')}",
+                    f"blockers: {len(blockers)}",
+                ]),
+            )
         case "set":
             warning = None
             repo_row = repos.require_repo(conn, args.repo) if args.repo else None
@@ -712,8 +849,9 @@ def main(argv: list[str] | None = None) -> int:
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
-    read_only_summary = summary and path.exists()
-    if summary and not read_only_summary:
+    read_only_command = summary or args.cmd == "context"
+    read_only_summary = read_only_command and path.exists()
+    if read_only_command and not read_only_summary:
         conn = db.connect(":memory:")
     else:
         conn = db.connect(path, read_only=read_only_summary)

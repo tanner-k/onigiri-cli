@@ -17,6 +17,7 @@ Pieces of work are gathered, shaped, and held together into something complete.
     oni add --kind task  --title "Write the test" --parent PROJ-2
     oni tree PROJ
     oni next --json
+    oni context PROJ-3 --json
 
 Data lives in `~/.local/share/onigiri/onigiri.db`. Override with `ONIGIRI_HOME`.
 
@@ -81,6 +82,13 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
     oni note ls                         # 20 metadata rows, most recently updated first
     oni note ls --limit 50              # choose 1–200 metadata rows
     oni note show release-decision      # complete body, kind, and timestamps
+
+## Task context
+
+    oni context AUTH-3 --json           # bounded task, handoff, blockers, and activity
+
+`context` is read-only. It keeps task and note text bounded and includes the
+existing `oni show` or `oni note show` command wherever full text is needed.
 
 ## Web UI
 
