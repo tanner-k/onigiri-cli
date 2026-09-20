@@ -635,6 +635,20 @@ def test_summaries_read_a_read_only_store_without_changing_it(
     assert after == before
 
 
+def test_brief_reads_a_delete_journal_store_read_only(capsys, home) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    path = config.db_path()
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0].lower() == "delete"
+    finally:
+        conn.close()
+
+    assert run("brief", "--date", "2026-08-04") == 0
+    assert "Brief 2026-08-04" in capsys.readouterr().out
+
+
 def test_brief_publish_creates_one_attributed_note_event(capsys, home) -> None:
     assert run(
         "brief", "--date", "2026-08-04", "--publish", "--actor", "agent:test", "--json"

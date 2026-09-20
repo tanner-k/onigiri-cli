@@ -57,6 +57,20 @@ def _has_schema(conn: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
+def validate_schema_version(conn: sqlite3.Connection) -> None:
+    """Reject a store that a read-only caller cannot safely interpret."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != SCHEMA_VERSION:
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"database schema version {version} is newer than supported version "
+                f"{SCHEMA_VERSION}"
+            )
+        raise RuntimeError(
+            f"database schema version {version} needs migration to {SCHEMA_VERSION}"
+        )
+
+
 def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:

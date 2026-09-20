@@ -679,12 +679,16 @@ def main(argv: list[str] | None = None) -> int:
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
-    if summary and not path.exists():
+    read_only_summary = summary and path.exists()
+    if summary and not read_only_summary:
         conn = db.connect(":memory:")
     else:
-        conn = db.connect(path, read_only=summary)
+        conn = db.connect(path, read_only=read_only_summary)
     try:
-        db.init_schema(conn)
+        if read_only_summary:
+            db.validate_schema_version(conn)
+        else:
+            db.init_schema(conn)
         return _dispatch(args, conn)
     # junit.JUnitError, not ci.CIError: CIError is a subclass of it, and an
     # unreadable report must not escape as a traceback either.
