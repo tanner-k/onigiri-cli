@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from onigiri import items, repos, runner
@@ -28,6 +30,23 @@ def _not_applicable(conn, key: str, *, target: str | None = None) -> None:
             "worktree": None, "commit": None, "dirty": None,
             "source_fingerprint_before": None, "source_fingerprint_after": None,
             "reason": "documentation only", "ci_run_url": None, "ci_run_id": None,
+        },
+    )
+
+
+def _ci_pass(conn, key: str, repo, *, commit: str) -> None:
+    item = items.require_item(conn, key)
+    items.record_test_result(
+        conn, key,
+        runner.TestRun("green", ("pytest",), 0, "", "", False, 0.1),
+        expected_revision=item.revision,
+        evidence={
+            "source": "ci", "outcome": "green", "target": item.test_target,
+            "argv": None, "started_at": None, "finished_at": None,
+            "duration_s": None, "repository": repo.identity, "worktree": None,
+            "commit": commit, "dirty": None, "source_fingerprint_before": None,
+            "source_fingerprint_after": None, "reason": None,
+            "ci_run_url": "https://ci.example/runs/1", "ci_run_id": "1",
         },
     )
 
@@ -112,11 +131,55 @@ def test_matching_local_pass_opens_the_done_gate(conn, task, tmp_path, monkeypat
     ).status == "done"
 
 
+@pytest.mark.parametrize("change", ["tracked", "untracked"])
+def test_ci_pass_rejects_dirty_delivered_worktree(conn, task, tmp_path, change: str) -> None:
+    repo_path = tmp_path / "repo"
+    repo_path.mkdir()
+    (repo_path / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo_path)], check=True)
+    subprocess.run(["git", "-C", str(repo_path), "add", "tracked.py"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_path), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+    repo = repos.add_repo(conn, repo_path)
+    items.update_item(
+        conn, task.key, expected_revision=items.require_item(conn, task.key).revision,
+        repo_id=repo.id, test_target="tests/test_login.py",
+    )
+    commit = runner.capture_source_identity(repo_path)["commit"]
+    assert isinstance(commit, str)
+    _ci_pass(conn, task.key, repo, commit=commit)
+    if change == "tracked":
+        (repo_path / "tracked.py").write_text("value = 2\n", encoding="utf-8")
+    else:
+        (repo_path / "untracked.py").write_text("value = 2\n", encoding="utf-8")
+    assert runner.capture_source_identity(repo_path)["dirty"] is True
+
+    assessment = items.assess_completion_evidence(conn, items.require_item(conn, task.key))
+    assert assessment.state == "stale"
+    with pytest.raises(items.DoneGateError, match="CI evidence"):
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
+
+
 def test_waiting_task_is_not_presented_as_verified(conn, task) -> None:
     _not_applicable(conn, task.key)
     items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="waiting")
     assessment = items.assess_completion_evidence(conn, items.require_item(conn, task.key))
     assert not assessment.verified
+
+
+def test_waiting_ancestor_blocks_assessment_and_done_transition(conn, task) -> None:
+    _not_applicable(conn, task.key)
+    items.update_item(conn, "AUTH-2", expected_revision=items.require_item(conn, "AUTH-2").revision, status="waiting")
+
+    item = items.require_item(conn, task.key)
+    assert items.assess_completion_evidence(conn, item).state == "unknown"
+    assert items.assess_completion_evidence(conn, item, status="done").state == "unknown"
+    with pytest.raises(items.DoneGateError, match="blocked by waiting work"):
+        items.update_item(conn, task.key, expected_revision=item.revision, status="done")
+    assert items.require_item(conn, task.key).status == "backlog"
 
 
 def test_a_refused_transition_changes_nothing(conn, task) -> None:
@@ -174,6 +237,19 @@ def test_force_on_passing_evidence_still_records_an_override(conn, task) -> None
         "SELECT 1 FROM event WHERE item_key = ? AND field = 'done_forced'", (task.key,)
     ).fetchone()
     assert row is not None
+
+
+def test_current_forced_completion_is_overridden_but_reopened_normal_completion_is_not(conn, task) -> None:
+    _not_applicable(conn, task.key)
+    items.update_item(
+        conn, task.key, expected_revision=items.require_item(conn, task.key).revision,
+        status="done", force=True, reason="reviewed manually",
+    )
+    assert items.assess_completion_evidence(conn, items.require_item(conn, task.key)).state == "overridden"
+
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="backlog")
+    items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done")
+    assert items.assess_completion_evidence(conn, items.require_item(conn, task.key)).state == "not_applicable"
 
 
 def test_turning_green_in_the_same_call_does_not_open_the_gate(conn, task) -> None:

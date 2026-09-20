@@ -520,6 +520,19 @@ def _effective_repo(conn: sqlite3.Connection, item: Item, repo_id: int | None):
     return None if row is None else repos.Repo.from_row(row)
 
 
+def _current_completion_was_forced(conn: sqlite3.Connection, key: str) -> bool:
+    """Whether the task's current done transition has a force audit event."""
+    done = conn.execute(
+        "SELECT id FROM event WHERE item_key = ? AND field = 'status' AND new = 'done' "
+        "ORDER BY id DESC LIMIT 1",
+        (key,),
+    ).fetchone()
+    return done is not None and conn.execute(
+        "SELECT 1 FROM event WHERE item_key = ? AND field = 'done_forced' AND id > ?",
+        (key, done["id"]),
+    ).fetchone() is not None
+
+
 def assess_completion_evidence(
     conn: sqlite3.Connection,
     item: Item,
@@ -537,13 +550,16 @@ def assess_completion_evidence(
     effective_status = item.status if status is None else status
     if effective_status == "waiting":
         return EvidenceAssessment("unknown", "waiting work is not verified")
-    if status is None and conn.execute(
-        "SELECT 1 FROM item WHERE status = 'waiting' AND key IN (%s)" % ",".join("?" * len(item.path.split("/"))),
-        item.path.split("/"),
+    ancestors = item.path.split("/")[:-1]
+    if ancestors and conn.execute(
+        "SELECT 1 FROM item WHERE status = 'waiting' AND key IN (%s)" % ",".join("?" * len(ancestors)),
+        ancestors,
     ).fetchone() is not None:
         return EvidenceAssessment("unknown", "blocked by waiting work")
     if item.kind != "task":
         return EvidenceAssessment("unknown", "only tasks carry completion evidence")
+    if item.status == "done" and _current_completion_was_forced(conn, item.key):
+        return EvidenceAssessment("overridden", "current completion was forced")
     try:
         evidence = json.loads(item.last_check) if item.last_check else None
     except json.JSONDecodeError:
@@ -589,8 +605,12 @@ def assess_completion_evidence(
             return EvidenceAssessment("stale", "local evidence does not match delivered source")
         return EvidenceAssessment("verified", "current local pass")
 
-    if not isinstance(current["commit"], str) or evidence.get("commit") != current["commit"]:
-        return EvidenceAssessment("stale", "CI evidence does not match delivered commit")
+    if (
+        not isinstance(current["commit"], str)
+        or current["dirty"] is not False
+        or evidence.get("commit") != current["commit"]
+    ):
+        return EvidenceAssessment("stale", "CI evidence does not match the clean delivered commit")
     return EvidenceAssessment("verified", "current CI pass")
 
 
