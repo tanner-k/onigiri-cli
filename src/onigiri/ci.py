@@ -20,6 +20,7 @@ import json
 import sqlite3
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from onigiri import items, junit
@@ -37,6 +38,15 @@ class CIError(junit.JUnitError):
     covers both halves of ``sync``: the `gh` boundary and the report it hands
     back. Catch the parent to catch everything this module can raise.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class CIRun:
+    id: str
+    head_sha: str | None
+    started_at: str | None
+    finished_at: str | None
+    url: str | None
 
 
 def _gh(repo: Repo, args: list[str]) -> str:
@@ -88,6 +98,28 @@ def latest_run_id(repo: Repo, *, branch: str | None = None) -> str:
         where = f" on branch {branch}" if branch else ""
         raise CIError(f"no workflow runs for {repo.identity}{where}")
     return str(runs[0]["databaseId"])
+
+
+def run_metadata(repo: Repo, run_id: str) -> CIRun:
+    """Read the immutable provenance published by one GitHub Actions run."""
+    out = _gh(
+        repo,
+        ["run", "view", run_id, "--json", "databaseId,headSha,startedAt,updatedAt,url"],
+    )
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError as exc:
+        raise CIError(f"`gh run view` returned unreadable JSON for {repo.identity}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CIError(f"`gh run view` returned an unexpected value for {repo.identity}")
+    def optional(name: str) -> str | None:
+        value = data.get(name)
+        return value if isinstance(value, str) and value else None
+    return CIRun(
+        id=str(data.get("databaseId", run_id)), head_sha=optional("headSha"),
+        started_at=optional("startedAt"), finished_at=optional("updatedAt"),
+        url=optional("url"),
+    )
 
 
 def download_artifact(
@@ -161,6 +193,7 @@ def sync(
     # reject persistence rather than silently attach the old result to new work.
     targets = _targeted_items(conn, repo)
     run_id = latest_run_id(repo, branch=branch)
+    run = run_metadata(repo, run_id)
     with tempfile.TemporaryDirectory(prefix="onigiri-ci-") as tmp:
         paths = download_artifact(repo, run_id, Path(tmp), name=artifact)
         results = junit.parse_junit(paths)
@@ -183,9 +216,19 @@ def sync(
                 stderr=f"from GitHub Actions run {run_id}",
                 timed_out=False,
                 duration_s=0.0,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
             ),
             actor=actor,
             expected_revision=observed_revision,
+            evidence={
+                "source": "ci", "outcome": status, "target": target,
+                "argv": None, "started_at": run.started_at, "finished_at": run.finished_at,
+                "duration_s": None, "repository": repo.identity, "worktree": None,
+                "commit": run.head_sha, "dirty": None,
+                "source_fingerprint_before": None, "source_fingerprint_after": None,
+                "reason": None, "ci_run_url": run.url, "ci_run_id": run.id,
+            },
             at=at,
         )
         updated.append((key, status))

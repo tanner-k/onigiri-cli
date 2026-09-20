@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -193,6 +193,18 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add nullable structured check evidence without rewriting history."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE item ADD COLUMN last_check TEXT")
+        conn.execute("PRAGMA user_version = 3")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Initialize or migrate the database to the current schema version."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -217,6 +229,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         return
     if version == 1:
         _migrate_v1_to_v2(conn)
+        version = 2
+    if version == 2:
+        _migrate_v2_to_v3(conn)
         return
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS item (
   test_status TEXT NOT NULL DEFAULT 'none'
               CHECK (test_status IN ('none','red','green')),
   test_ran_at TEXT,
+  last_check  TEXT,
   priority    INTEGER NOT NULL DEFAULT 0,
   position    REAL NOT NULL DEFAULT 0,
   due         TEXT,

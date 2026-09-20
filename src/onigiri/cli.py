@@ -435,6 +435,8 @@ def _build_parser() -> argparse.ArgumentParser:
     te.add_argument("--claim-token")
     te.add_argument("--override-claim", action="store_true")
     te.add_argument("--reason")
+    te.add_argument("--not-applicable", action="store_true",
+                    help="record that this item has no applicable test (requires --reason)")
 
     repo = sub.add_parser("repo", parents=[common], help="managed repositories")
     repo_sub = repo.add_subparsers(dest="sub", required=True)
@@ -739,6 +741,29 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             return 0
         case "test":
             it = items.require_item(conn, args.key)
+            if args.not_applicable:
+                applicable_repo = repos.require_repo(conn, args.repo) if args.repo else repos.repo_for_item(conn, it.key)
+                outcome = runner.TestRun(
+                    status="none", argv=(), returncode=None, stdout="", stderr="",
+                    timed_out=False, duration_s=0.0, reason=args.reason,
+                )
+                evidence = {
+                    "source": "not_applicable", "outcome": "not_applicable",
+                    "target": it.test_target, "argv": None, "started_at": None,
+                    "finished_at": None, "duration_s": None,
+                    "repository": applicable_repo.identity if applicable_repo else None,
+                    "worktree": None, "commit": None, "dirty": None,
+                    "source_fingerprint_before": None, "source_fingerprint_after": None,
+                    "reason": args.reason, "ci_run_url": None, "ci_run_id": None,
+                }
+                it = items.record_test_result(
+                    conn, it.key, outcome, actor=args.actor,
+                    expected_revision=args.expected_revision, session=args.session,
+                    claim_token=args.claim_token, override_claim=args.override_claim,
+                    reason=args.reason, evidence=evidence,
+                )
+                _emit({"item": _d(it), "run": _d(outcome)}, j, f"not applicable  {it.key}")
+                return 0
             if not it.test_target:
                 _emit_error(
                     f"{it.key} has no test target;"
@@ -748,14 +773,28 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             repo = repos.require_repo(conn, args.repo or it.key)
             cfg = repos.load_config(repo)
             template = repos.require_command(repo, cfg, "test")
+            before_source = runner.capture_source_identity(repo.path)
             outcome = runner.run_test(
                 repo.path, template, it.test_target, timeout=cfg.timeout
             )
+            after_source = runner.capture_source_identity(repo.path)
+            evidence = {
+                "source": "local", "outcome": outcome.status, "target": it.test_target,
+                "argv": list(outcome.argv), "started_at": outcome.started_at,
+                "finished_at": outcome.finished_at, "duration_s": outcome.duration_s,
+                "repository": repo.identity, "worktree": before_source["worktree"],
+                "commit": before_source["commit"],
+                "dirty": (None if before_source["dirty"] is None or after_source["dirty"] is None
+                          else bool(before_source["dirty"] or after_source["dirty"])),
+                "source_fingerprint_before": before_source["fingerprint"],
+                "source_fingerprint_after": after_source["fingerprint"],
+                "reason": outcome.reason, "ci_run_url": None, "ci_run_id": None,
+            }
             it = items.record_test_result(
                 conn, it.key, outcome, actor=args.actor,
                 expected_revision=args.expected_revision, session=args.session,
                 claim_token=args.claim_token, override_claim=args.override_claim,
-                reason=args.reason,
+                reason=args.reason, evidence=evidence,
             )
             _emit(
                 {"item": _d(it), "run": _d(outcome)},

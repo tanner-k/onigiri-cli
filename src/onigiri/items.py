@@ -15,6 +15,13 @@ PARENT_KINDS: dict[str, str] = {"epic": "project", "story": "epic", "task": "sto
 DEFAULT_LEASE_SECONDS = 1800
 MIN_LEASE_SECONDS = 1
 MAX_LEASE_SECONDS = 86400
+CHECK_RESULT_FIELDS = frozenset({
+    "argv", "ci_run_id", "ci_run_url", "commit", "dirty", "duration_s",
+    "finished_at", "observed_item_revision", "outcome", "provenance_suitable",
+    "reason", "recorded_item_revision", "repository", "source",
+    "source_fingerprint_after", "source_fingerprint_before", "started_at", "target",
+    "worktree",
+})
 
 
 class ClaimError(ValueError):
@@ -154,6 +161,67 @@ def _revision_event(
         conn, field="revision", old=str(old), new=str(new), item_key=key,
         actor=actor, at=at,
     )
+
+
+def _check_result(
+    evidence: dict[str, object] | None,
+    *,
+    run: runner.TestRun,
+    item: Item,
+) -> str:
+    """Validate and canonicalize one immutable check observation."""
+    data: dict[str, object] = dict(evidence or {})
+    if not data:
+        data = {
+            "source": "local", "outcome": run.status, "target": item.test_target,
+            "argv": list(run.argv), "started_at": run.started_at,
+            "finished_at": run.finished_at, "duration_s": run.duration_s,
+            "repository": None, "worktree": None, "commit": None, "dirty": None,
+            "source_fingerprint_before": None, "source_fingerprint_after": None,
+            "reason": run.reason, "ci_run_url": None, "ci_run_id": None,
+        }
+    unknown = set(data) - CHECK_RESULT_FIELDS
+    if unknown:
+        raise ValueError(f"unknown check evidence fields: {', '.join(sorted(unknown))}")
+    data["observed_item_revision"] = item.revision
+    data["recorded_item_revision"] = item.revision + 1
+    source = data.get("source")
+    outcome = data.get("outcome")
+    if source not in {"local", "ci", "not_applicable"}:
+        raise ValueError("check evidence source must be local, ci, or not_applicable")
+    expected_outcomes = {"not_applicable"} if source == "not_applicable" else {"green", "red"}
+    if outcome not in expected_outcomes:
+        raise ValueError("check evidence outcome does not match its source")
+    if run.status != ("none" if source == "not_applicable" else outcome):
+        raise ValueError("check evidence outcome does not match the stored test status")
+    if source == "not_applicable" and not isinstance(data.get("reason"), str):
+        raise ValueError("not-applicable checks require a nonempty reason")
+    if source == "not_applicable" and not data["reason"].strip():  # type: ignore[union-attr]
+        raise ValueError("not-applicable checks require a nonempty reason")
+    argv = data.get("argv")
+    if argv is not None and (not isinstance(argv, list) or not all(isinstance(v, str) for v in argv)):
+        raise ValueError("check evidence argv must be a list of strings or null")
+    for field in ("target", "started_at", "finished_at", "repository", "worktree", "commit",
+                  "reason", "ci_run_url", "ci_run_id", "source_fingerprint_before",
+                  "source_fingerprint_after"):
+        if data.get(field) is not None and not isinstance(data[field], str):
+            raise ValueError(f"check evidence {field} must be a string or null")
+    if data.get("dirty") is not None and not isinstance(data["dirty"], bool):
+        raise ValueError("check evidence dirty must be a boolean or null")
+    if data.get("duration_s") is not None and not isinstance(data["duration_s"], (int, float)):
+        raise ValueError("check evidence duration_s must be a number or null")
+    if source == "local":
+        before = data.get("source_fingerprint_before")
+        after = data.get("source_fingerprint_after")
+        data["provenance_suitable"] = isinstance(before, str) and before == after
+    elif source == "ci":
+        data["provenance_suitable"] = isinstance(data.get("commit"), str)
+    else:
+        data["provenance_suitable"] = True
+    if set(data) != CHECK_RESULT_FIELDS:
+        missing = CHECK_RESULT_FIELDS - set(data)
+        raise ValueError(f"missing check evidence fields: {', '.join(sorted(missing))}")
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 def claim(
@@ -693,6 +761,7 @@ def record_test_result(
     claim_token: str | None = None,
     override_claim: bool = False,
     reason: str | None = None,
+    evidence: dict[str, object] | None = None,
     at: str | None = None,
 ) -> Item:
     """Store the outcome of one test execution.
@@ -723,8 +792,9 @@ def record_test_result(
             override_claim=override_claim, reason=reason, actor=actor,
         )
         before = Item.from_row(raw_before)
-        assignments = ["test_status = ?", "test_ran_at = ?", "updated_at = ?", "revision = revision + 1"]
-        params: list[object] = [run.status, ts, ts]
+        check_result = _check_result(evidence, run=run, item=before)
+        assignments = ["test_status = ?", "test_ran_at = ?", "last_check = ?", "updated_at = ?", "revision = revision + 1"]
+        params: list[object] = [run.status, ts, check_result, ts]
         if override is not None:
             assignments.extend([
                 "claim_owner = NULL", "claim_session = NULL", "claim_token = NULL",
@@ -737,6 +807,8 @@ def record_test_result(
         if changed.rowcount != 1:
             raise RevisionConflict(f"{key} changed concurrently")
         events.record(conn, field="test_status", old=before.test_status, new=run.status,
+                      item_key=key, actor=actor, at=ts)
+        events.record(conn, field="check_result", old=None, new=check_result,
                       item_key=key, actor=actor, at=ts)
         if override is not None:
             _record_override(conn, key=key, payload=override, actor=actor, at=ts)

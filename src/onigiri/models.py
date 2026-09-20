@@ -35,6 +35,7 @@ class Item:
     test_target: str | None
     test_status: str
     test_ran_at: str | None
+    last_check: str | None
     priority: int
     position: float
     due: str | None

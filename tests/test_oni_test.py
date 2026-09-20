@@ -1,5 +1,6 @@
 import json
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,27 @@ def test_record_test_result_stamps_status_and_time(conn) -> None:
     ).fetchone()
     assert row["old"] == "none" and row["new"] == "green"
     assert row["actor"] == "agent:claude"
+
+
+def test_record_test_result_keeps_one_structured_check_event(conn) -> None:
+    it = _task(conn)
+    run_result = runner.TestRun(
+        status="green", argv=("pytest", "x"), returncode=0,
+        stdout="", stderr="", timed_out=False, duration_s=0.4,
+    )
+    after = items.record_test_result(
+        conn, it.key, run_result, expected_revision=it.revision,
+    )
+    assert after.last_check is not None
+    evidence = json.loads(after.last_check)
+    assert evidence["source"] == "local"
+    assert evidence["outcome"] == "green"
+    assert evidence["observed_item_revision"] == it.revision
+    assert evidence["recorded_item_revision"] == after.revision
+    event = conn.execute(
+        "SELECT new FROM event WHERE item_key = ? AND field = 'check_result'", (it.key,)
+    ).fetchone()
+    assert event is not None and json.loads(event["new"]) == evidence
 
 
 def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
@@ -228,6 +250,54 @@ def test_oni_test_json_reports_the_argv_that_ran(managed, capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert out["run"]["argv"][-1] == TARGET
     assert out["item"]["test_status"] == "green"
+
+
+def test_oni_test_records_local_source_identity(managed, capsys) -> None:
+    capsys.readouterr()
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source"] == "local"
+    assert evidence["target"] == TARGET
+    assert evidence["repository"]
+    assert evidence["worktree"] == str(managed.resolve())
+    assert evidence["source_fingerprint_before"] is None
+    assert evidence["source_fingerprint_after"] is None
+
+
+def test_source_fingerprint_distinguishes_dirty_content(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.py"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+    clean = runner.capture_source_identity(repo)
+    (repo / "tracked.py").write_text("value = 2\n", encoding="utf-8")
+    dirty = runner.capture_source_identity(repo)
+    assert clean["dirty"] is False
+    assert dirty["dirty"] is True
+    assert clean["fingerprint"] != dirty["fingerprint"]
+
+
+def test_oni_test_records_explicit_not_applicable_reason(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Loose", "--slug", "INBOX")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "INBOX")
+    run("add", "--kind", "story", "--title", "Loose", "--parent", "INBOX-1")
+    run("add", "--kind", "task", "--title", "Docs", "--parent", "INBOX-2")
+    capsys.readouterr()
+    assert run("test", "INBOX-3", "--not-applicable", "--reason", "documentation only") == 0
+    capsys.readouterr()
+    run("show", "INBOX-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source"] == "not_applicable"
+    assert evidence["outcome"] == "not_applicable"
+    assert evidence["reason"] == "documentation only"
 
 
 # --- exit 0 having run nothing --------------------------------------------

@@ -51,7 +51,9 @@ import signal
 import subprocess
 import tempfile
 import time
+from datetime import UTC, datetime
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 
 from onigiri import junit
@@ -159,6 +161,80 @@ class TestRun:
     # Why the verdict is not simply "the process exited N" — a missing report, a
     # target that matched nothing, a timeout. None for an ordinary pass or fail.
     reason: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+def _git_bytes(repo_path: Path, args: list[str]) -> bytes | None:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repo_path), *args], shell=False,
+            capture_output=True, timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _paths_digest(repo_path: Path, paths: bytes) -> str | None:
+    digest = sha256()
+    try:
+        for raw_path in sorted(path for path in paths.split(b"\0") if path):
+            rel = Path(os.fsdecode(raw_path))
+            path = repo_path / rel
+            digest.update(raw_path + b"\0")
+            try:
+                stat = path.lstat()
+            except FileNotFoundError:
+                digest.update(b"missing\0")
+                continue
+            if path.is_symlink():
+                digest.update(b"symlink\0" + os.fsencode(os.readlink(path)))
+            elif path.is_file():
+                digest.update(b"file\0" + path.read_bytes())
+            else:
+                digest.update(f"other:{stat.st_mode}\0".encode())
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def capture_source_identity(repo_path: Path | str) -> dict[str, object | None]:
+    """Return the local source identity needed to qualify one test result.
+
+    Git is optional for managed repositories. When it is unavailable, facts that
+    cannot be observed are deliberately ``None`` rather than a synthetic clean
+    state. The fingerprint covers the index plus every tracked and nonignored
+    untracked file's contents, including missing tracked files.
+    """
+    root = Path(repo_path).resolve()
+    status = _git_bytes(root, ["status", "--porcelain=v1", "-z"])
+    head = _git_bytes(root, ["rev-parse", "HEAD"])
+    index_path = _git_bytes(root, ["rev-parse", "--git-path", "index"])
+    tracked = _git_bytes(root, ["ls-files", "-z"])
+    untracked = _git_bytes(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+    if status is None or index_path is None or tracked is None or untracked is None:
+        return {"worktree": str(root), "commit": None, "dirty": None, "fingerprint": None}
+    try:
+        index = Path(os.fsdecode(index_path).strip())
+        if not index.is_absolute():
+            index = root / index
+        index_digest = sha256(index.read_bytes()).hexdigest()
+    except OSError:
+        return {"worktree": str(root), "commit": None, "dirty": None, "fingerprint": None}
+    tracked_digest = _paths_digest(root, tracked)
+    untracked_digest = _paths_digest(root, untracked)
+    if tracked_digest is None or untracked_digest is None:
+        return {"worktree": str(root), "commit": None, "dirty": None, "fingerprint": None}
+    digest = sha256()
+    for value in (head or b"", index_digest.encode(), tracked_digest.encode(), untracked_digest.encode()):
+        digest.update(value + b"\0")
+    return {
+        "worktree": str(root),
+        "commit": (head.decode().strip() if head is not None else None),
+        "dirty": bool(status),
+        "fingerprint": digest.hexdigest(),
+    }
 
 
 def build_argv(template: str, target: str, report: Path | str | None = None) -> list[str]:
@@ -302,6 +378,7 @@ def _execute(
     """Run the command and score it by exit code. The raw half of :func:`run_test`."""
     argv = build_argv(template, target, report)
     started = time.monotonic()
+    started_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     try:
         # Popen rather than subprocess.run: run()'s timeout kills only the direct
         # child, and its internal communicate() then waits on a grandchild that
@@ -324,6 +401,8 @@ def _execute(
             stderr=f"could not run {argv[0]!r} in {repo_path}: {exc}",
             timed_out=False,
             duration_s=time.monotonic() - started,
+            started_at=started_at,
+            finished_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         )
 
     timed_out = False
@@ -345,4 +424,6 @@ def _execute(
         stderr=_clip(err or ""),
         timed_out=timed_out,
         duration_s=duration,
+        started_at=started_at,
+        finished_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     )

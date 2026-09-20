@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -136,6 +137,13 @@ def board(conn, repo):
 def _stub_gh(monkeypatch, tmp_path: Path, body: str) -> None:
     monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
     monkeypatch.setattr(
+        ci, "run_metadata",
+        lambda repo, run_id: ci.CIRun(
+            id=run_id, head_sha="abc123", started_at="2026-09-19T12:00:00Z",
+            finished_at="2026-09-19T12:01:00Z", url="https://example.test/runs/987",
+        ),
+    )
+    monkeypatch.setattr(
         ci, "download_artifact",
         lambda repo, run_id, dest, name=ci.ARTIFACT_NAME: [
             _xml(tmp_path, "junit.xml", body)
@@ -163,6 +171,16 @@ def test_sync_records_one_event_per_item_with_a_ci_actor(
     assert [(r["item_key"], r["new"]) for r in rows] == [
         ("AUTH-3", "green"), ("AUTH-4", "red")
     ]
+
+
+def test_sync_records_ci_run_provenance(board, repo, monkeypatch, tmp_path) -> None:
+    _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
+    ci.sync(board, repo)
+    evidence = json.loads(items.require_item(board, "AUTH-3").last_check)
+    assert evidence["source"] == "ci"
+    assert evidence["commit"] == "abc123"
+    assert evidence["ci_run_id"] == "987"
+    assert evidence["ci_run_url"] == "https://example.test/runs/987"
 
 
 def test_sync_leaves_unmatched_and_untargeted_items_alone(
@@ -208,6 +226,12 @@ def test_sync_rejects_a_result_when_the_item_changes_during_download(
     board, repo, monkeypatch, tmp_path
 ) -> None:
     monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
+    monkeypatch.setattr(
+        ci, "run_metadata",
+        lambda repo, run_id: ci.CIRun(
+            id=run_id, head_sha="abc123", started_at=None, finished_at=None, url=None,
+        ),
+    )
 
     def download(repo, run_id, dest, name=ci.ARTIFACT_NAME):
         items.update_item(

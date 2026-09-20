@@ -11,7 +11,7 @@ def _downgrade_to_v0(conn: sqlite3.Connection) -> None:
     """Turn an empty current schema into the legacy schema used by migration tests."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        for column in ("claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
+        for column in ("last_check", "claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
             conn.execute(f"ALTER TABLE item DROP COLUMN {column}")
         conn.execute("DROP TRIGGER item_hierarchy_ins")
         conn.execute("DROP TRIGGER item_hierarchy_upd")
@@ -93,7 +93,7 @@ def test_fresh_schema_failure_rolls_back_and_can_restart(
 
     monkeypatch.setattr(db, "SCHEMA_PATH", current_schema)
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
 
@@ -144,7 +144,7 @@ def test_migrates_v0_schema_data_and_parentless_tasks_once(
 
     db.init_schema(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone() is None
     deleted = conn.execute(
         "SELECT field,new,actor FROM event WHERE item_key = 'INBOX-1'"
@@ -302,7 +302,7 @@ def test_migrates_v1_items_to_claim_and_revision_columns(conn: sqlite3.Connectio
         (NOW, NOW),
     )
     conn.commit()
-    for column in ("claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
+    for column in ("last_check", "claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
         conn.execute(f"ALTER TABLE item DROP COLUMN {column}")
     conn.execute("PRAGMA user_version = 1")
     conn.commit()
@@ -313,6 +313,23 @@ def test_migrates_v1_items_to_claim_and_revision_columns(conn: sqlite3.Connectio
         "SELECT revision,claim_owner,claim_session,claim_token,claim_expires_at FROM item WHERE key = 'AUTH'"
     ).fetchone()
     assert tuple(row) == (1, None, None, None, None)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     db.init_schema(conn)
     assert conn.execute("SELECT count(*) FROM item WHERE key = 'AUTH'").fetchone()[0] == 1
+
+
+def test_migrates_v2_items_to_nullable_check_evidence(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO item (key,kind,path,title,created_at,updated_at) VALUES ('AUTH','project','AUTH','Auth',?,?)",
+        (NOW, NOW),
+    )
+    conn.commit()
+    conn.execute("ALTER TABLE item DROP COLUMN last_check")
+    conn.execute("PRAGMA user_version = 2")
+    conn.commit()
+
+    db.init_schema(conn)
+
+    row = conn.execute("SELECT last_check FROM item WHERE key = 'AUTH'").fetchone()
+    assert row["last_check"] is None
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
