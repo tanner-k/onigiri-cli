@@ -256,7 +256,7 @@ def claim(
             event_field = "claim_reclaimed"
         else:
             event_field = "claim_acquired"
-        token = secrets.token_urlsafe(32)
+        token = "oni_" + secrets.token_urlsafe(32)
         updated = conn.execute(
             "UPDATE item SET claim_owner = ?, claim_session = ?, claim_token = ?, "
             "claim_expires_at = ?, revision = revision + 1, updated_at = ? "

@@ -138,6 +138,25 @@ def test_claim_commands_expose_token_only_in_claim_responses(home, capsys) -> No
     assert token not in capsys.readouterr().out
 
 
+def test_hyphen_leading_claim_token_works_in_every_claimed_cli_operation(
+    home, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(items.secrets, "token_urlsafe", lambda _size: "-leading")
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+
+    assert run("claim", "AUTH", "--session", "run-1", "--actor", "agent:one", "--json") == 0
+    token = json.loads(capsys.readouterr().out)["claim_token"]
+    assert run("renew", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
+    capsys.readouterr()
+    assert run("set", "AUTH", "--status", "working", "--session", "run-1",
+               "--claim-token", token, "--actor", "agent:one", "--json") == 0
+    capsys.readouterr()
+    assert run("release", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
+
+
 def test_set_invalid_status_exits_2(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     assert run("set", "AUTH", "--status", "nope") == 2
