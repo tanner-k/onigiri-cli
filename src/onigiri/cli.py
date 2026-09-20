@@ -18,7 +18,7 @@ import sys
 from typing import Any
 
 from onigiri import (
-    agents, brief, ci, config, db, docs, export, ics, items, junit, keys, labels,
+    agents, brief, ci, config, db, docs, events, export, ics, items, junit, keys, labels,
     links, query, repos, runner, search,
 )
 from onigiri.models import Event, Item, Note, Repo
@@ -314,6 +314,9 @@ def _build_parser() -> argparse.ArgumentParser:
     context.add_argument("--limit", type=_context_limit, default=10,
                          help="per-list rows (1-200; default: 10)")
 
+    history = sub.add_parser("history", parents=[common], help="complete item event history")
+    history.add_argument("key")
+
     st = sub.add_parser("set", parents=[common], help="update fields")
     st.add_argument("key")
     st.add_argument("--title")
@@ -537,10 +540,10 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     full_read=f"oni links item:{task.key} --json",
                 ),
                 "activity": _context_collection(
-                    [_context_event(event, f"oni context {task.key} --limit 200 --json")
+                    [_context_event(event, f"oni history {task.key} --json")
                      for event in activity],
                     truncated=bool(packet["activity_truncated"]),
-                    full_read=f"oni context {task.key} --limit 200 --json",
+                    full_read=f"oni history {task.key} --json",
                 ),
                 "source_revision": "unknown",
             }
@@ -553,6 +556,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     f"blockers: {len(blockers)}",
                 ]),
             )
+        case "history":
+            items.require_item(conn, args.key)
+            history = events.for_item(conn, args.key, limit=None)
+            _emit(_d(history), j, "\n".join(
+                f"{event.ts}  {event.field}  {event.old!r} -> {event.new!r}"
+                for event in history
+            ))
         case "set":
             warning = None
             repo_row = repos.require_repo(conn, args.repo) if args.repo else None
@@ -849,7 +859,7 @@ def main(argv: list[str] | None = None) -> int:
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
-    read_only_command = summary or args.cmd == "context"
+    read_only_command = summary or args.cmd in ("context", "history")
     read_only_summary = read_only_command and path.exists()
     if read_only_command and not read_only_summary:
         conn = db.connect(":memory:")

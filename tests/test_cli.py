@@ -340,6 +340,40 @@ def test_context_missing_key_is_a_structured_error(home, capsys) -> None:
     assert not config.db_path().exists()
 
 
+def test_context_activity_full_read_returns_exact_long_unicode_event_values(home, capsys) -> None:
+    original = "初期 🥟\n" + "λ" * 1_100
+    replacement = "更新 🚀\n" + "漢" * 1_100
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        task = items.create_item(conn, kind="project", title="History", project_slug="HIST")
+        items.update_item(conn, task.key, body=original)
+        items.update_item(conn, task.key, body=replacement)
+    finally:
+        conn.close()
+
+    assert run("context", task.key, "--json") == 0
+    context = json.loads(capsys.readouterr().out)
+    event = next(item for item in context["activity"]["items"] if item["field"] == "body")
+    assert event["old"]["truncated"] is True
+    assert event["new"]["truncated"] is True
+    assert event["full_read"] == f"oni history {task.key} --json"
+
+    assert run("history", task.key, "--json") == 0
+    history = json.loads(capsys.readouterr().out)
+    body_event = next(item for item in history if item["id"] == event["id"])
+    assert body_event["old"] == original
+    assert body_event["new"] == replacement
+
+
+def test_history_missing_key_is_a_structured_error(home, capsys) -> None:
+    assert run("history", "NOPE-1", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no item with key 'NOPE-1'"
+    }
+    assert not config.db_path().exists()
+
+
 @pytest.mark.parametrize("limit", ["0", "201"])
 def test_context_rejects_limits_outside_its_bound(home, capsys, limit) -> None:
     assert run("context", "NOPE-1", "--limit", limit, "--json") == 2
