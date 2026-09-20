@@ -3,6 +3,7 @@ board over any item selection."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -299,6 +300,24 @@ def test_the_item_view_shows_labels(
     assert "urgent" in body
 
 
+def test_item_view_exposes_context_metadata_and_task_counts(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at=NOW,
+    )
+
+    body = client.get(f"/item/{keys['t1']}").text
+
+    assert 'id="context"' in body
+    assert "Owner: agent:release" in body and "Session: preview" in body
+    assert "Age:" in body and "Evidence: unknown" in body
+    assert "tasks: 1" in body and "unknown: 1" in body
+
+
 def test_the_item_view_shows_event_history_newest_first_with_actors(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
@@ -391,6 +410,38 @@ def test_the_board_marks_a_red_test(client: TestClient, store: sqlite3.Connectio
     body = client.get("/board").text
     card = body.split(f'data-key="{k["t1"]}"')[1].split("</div>")[0]
     assert 'class="red"' in card
+
+
+def test_board_distinguishes_owner_age_and_completion_evidence(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    failed = items.create_item(store, kind="task", title="Failed", parent_key=keys["s"], at=NOW)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at=NOW,
+    )
+    items.update_item(
+        store, keys["t2"], expected_revision=items.require_item(store, keys["t2"]).revision,
+        status="done", force=True, reason="manual acceptance fixture", at=NOW,
+    )
+    store.execute(
+        "UPDATE item SET last_check = ? WHERE key = ?",
+        ('{"source":"local","outcome":"red","provenance_suitable":true}', failed.key),
+    )
+    store.commit()
+
+    body = client.get("/board", params={"under": keys["p"]}).text
+
+    unknown_card = body.split(f'data-key="{keys["t1"]}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    failed_card = body.split(f'data-key="{failed.key}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    overridden_card = body.split(f'data-key="{keys["t2"]}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    assert "Owner: agent:release" in unknown_card and "Session: preview" in unknown_card
+    assert "Age:" in unknown_card and "Evidence: unknown" in unknown_card
+    assert "Evidence: failed" in failed_card
+    assert "Evidence: overridden" in overridden_card
+    assert f'href="/item/{keys["t1"]}#context"' in unknown_card
 
 
 def test_the_board_under_filter_scopes_to_a_subtree(
@@ -543,6 +594,45 @@ def test_the_summary_shows_project_rollup_counts_by_status(
     assert k["p"] in body
     assert "working: 1" in body
     assert "waiting: 1" in body
+
+
+def test_summary_shows_scoped_rollup_and_exception_oversight(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at="2026-08-01T12:00:00", lease_seconds=1,
+    )
+    items.update_item(
+        store, keys["t2"], expected_revision=items.require_item(store, keys["t2"]).revision,
+        status="done", force=True, reason="manual acceptance fixture", at=NOW,
+    )
+
+    body = client.get("/").text
+    project = body.split('class="kind kind-project"', maxsplit=1)[1].split("</li>", maxsplit=1)[0]
+
+    for count in ("tasks: 2", "done: 1", "overridden: 1", "unknown: 1", "expired claims: 1"):
+        assert count in project
+    assert f'href="/item/{keys["p"]}#context"' in project
+    assert f'href="/item/{keys["t1"]}#context"' in body
+
+
+def test_dashboard_detail_and_context_links_resolve(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at="2026-08-01T12:00:00", lease_seconds=1,
+    )
+
+    for page in (client.get("/").text, client.get("/board", params={"under": keys["p"]}).text):
+        paths = re.findall(r'href="(/item/[^\"]+)"', page)
+        assert paths
+        assert all(client.get(path).status_code == 200 for path in paths)
 
 
 def test_the_summary_rollup_count_is_not_capped_at_200(

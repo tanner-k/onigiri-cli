@@ -12,17 +12,46 @@
     <p class="notice">No item with key '{{ unknown_under_key }}'.</p>
   {% endif %}
 
+  {% if scope_overview %}
+    <section class="dashboard-context">
+      <h2>Scope {{ under }}</h2>
+      <p>
+        {% for name, count in scope_overview["rollup"].items() %}
+          <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+        {% endfor %}
+        <a href="/item/{{ under }}#context">Full context</a>
+      </p>
+      {% for name, page in scope_overview["exceptions"].items() %}
+        {% if page["items"] %}
+          <p class="dashboard-overview">
+            <span class="count">{{ name.replace("_", " ") }}: {{ page["items"]|length }}</span>
+            {% for row in page["items"] %}
+              <a href="/item/{{ row["key"] }}#context">{{ row["key"] }}</a>
+            {% endfor %}
+          </p>
+        {% endif %}
+      {% endfor %}
+    </section>
+  {% endif %}
+
   <div class="board">
     {% for status in statuses %}
       <div class="column" data-status="{{ status }}">
         <h2>{{ status }}</h2>
-        {% for item, item_labels in columns[status] %}
+        {% for item, item_labels, meta in columns[status] %}
           <div class="card kind kind-{{ item.kind }}" data-key="{{ item.key }}" data-revision="{{ item.revision }}">
             <a href="/item/{{ item.key }}">{{ item.key }}</a>
             <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
             {% if item.test_status == "red" %}
               <span class="red" title="test is red">&#9679;</span>
             {% endif %}
+            {% if meta["owner"] %}<small>Owner: {{ meta["owner"] }}</small>{% endif %}
+            {% if meta["session"] %}<small>Session: {{ meta["session"] }}</small>{% endif %}
+            <small title="{{ meta["updated_at"] }}">Age: {{ meta["age"] }}</small>
+            {% if meta["evidence"] %}
+              <small title="{{ meta["evidence_reason"] }}">Evidence: {{ meta["evidence"] }}</small>
+            {% endif %}
+            <a class="card-context" href="/item/{{ item.key }}#context">Context</a>
             <div>{{ item.title }}</div>
             {% for lbl in item_labels %}
               <span class="label">{{ lbl.name }}</span>

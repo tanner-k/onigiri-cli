@@ -19,6 +19,26 @@
                 {% endif %}
               {% endfor %}
             </span>
+            {% set overview = project_overviews[project.key] %}
+            <p class="fg-muted dashboard-overview">
+              {% for name, count in overview["rollup"].items() %}
+                <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+              {% endfor %}
+            </p>
+            <p class="dashboard-overview">
+              {% for name, page in overview["exceptions"].items() %}
+                {% if page["items"] %}
+                  <span class="count">{{ name.replace("_", " ") }}: {{ page["items"]|length }}</span>
+                {% endif %}
+              {% endfor %}
+              <a href="/item/{{ project.key }}#context">Context</a>
+              <a href="/board?under={{ project.key }}">Board</a>
+            </p>
+            {% for name, page in overview["exceptions"].items() %}
+              {% for row in page["items"] %}
+                <a class="dashboard-exception" href="/item/{{ row["key"] }}#context">{{ row["key"] }}</a>
+              {% endfor %}
+            {% endfor %}
           </li>
         {% endfor %}
       </ul>

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 
@@ -27,6 +28,41 @@ from onigiri.web.app import get_conn, templates
 router = APIRouter()
 
 
+def _age(updated_at: str) -> str:
+    """A compact age from Onigiri's ISO timestamps for dashboard context."""
+    then = datetime.fromisoformat(updated_at)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    seconds = max(0, int((now - then).total_seconds()))
+    if seconds < 60:
+        return "now"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+def _dashboard_meta(conn: sqlite3.Connection, item: Item) -> dict[str, str | None]:
+    """The claim, age, and current evidence state displayed beside an item."""
+    evidence = items_mod.assess_completion_evidence(conn, item) if item.kind == "task" else None
+    return {
+        "owner": item.claim_owner,
+        "session": item.claim_session,
+        "age": _age(item.updated_at),
+        "updated_at": item.updated_at,
+        "evidence": evidence.state if evidence else None,
+        "evidence_reason": evidence.reason if evidence else None,
+    }
+
+
+def _scope_overview(conn: sqlite3.Connection, key: str) -> dict[str, object]:
+    """Shared read-only rollup and exception overview for one dashboard scope."""
+    return {
+        "rollup": query.progress_rollup(conn, key),
+        "exceptions": query.scoped_exceptions(conn, key),
+    }
+
+
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
     """The summary page: executive view with projects, red items, and due items.
@@ -39,6 +75,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     project_counts: dict[str, dict[str, int]] = {
         p.key: query.status_counts(conn, under=p.key) for p in projects
     }
+    project_overviews = {p.key: _scope_overview(conn, p.key) for p in projects}
 
     # Get the brief: due, red, and working items.
     brief_data = brief.build_brief(conn)
@@ -48,6 +85,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
         {
             "projects": projects,
             "project_counts": project_counts,
+            "project_overviews": project_overviews,
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
@@ -287,14 +325,22 @@ def board(
     message, matching /table's degrade-don't-500 behaviour for the same case.
     """
     unknown_under_key: str | None = None
-    columns: dict[str, list[tuple[Item, list[Label]]]] = {status: [] for status in query.STATUSES}
+    columns: dict[str, list[tuple[Item, list[Label], dict[str, str | None]]]] = {
+        status: [] for status in query.STATUSES
+    }
+    scope_overview: dict[str, object] | None = None
     try:
         for status in query.STATUSES:
             matched = sorted(
                 query.list_items(conn, status=status, under=under),
                 key=lambda it: (it.position, it.key),
             )
-            columns[status] = [(it, labels.for_ident(conn, it.key, type_="item")) for it in matched]
+            columns[status] = [
+                (it, labels.for_ident(conn, it.key, type_="item"), _dashboard_meta(conn, it))
+                for it in matched
+            ]
+        if under:
+            scope_overview = _scope_overview(conn, under)
     except KeyError as e:
         if "no item with key" in str(e):
             unknown_under_key = under
@@ -308,6 +354,7 @@ def board(
             "columns": columns,
             "under": under,
             "unknown_under_key": unknown_under_key,
+            "scope_overview": scope_overview,
         },
     )
 
@@ -343,6 +390,8 @@ def item_view(
             "children": items_mod.children(conn, key),
             "item_labels": labels.for_ident(conn, key, type_="item"),
             "history": events.for_item(conn, key),
+            "item_meta": _dashboard_meta(conn, item),
+            "scope_overview": _scope_overview(conn, key),
         },
     )
 

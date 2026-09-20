@@ -23,6 +23,44 @@
     <p class="fg-muted">test target: {{ item.test_target }}</p>
   {% endif %}
 
+  <section id="context" class="dashboard-context">
+    <h2>Context</h2>
+    <p>
+      {% if item_meta["owner"] %}<span>Owner: {{ item_meta["owner"] }}</span>{% endif %}
+      {% if item_meta["session"] %}<span>Session: {{ item_meta["session"] }}</span>{% endif %}
+      <span title="{{ item_meta["updated_at"] }}">Age: {{ item_meta["age"] }}</span>
+      {% if item_meta["evidence"] %}
+        <span title="{{ item_meta["evidence_reason"] }}">Evidence: {{ item_meta["evidence"] }}</span>
+      {% endif %}
+    </p>
+    <p>
+      {% for name, count in scope_overview["rollup"].items() %}
+        <span class="count count-{{ name }}">{{ "tasks" if name == "total" else name }}: {{ count }}</span>
+      {% endfor %}
+    </p>
+    {% for name, page in scope_overview["exceptions"].items() %}
+      {% if page["items"] %}
+        <div class="dashboard-overview">
+          <strong>{{ name.replace("_", " ") }} ({{ page["items"]|length }})</strong>
+          {% for row in page["items"] %}
+            <a href="/item/{{ row["key"] }}#context">{{ row["key"] }}</a>
+            {% if row.get("owner") %}<span>Owner: {{ row["owner"] }}</span>{% endif %}
+            {% if row.get("session") %}<span>Session: {{ row["session"] }}</span>{% endif %}
+            {% if row.get("updated_at") %}<span>Updated: {{ row["updated_at"] }}</span>{% endif %}
+            {% if row.get("reason") %}<span>{{ row["reason"] }}</span>{% endif %}
+            {% if row.get("blocker") %}
+              <span>blocked by <a href="/item/{{ row["blocker"]["key"] }}#context">{{ row["blocker"]["key"] }}</a></span>
+            {% endif %}
+            {% if row.get("note") %}
+              <a href="/notes/{{ row["note"]["slug"] }}">{{ row["note"]["title"] }}</a>
+            {% endif %}
+          {% endfor %}
+          {% if page["truncated"] %}<span class="fg-muted">more in scope</span>{% endif %}
+        </div>
+      {% endif %}
+    {% endfor %}
+  </section>
+
   {% if item_labels %}
     <p>
       {% for lbl in item_labels %}
