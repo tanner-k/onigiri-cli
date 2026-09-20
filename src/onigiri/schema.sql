@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS repo (
 
 CREATE TABLE IF NOT EXISTS item (
   id          INTEGER PRIMARY KEY,
+  revision    INTEGER NOT NULL DEFAULT 1,
   key         TEXT UNIQUE NOT NULL,
   kind        TEXT NOT NULL CHECK (kind IN ('project','epic','story','task')),
   parent_id   INTEGER REFERENCES item(id) ON DELETE CASCADE,
@@ -28,7 +29,11 @@ CREATE TABLE IF NOT EXISTS item (
   due         TEXT,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
-  done_at     TEXT
+  done_at     TEXT,
+  claim_owner      TEXT,
+  claim_session    TEXT,
+  claim_token      TEXT,
+  claim_expires_at TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS item_parent ON item(parent_id);

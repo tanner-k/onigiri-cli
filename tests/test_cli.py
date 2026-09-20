@@ -45,6 +45,23 @@ def test_set_status(home, capsys) -> None:
     assert json.loads(capsys.readouterr().out)["status"] == "working"
 
 
+def test_claim_commands_expose_token_only_in_claim_responses(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+
+    assert run("claim", "AUTH", "--session", "run-1", "--actor", "agent:one", "--json") == 0
+    acquired = json.loads(capsys.readouterr().out)
+    token = acquired["claim_token"]
+    assert acquired["item"]["claim_owner"] == "agent:one"
+    assert token not in json.dumps(acquired["item"])
+
+    assert run("renew", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["claim_token"] == token
+    assert run("history", "AUTH", "--json") == 0
+    assert token not in capsys.readouterr().out
+
+
 def test_set_invalid_status_exits_2(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     assert run("set", "AUTH", "--status", "nope") == 2

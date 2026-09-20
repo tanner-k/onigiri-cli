@@ -11,6 +11,8 @@ def _downgrade_to_v0(conn: sqlite3.Connection) -> None:
     """Turn an empty current schema into the legacy schema used by migration tests."""
     conn.execute("BEGIN IMMEDIATE")
     try:
+        for column in ("claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
+            conn.execute(f"ALTER TABLE item DROP COLUMN {column}")
         conn.execute("DROP TRIGGER item_hierarchy_ins")
         conn.execute("DROP TRIGGER item_hierarchy_upd")
         for suffix, action in (("ins", "INSERT"), ("upd", "UPDATE OF parent_id, kind")):
@@ -91,7 +93,7 @@ def test_fresh_schema_failure_rolls_back_and_can_restart(
 
     monkeypatch.setattr(db, "SCHEMA_PATH", current_schema)
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     conn.close()
 
 
@@ -142,7 +144,7 @@ def test_migrates_v0_schema_data_and_parentless_tasks_once(
 
     db.init_schema(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
     assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone() is None
     deleted = conn.execute(
         "SELECT field,new,actor FROM event WHERE item_key = 'INBOX-1'"
@@ -292,3 +294,25 @@ def test_migration_rolls_back_on_malformed_legacy_event(
     assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone()
     assert "triaged_at" in _columns(conn, "note")
     assert "triaged_at" in _columns(conn, "goal")
+
+
+def test_migrates_v1_items_to_claim_and_revision_columns(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "INSERT INTO item (key,kind,path,title,created_at,updated_at) VALUES ('AUTH','project','AUTH','Auth',?,?)",
+        (NOW, NOW),
+    )
+    conn.commit()
+    for column in ("claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
+        conn.execute(f"ALTER TABLE item DROP COLUMN {column}")
+    conn.execute("PRAGMA user_version = 1")
+    conn.commit()
+
+    db.init_schema(conn)
+
+    row = conn.execute(
+        "SELECT revision,claim_owner,claim_session,claim_token,claim_expires_at FROM item WHERE key = 'AUTH'"
+    ).fetchone()
+    assert tuple(row) == (1, None, None, None, None)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    db.init_schema(conn)
+    assert conn.execute("SELECT count(*) FROM item WHERE key = 'AUTH'").fetchone()[0] == 1

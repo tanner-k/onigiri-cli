@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -170,7 +170,23 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
               ), 0);
             END"""
         )
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add optimistic revision and private claim generation fields."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE item ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_owner TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_session TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_token TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_expires_at TEXT")
+        conn.execute("PRAGMA user_version = 2")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -187,7 +203,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         )
     if version == 0 and _has_schema(conn):
         _migrate_v0_to_v1(conn)
-        return
+        version = 1
     if version == 0:
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         try:
@@ -198,6 +214,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         except Exception:
             conn.rollback()
             raise
+        return
+    if version == 1:
+        _migrate_v1_to_v2(conn)
         return
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

@@ -2,13 +2,224 @@
 
 from __future__ import annotations
 
+import json
+import secrets
 import sqlite3
+from datetime import datetime, timedelta
 
 from onigiri import events, keys, runner
-from onigiri.models import Item
+from onigiri.models import ClaimResult, Item
 
 KINDS: tuple[str, ...] = ("project", "epic", "story", "task")
 PARENT_KINDS: dict[str, str] = {"epic": "project", "story": "epic", "task": "story"}
+DEFAULT_LEASE_SECONDS = 1800
+MIN_LEASE_SECONDS = 1
+MAX_LEASE_SECONDS = 86400
+
+
+class ClaimError(ValueError):
+    """A claim cannot be acquired, renewed, or released."""
+
+
+def _lease_seconds(value: int) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not MIN_LEASE_SECONDS <= value <= MAX_LEASE_SECONDS
+    ):
+        raise ValueError(
+            f"lease_seconds must be an integer from {MIN_LEASE_SECONDS} to {MAX_LEASE_SECONDS}"
+        )
+    return value
+
+
+def _claim_identity(owner: str, session: str) -> None:
+    if not owner.strip() or not session.strip():
+        raise ValueError("claim owner and session must be nonempty")
+
+
+def _claim_time(at: str | None) -> tuple[str, datetime]:
+    ts = at or keys.now()
+    try:
+        return ts, datetime.fromisoformat(ts)
+    except ValueError as exc:
+        raise ValueError("claim time must be an ISO-8601 timestamp") from exc
+
+
+def _claim_event_payload(row: sqlite3.Row) -> str:
+    return json.dumps(
+        {
+            "expires_at": row["claim_expires_at"],
+            "owner": row["claim_owner"],
+            "session": row["claim_session"],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _claim_matches(
+    row: sqlite3.Row, *, owner: str, session: str, token: str, now: str
+) -> bool:
+    return (
+        row["claim_owner"] == owner
+        and row["claim_session"] == session
+        and row["claim_token"] == token
+        and row["claim_expires_at"] is not None
+        and row["claim_expires_at"] > now
+    )
+
+
+def _claim_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM item WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        raise KeyError(f"no item with key {key!r}")
+    return row
+
+
+def _revision_event(
+    conn: sqlite3.Connection, *, key: str, old: int, new: int, actor: str, at: str
+) -> None:
+    events.record(
+        conn, field="revision", old=str(old), new=str(new), item_key=key,
+        actor=actor, at=at,
+    )
+
+
+def claim(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    owner: str,
+    session: str,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    takeover: bool = False,
+    at: str | None = None,
+) -> ClaimResult:
+    """Acquire an unclaimed item, or explicitly reclaim an expired lease."""
+    _claim_identity(owner, session)
+    seconds = _lease_seconds(lease_seconds)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ts, current = _claim_time(at)
+        before = _claim_row(conn, key)
+        expiry = (current + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S")
+        if before["claim_owner"] is not None:
+            if before["claim_expires_at"] > ts:
+                raise ClaimError(f"{key} already has an active claim")
+            if not takeover:
+                raise ClaimError(
+                    f"{key} has an expired claim; pass takeover=True to reclaim it"
+                )
+            event_field = "claim_reclaimed"
+        else:
+            event_field = "claim_acquired"
+        token = secrets.token_urlsafe(32)
+        updated = conn.execute(
+            "UPDATE item SET claim_owner = ?, claim_session = ?, claim_token = ?, "
+            "claim_expires_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+            (owner, session, token, expiry, ts, before["id"]),
+        )
+        if updated.rowcount != 1:
+            raise ClaimError(f"{key} claim changed concurrently")
+        after = _claim_row(conn, key)
+        events.record(
+            conn, field=event_field, new=_claim_event_payload(after), item_key=key,
+            actor=owner, at=ts,
+        )
+        _revision_event(
+            conn, key=key, old=before["revision"], new=after["revision"], actor=owner, at=ts
+        )
+        conn.commit()
+        return ClaimResult(Item.from_row(after), token)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def renew(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    owner: str,
+    session: str,
+    token: str,
+    lease_seconds: int = DEFAULT_LEASE_SECONDS,
+    at: str | None = None,
+) -> ClaimResult:
+    """Extend one current claim generation without changing its token."""
+    _claim_identity(owner, session)
+    seconds = _lease_seconds(lease_seconds)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ts, current = _claim_time(at)
+        before = _claim_row(conn, key)
+        if not _claim_matches(
+            before, owner=owner, session=session, token=token, now=ts
+        ):
+            raise ClaimError(f"{key} claim generation is not current")
+        expiry = (current + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S")
+        updated = conn.execute(
+            "UPDATE item SET claim_expires_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?",
+            (expiry, ts, before["id"]),
+        )
+        if updated.rowcount != 1:
+            raise ClaimError(f"{key} claim changed concurrently")
+        after = _claim_row(conn, key)
+        events.record(
+            conn, field="claim_renewed", new=_claim_event_payload(after), item_key=key,
+            actor=owner, at=ts,
+        )
+        _revision_event(
+            conn, key=key, old=before["revision"], new=after["revision"], actor=owner, at=ts
+        )
+        conn.commit()
+        return ClaimResult(Item.from_row(after), token)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def release(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    owner: str,
+    session: str,
+    token: str,
+    at: str | None = None,
+) -> Item:
+    """Release one current claim generation."""
+    _claim_identity(owner, session)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        ts, _ = _claim_time(at)
+        before = _claim_row(conn, key)
+        if not _claim_matches(
+            before, owner=owner, session=session, token=token, now=ts
+        ):
+            raise ClaimError(f"{key} claim generation is not current")
+        event_payload = _claim_event_payload(before)
+        updated = conn.execute(
+            "UPDATE item SET claim_owner = NULL, claim_session = NULL, claim_token = NULL, "
+            "claim_expires_at = NULL, revision = revision + 1, updated_at = ? WHERE id = ?",
+            (ts, before["id"]),
+        )
+        if updated.rowcount != 1:
+            raise ClaimError(f"{key} claim changed concurrently")
+        after = _claim_row(conn, key)
+        events.record(
+            conn, field="claim_released", new=event_payload, item_key=key,
+            actor=owner, at=ts,
+        )
+        _revision_event(
+            conn, key=key, old=before["revision"], new=after["revision"], actor=owner, at=ts
+        )
+        conn.commit()
+        return Item.from_row(after)
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def require_parent_key(

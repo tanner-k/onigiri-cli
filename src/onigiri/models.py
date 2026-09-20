@@ -22,6 +22,7 @@ class Repo:
 @dataclass(frozen=True, slots=True)
 class Item:
     id: int
+    revision: int
     key: str
     kind: str
     parent_id: int | None
@@ -40,10 +41,25 @@ class Item:
     created_at: str
     updated_at: str
     done_at: str | None
+    claim_owner: str | None
+    claim_session: str | None
+    claim_expires_at: str | None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Self:
         return cls(**{k: row[k] for k in cls.__slots__})
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimResult:
+    """A newly acquired or renewed claim generation.
+
+    The token is deliberately absent from :class:`Item`, so ordinary reads,
+    context packets, and events cannot disclose it.
+    """
+
+    item: Item
+    claim_token: str
 
 
 @dataclass(frozen=True, slots=True)

@@ -330,6 +330,24 @@ def _build_parser() -> argparse.ArgumentParser:
     st.add_argument("--reason", help="why the test gate was overridden")
     st.add_argument("--due")
 
+    claim = sub.add_parser("claim", parents=[common], help="acquire an item lease")
+    claim.add_argument("key")
+    claim.add_argument("--session", required=True)
+    claim.add_argument("--lease-seconds", type=int, default=items.DEFAULT_LEASE_SECONDS)
+    claim.add_argument("--takeover", action="store_true",
+                       help="reclaim an expired lease")
+
+    renew = sub.add_parser("renew", parents=[common], help="renew an item lease")
+    renew.add_argument("key")
+    renew.add_argument("--session", required=True)
+    renew.add_argument("--claim-token", required=True)
+    renew.add_argument("--lease-seconds", type=int, default=items.DEFAULT_LEASE_SECONDS)
+
+    release = sub.add_parser("release", parents=[common], help="release an item lease")
+    release.add_argument("key")
+    release.add_argument("--session", required=True)
+    release.add_argument("--claim-token", required=True)
+
     mv = sub.add_parser("mv", parents=[common], help="reparent an item")
     mv.add_argument("key")
     mv.add_argument("--parent", default=None)
@@ -579,6 +597,24 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             )
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
+            _emit(_d(it), j, _line(it))
+        case "claim":
+            result = items.claim(
+                conn, args.key, owner=args.actor, session=args.session,
+                lease_seconds=args.lease_seconds, takeover=args.takeover,
+            )
+            _emit(_d(result), j, f"{_line(result.item)}\nclaim token: {result.claim_token}")
+        case "renew":
+            result = items.renew(
+                conn, args.key, owner=args.actor, session=args.session,
+                token=args.claim_token, lease_seconds=args.lease_seconds,
+            )
+            _emit(_d(result), j, f"{_line(result.item)}\nclaim token: {result.claim_token}")
+        case "release":
+            it = items.release(
+                conn, args.key, owner=args.actor, session=args.session,
+                token=args.claim_token,
+            )
             _emit(_d(it), j, _line(it))
         case "mv":
             it = items.move_item(conn, args.key, args.parent, actor=args.actor)
