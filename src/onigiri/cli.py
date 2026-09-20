@@ -37,6 +37,16 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _note_limit(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("note limit must be an integer from 1 to 200") from exc
+    if not 1 <= limit <= 200:
+        raise argparse.ArgumentTypeError("note limit must be an integer from 1 to 200")
+    return limit
+
+
 def _emit(payload: Any, as_json: bool, human: str) -> None:
     print(json.dumps(payload, indent=2) if as_json else human)
 
@@ -250,7 +260,9 @@ def _build_parser() -> argparse.ArgumentParser:
     nn.add_argument("--kind")
     ns = note.add_parser("show", parents=[common], help="one note by slug")
     ns.add_argument("slug")
-    note.add_parser("ls", parents=[common], help="the 200 most recently updated notes")
+    nl = note.add_parser("ls", parents=[common], help="recent note metadata")
+    nl.add_argument("--limit", type=_note_limit, default=20,
+                    help="number of notes to return (1-200; default: 20)")
 
     goal = sub.add_parser("goal", parents=[common], help="goals").add_subparsers(
         dest="sub", required=True
@@ -445,8 +457,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     f"created: {n.created_at}\nupdated: {n.updated_at}\n\n{n.body}",
                 )
             else:
-                found = query.list_notes(conn)
-                _emit(_d(found), j, "\n".join(f"{n.slug}  {n.title}" for n in found))
+                found = query.list_notes(conn, limit=args.limit)
+                payload = [
+                    {field: getattr(n, field) for field in
+                     ("id", "slug", "title", "kind", "created_at", "updated_at")}
+                    for n in found
+                ]
+                _emit(payload, j, "\n".join(f"{n.slug}  {n.title}" for n in found))
         case "goal":
             if args.sub == "new":
                 g = docs.create_goal(

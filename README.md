@@ -78,7 +78,8 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
 ## Notes
 
     oni note new --title "Release decision" --body "Ship it" --kind decision
-    oni note ls                         # most recently updated first; capped at 200
+    oni note ls                         # 20 metadata rows, most recently updated first
+    oni note ls --limit 50              # choose 1–200 metadata rows
     oni note show release-decision      # complete body, kind, and timestamps
 
 ## Web UI

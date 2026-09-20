@@ -151,7 +151,7 @@ def test_note_ls_is_stably_ordered_and_uses_the_default_bound(home, capsys) -> N
     conn = db.connect(config.db_path())
     try:
         db.init_schema(conn)
-        for number in range(201):
+        for number in range(21):
             docs.create_note(
                 conn, title=f"Note {number:03d}", at="2026-09-06T10:00:00"
             )
@@ -161,8 +161,28 @@ def test_note_ls_is_stably_ordered_and_uses_the_default_bound(home, capsys) -> N
     assert run("note", "ls", "--json") == 0
     payload = json.loads(capsys.readouterr().out)
     assert [note["slug"] for note in payload] == [
-        f"note-{number:03d}" for number in range(200)
+        f"note-{number:03d}" for number in range(20)
     ]
+    assert all("body" not in note for note in payload)
+
+
+def test_note_ls_accepts_a_custom_limit(home, capsys) -> None:
+    for number in range(3):
+        assert run("note", "new", "--title", f"Note {number}") == 0
+        capsys.readouterr()
+
+    assert run("note", "ls", "--limit", "2", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 2
+    assert all("body" not in note for note in payload)
+
+
+@pytest.mark.parametrize("limit", ["0", "201"])
+def test_note_ls_rejects_limits_outside_bounds(home, capsys, limit) -> None:
+    assert run("note", "ls", "--limit", limit, "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "argument --limit: note limit must be an integer from 1 to 200"
+    }
 
 
 def test_note_show_missing_slug_is_a_structured_error(home, capsys) -> None:
