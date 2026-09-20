@@ -38,7 +38,7 @@ def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
     _check_sqlite_version()
     path = Path(path)
     if read_only:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
     else:
         conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -83,9 +83,7 @@ def _backup_snapshot(conn: sqlite3.Connection) -> dict[str, list[Any]]:
         "evidence": [tuple(row) for row in conn.execute(
             "SELECT key,last_check FROM item WHERE last_check IS NOT NULL ORDER BY key"
         )] if "last_check" in item_columns else [],
-        "events": [tuple(row) for row in conn.execute(
-            "SELECT id,ts,item_key,note_slug,goal_slug,field,old,new,actor FROM event ORDER BY id"
-        )],
+        "events": [tuple(row) for row in conn.execute("SELECT * FROM event ORDER BY id")],
     }
 
 

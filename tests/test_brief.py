@@ -157,7 +157,7 @@ def test_publish_pushes_after_persisting(conn: sqlite3.Connection) -> None:
 def test_the_note_is_on_disk_before_the_push_is_attempted(tmp_path: Path) -> None:
     """The spec invariant, tested the only way that actually proves ordering:
     the pusher reads the database on a second connection and finds the row."""
-    path = tmp_path / "brief.db"
+    path = tmp_path / "brief#?%literal.db"
     conn = db.connect(path)
     db.init_schema(conn)
     seen: list[str] = []

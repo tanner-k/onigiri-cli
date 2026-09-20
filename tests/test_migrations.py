@@ -71,6 +71,36 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
+def test_backup_preserves_v0_event_rows_without_migrating_the_source(tmp_path) -> None:
+    source = tmp_path / "v0.db"
+    destination = tmp_path / "v0-copy.db"
+    conn = db.connect(source)
+    try:
+        db.init_schema(conn)
+        _downgrade_to_v0(conn)
+        conn.execute(
+            "INSERT INTO event (ts,note_slug,field,new,actor) VALUES (?, 'legacy', 'created', 'note', 'human')",
+            (NOW,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    result = db.backup(source, destination)
+
+    assert result["events"] == 1
+    for path in (source, destination):
+        conn = sqlite3.connect(path)
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+            assert "goal_slug" not in {row[1] for row in conn.execute("PRAGMA table_info(event)")}
+            assert [tuple(row) for row in conn.execute("SELECT * FROM event ORDER BY id")] == [
+                (1, NOW, None, "legacy", "created", None, "note", "human")
+            ]
+        finally:
+            conn.close()
+
+
 def test_fresh_schema_failure_rolls_back_and_can_restart(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

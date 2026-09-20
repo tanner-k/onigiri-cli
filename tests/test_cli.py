@@ -70,6 +70,36 @@ def test_backup_copies_an_older_store_without_initializing_or_migrating_it(home,
             conn.close()
 
 
+def test_backup_handles_literal_special_character_home_and_destination_paths(
+    home, tmp_path, monkeypatch, capsys
+) -> None:
+    special_home = home / "home#?%literal"
+    monkeypatch.setenv("ONIGIRI_HOME", str(special_home))
+    source = config.db_path()
+    conn = db.connect(source)
+    try:
+        db.init_schema(conn)
+        conn.execute(
+            "INSERT INTO goal (slug,title,created_at,updated_at) VALUES ('copied','Copied',?,?)",
+            ("2026-08-03T12:00:00", "2026-08-03T12:00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    destination = tmp_path / "copy#?%literal.db"
+
+    assert run("backup", str(destination), "--json") == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == str(source)
+    assert result["destination"] == str(destination)
+    copied = sqlite3.connect(destination)
+    try:
+        assert copied.execute("SELECT slug FROM goal").fetchone()[0] == "copied"
+    finally:
+        copied.close()
+
+
 def test_add_child_requires_parent(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     assert run("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH") == 0

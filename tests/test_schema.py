@@ -117,6 +117,32 @@ def test_read_only_connection_rejects_writes(tmp_path) -> None:
     ro.close()
 
 
+@pytest.mark.parametrize("literal", ["#2026", "?draft", "%25"])
+def test_backup_uses_literal_special_character_source_and_destination_paths(tmp_path, literal) -> None:
+    source = tmp_path / f"source{literal}.db"
+    destination = tmp_path / f"backup{literal}.db"
+    sibling = tmp_path / "source.db"
+    _source_with_authoritative_rows(source)
+    _source_with_authoritative_rows(sibling)
+    for path, value in ((source, "requested"), (sibling, "sibling")):
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("CREATE TABLE marker (value TEXT NOT NULL)")
+            conn.execute("INSERT INTO marker VALUES (?)", (value,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    db.backup(source, destination)
+
+    restored = sqlite3.connect(destination)
+    try:
+        assert restored.execute("SELECT value FROM marker").fetchone()[0] == "requested"
+    finally:
+        restored.close()
+    assert destination.exists()
+
+
 def _backup_snapshot(path) -> dict[str, object]:
     conn = sqlite3.connect(path)
     try:
