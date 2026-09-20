@@ -91,6 +91,21 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
 `context` is read-only. It keeps task and note text bounded and includes the
 existing `oni show` or `oni note show` command wherever full text is needed.
 
+## Exceptions and progress
+
+    oni exceptions AUTH --json
+    oni exceptions AUTH --stale-after-days 14 --limit 50 --json
+    oni rollup AUTH --json
+
+`exceptions` is a bounded, read-only follow-up list for one subtree: expired
+claims, stale working or waiting activity, unresolved `blocks` links, red
+checks, non-passing completion evidence, and handoffs whose directly linked
+note has the `review-needed` label. It reports `observed_at` and `stale_before`;
+the default stale threshold is seven days. External blockers remain compact
+references. `rollup` counts every leaf task in the subtree once, without the
+exception-list limit, and reports completion separately from current evidence
+states. A blocker is unresolved until its source item is `done`.
+
 ## Web UI
 
     oni serve                  # http://127.0.0.1:8766/ — summary, table, board,

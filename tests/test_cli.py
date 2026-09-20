@@ -409,7 +409,15 @@ def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
     }
     assert payload["activity"]["truncated"] is True
     assert len(payload["activity"]["items"]) == 2
-    assert payload["source_revision"] == "unknown"
+    assert payload["source_evidence"] == {
+        "assessment": {"state": "unknown", "reason": "blocked by unresolved dependency"},
+        "source": None,
+        "outcome": None,
+        "target": None,
+        "repository": None,
+        "source_revision": None,
+        "details": {"text": "", "truncated": False, "full_read": f"oni show {task.key} --json"},
+    }
     assert "Newest arbitrary" not in json.dumps(payload)
     assert other_story.key not in json.dumps(payload)
     assert unrelated.body not in json.dumps(payload)
@@ -431,6 +439,38 @@ def test_context_missing_key_is_a_structured_error(home, capsys) -> None:
         "error": "no item with key 'NOPE-1'"
     }
     assert not config.db_path().exists()
+
+
+def test_exceptions_and_rollup_are_scoped_bounded_and_read_only(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+        epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+        story = items.create_item(conn, kind="story", title="Work", parent_key=epic.key)
+        for title in ("One", "Two"):
+            task = items.create_item(conn, kind="task", title=title, parent_key=story.key)
+            items.update_item(conn, task.key, expected_revision=task.revision, test_status="red")
+        before = [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")]
+    finally:
+        conn.close()
+
+    assert run("exceptions", project.key, "--limit", "1", "--json") == 0
+    exceptions = json.loads(capsys.readouterr().out)
+    assert exceptions["scope"] == {"key": project.key, "full_read": f"oni show {project.key} --json"}
+    assert exceptions["stale_after_days"] == 7
+    assert len(exceptions["exceptions"]["red_checks"]["items"]) == 1
+    assert exceptions["exceptions"]["red_checks"]["truncated"] is True
+    assert exceptions["exceptions"]["red_checks"]["items"][0]["full_read"].startswith("oni show AUTH-")
+
+    assert run("rollup", project.key, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["tasks"]["total"] == 2
+
+    conn = db.connect(config.db_path())
+    try:
+        assert [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")] == before
+    finally:
+        conn.close()
 
 
 def test_context_activity_full_read_returns_exact_long_unicode_event_values(home, capsys) -> None:

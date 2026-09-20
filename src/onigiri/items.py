@@ -556,6 +556,15 @@ def assess_completion_evidence(
         ancestors,
     ).fetchone() is not None:
         return EvidenceAssessment("unknown", "blocked by waiting work")
+    if conn.execute(
+        "SELECT 1 FROM link dependency "
+        "JOIN item blocker ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
+        "JOIN item blocked ON dependency.dst_type = 'item' AND dependency.dst_id = blocked.id "
+        "WHERE dependency.predicate = 'blocks' AND blocker.status != 'done' "
+        "AND (? = blocked.path OR ? LIKE blocked.path || '/%') LIMIT 1",
+        (item.path, item.path),
+    ).fetchone() is not None:
+        return EvidenceAssessment("unknown", "blocked by unresolved dependency")
     if item.kind != "task":
         return EvidenceAssessment("unknown", "only tasks carry completion evidence")
     if item.status == "done" and _current_completion_was_forced(conn, item.key):

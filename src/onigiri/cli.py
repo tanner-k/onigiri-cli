@@ -57,6 +57,16 @@ def _context_limit(value: str) -> int:
     return limit
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 _CONTEXT_TEXT_LIMIT = 1_000
 _CONTEXT_TITLE_LIMIT = 240
 
@@ -131,6 +141,97 @@ def _context_collection(
     values: list[dict[str, object]], *, truncated: bool, full_read: str
 ) -> dict[str, object]:
     return {"items": values, "truncated": truncated, "full_read": full_read}
+
+
+def _context_source_evidence(task: Item, assessment: items.EvidenceAssessment) -> dict[str, object]:
+    """A bounded projection of stored evidence, with its current assessment."""
+    try:
+        evidence = json.loads(task.last_check) if task.last_check else {}
+    except json.JSONDecodeError:
+        evidence = {}
+    if not isinstance(evidence, dict):
+        evidence = {}
+    full_read = f"oni show {task.key} --json"
+    def value(name: str) -> object:
+        stored = evidence.get(name)
+        if isinstance(stored, str) and len(stored) > _CONTEXT_TEXT_LIMIT:
+            return stored[:_CONTEXT_TEXT_LIMIT]
+        return stored
+
+    result = {
+        "assessment": {"state": assessment.state, "reason": assessment.reason},
+        "source": value("source"),
+        "outcome": value("outcome"),
+        "target": value("target"),
+        "repository": value("repository"),
+        "source_revision": value("commit"),
+        "details": _context_text(task.last_check, full_read),
+    }
+    for name, output_name in (
+        ("source", "source"), ("outcome", "outcome"), ("target", "target"),
+        ("repository", "repository"), ("commit", "source_revision"),
+    ):
+        stored = evidence.get(name)
+        if isinstance(stored, str) and len(stored) > _CONTEXT_TEXT_LIMIT:
+            result[f"{output_name}_truncated"] = True
+    return result
+
+
+def _exception_row(row: dict[str, object]) -> dict[str, object]:
+    """Keep follow-up rows compact while retaining an explicit full-read path."""
+    result = dict(row)
+    title = result.get("title")
+    if isinstance(title, str):
+        result["title"] = title[:_CONTEXT_TITLE_LIMIT]
+        result["title_truncated"] = len(title) > _CONTEXT_TITLE_LIMIT
+    key = result.get("key")
+    if isinstance(key, str):
+        result["full_read"] = f"oni show {key} --json"
+    blocker = result.get("blocker")
+    if isinstance(blocker, dict):
+        blocker = dict(blocker)
+        blocker_title = blocker.get("title")
+        if isinstance(blocker_title, str):
+            blocker["title"] = blocker_title[:_CONTEXT_TITLE_LIMIT]
+            blocker["title_truncated"] = len(blocker_title) > _CONTEXT_TITLE_LIMIT
+        blocker_key = blocker.get("key")
+        if isinstance(blocker_key, str):
+            blocker["full_read"] = f"oni show {blocker_key} --json"
+        result["blocker"] = blocker
+    note = result.get("note")
+    if isinstance(note, dict):
+        note = dict(note)
+        note_title = note.get("title")
+        if isinstance(note_title, str):
+            note["title"] = note_title[:_CONTEXT_TITLE_LIMIT]
+            note["title_truncated"] = len(note_title) > _CONTEXT_TITLE_LIMIT
+        slug = note.get("slug")
+        if isinstance(slug, str):
+            note["full_read"] = f"oni note show {slug} --json"
+        result["note"] = note
+    return result
+
+
+def _exception_payload(
+    conn: sqlite3.Connection, key: str, *, stale_after_days: int, limit: int
+) -> dict[str, object]:
+    observed_at = keys.now()
+    report = query.scoped_exceptions(
+        conn, key, at=observed_at, stale_after_days=stale_after_days, limit=limit
+    )
+    return {
+        "scope": {"key": key, "full_read": f"oni show {key} --json"},
+        "observed_at": observed_at,
+        "stale_after_days": stale_after_days,
+        "stale_before": (
+            datetime.datetime.fromisoformat(observed_at)
+            - datetime.timedelta(days=stale_after_days)
+        ).strftime("%Y-%m-%dT%H:%M:%S"),
+        "exceptions": {
+            name: {"items": [_exception_row(row) for row in page["items"]], "truncated": page["truncated"]}
+            for name, page in report.items()
+        },
+    }
 
 
 def _emit(payload: Any, as_json: bool, human: str) -> None:
@@ -314,6 +415,16 @@ def _build_parser() -> argparse.ArgumentParser:
     nxt = sub.add_parser("next", parents=[common], help="highest-priority actionable item")
     nxt.add_argument("--kind", choices=items.KINDS)
     nxt.add_argument("--under")
+
+    exceptions = sub.add_parser("exceptions", parents=[common], help="bounded scoped workflow exceptions")
+    exceptions.add_argument("key")
+    exceptions.add_argument("--limit", type=_context_limit, default=20,
+                            help="per-exception rows (1-200; default: 20)")
+    exceptions.add_argument("--stale-after-days", type=_positive_int, default=7,
+                            help="working/waiting activity age threshold (default: 7)")
+
+    rollup = sub.add_parser("rollup", parents=[common], help="unbounded task completion and verification rollup")
+    rollup.add_argument("key")
 
     context = sub.add_parser("context", parents=[common], help="bounded task handoff packet")
     context.add_argument("key")
@@ -554,6 +665,21 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     print("nothing actionable", file=sys.stderr)
                 return 1
             _emit(_d(it), j, _line(it))
+        case "exceptions":
+            payload = _exception_payload(
+                conn, args.key, stale_after_days=args.stale_after_days, limit=args.limit
+            )
+            counts = ", ".join(
+                f"{name}: {len(page['items'])}{'+' if page['truncated'] else ''}"
+                for name, page in payload["exceptions"].items()
+            )
+            _emit(payload, j, counts)
+        case "rollup":
+            payload = {
+                "scope": {"key": args.key, "full_read": f"oni show {args.key} --json"},
+                "tasks": query.progress_rollup(conn, args.key),
+            }
+            _emit(payload, j, " ".join(f"{name}: {value}" for name, value in payload["tasks"].items()))
         case "context":
             packet = query.task_context(conn, args.key, limit=args.limit)
             task = packet["task"]
@@ -567,6 +693,8 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             assert all(isinstance(item, Item) for item in blockers)
             handoff = packet["handoff"]
             decision = packet["decision"]
+            assessment = packet["assessment"]
+            assert isinstance(assessment, items.EvidenceAssessment)
             payload = {
                 "task": _context_item(task),
                 "criteria_and_context": _context_text(task.body, task_read),
@@ -595,7 +723,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                     truncated=bool(packet["activity_truncated"]),
                     full_read=f"oni history {task.key} --json",
                 ),
-                "source_revision": "unknown",
+                "source_evidence": _context_source_evidence(task, assessment),
             }
             _emit(
                 payload, j,
@@ -1003,7 +1131,7 @@ def main(argv: list[str] | None = None) -> int:
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
-    read_only_command = summary or args.cmd in ("context", "history")
+    read_only_command = summary or args.cmd in ("context", "history", "exceptions", "rollup")
     read_only_summary = read_only_command and path.exists()
     if read_only_command and not read_only_summary:
         conn = db.connect(":memory:")

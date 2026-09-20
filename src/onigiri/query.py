@@ -6,6 +6,7 @@ makes mistakes.
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 from onigiri import items as items_mod
 from onigiri.models import Event, Goal, Item, Note
@@ -107,6 +108,145 @@ def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict
     return {r["status"]: r["n"] for r in conn.execute(sql, params)}
 
 
+def _scope(root: Item) -> tuple[str, tuple[str, str]]:
+    """SQL predicate and values for an item and every descendant."""
+    return "(path = ? OR path LIKE ? || '/%')", (root.path, root.path)
+
+
+def _exception_page(rows: list[dict[str, object]], limit: int) -> dict[str, object]:
+    return {"items": rows[:limit], "truncated": len(rows) > limit}
+
+
+def _exception_limit(limit: int) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("exception limit must be a positive integer")
+    return limit
+
+
+def _exception_time(at: str | None) -> datetime:
+    try:
+        return datetime.fromisoformat(at) if at else datetime.now(UTC).replace(tzinfo=None)
+    except ValueError as exc:
+        raise ValueError("exception time must be an ISO-8601 timestamp") from exc
+
+
+def _scoped_tasks(conn: sqlite3.Connection, root: Item) -> list[Item]:
+    scope, params = _scope(root)
+    return [
+        Item.from_row(row)
+        for row in conn.execute(
+            f"SELECT * FROM item WHERE kind = 'task' AND {scope} ORDER BY key", params
+        )
+    ]
+
+
+def progress_rollup(conn: sqlite3.Connection, key: str) -> dict[str, int]:
+    """Unbounded completion and current-verification counts for leaf tasks."""
+    tasks = _scoped_tasks(conn, items_mod.require_item(conn, key))
+    counts = {
+        "total": len(tasks), "done": sum(task.status == "done" for task in tasks),
+        "verified": 0, "not_applicable": 0, "overridden": 0,
+        "unknown": 0, "failed": 0, "stale": 0,
+    }
+    for task in tasks:
+        counts[items_mod.assess_completion_evidence(conn, task).state] += 1
+    return counts
+
+
+def scoped_exceptions(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    at: str | None = None,
+    stale_after_days: int = 7,
+    limit: int = 200,
+) -> dict[str, dict[str, object]]:
+    """Bounded exception rows for one subtree, with each list's own truncation.
+
+    Rollups deliberately use :func:`progress_rollup` instead: lists are useful
+    for follow-up, while totals must never inherit a page ceiling.
+    """
+    if isinstance(stale_after_days, bool) or not isinstance(stale_after_days, int) or stale_after_days < 1:
+        raise ValueError("stale_after_days must be a positive integer")
+    root = items_mod.require_item(conn, key)
+    page_limit = _exception_limit(limit)
+    now = _exception_time(at)
+    now_text = now.strftime("%Y-%m-%dT%H:%M:%S")
+    stale_before = (now - timedelta(days=stale_after_days)).strftime("%Y-%m-%dT%H:%M:%S")
+    scope, params = _scope(root)
+
+    expired_claims = [
+        {"key": row["key"], "title": row["title"], "owner": row["claim_owner"], "session": row["claim_session"], "expires_at": row["claim_expires_at"]}
+        for row in conn.execute(
+            f"SELECT key,title,claim_owner,claim_session,claim_expires_at FROM item "
+            f"WHERE {scope} AND claim_owner IS NOT NULL AND claim_expires_at <= ? ORDER BY key",
+            (*params, now_text),
+        )
+    ]
+    stale_activity = [
+        {"key": row["key"], "title": row["title"], "status": row["status"], "updated_at": row["updated_at"]}
+        for row in conn.execute(
+            f"SELECT key,title,status,updated_at FROM item WHERE {scope} "
+            "AND status IN ('working','waiting') AND updated_at < ? ORDER BY updated_at,key",
+            (*params, stale_before),
+        )
+    ]
+    dependencies = [
+        {
+            "key": row["target_key"], "title": row["target_title"],
+            "blocker": {
+                "key": row["blocker_key"], "title": row["blocker_title"], "status": row["blocker_status"],
+                "external": not (row["blocker_path"] == root.path or row["blocker_path"].startswith(root.path + "/")),
+            },
+        }
+        for row in conn.execute(
+            "SELECT target.key AS target_key, target.title AS target_title, "
+            "blocker.key AS blocker_key, blocker.title AS blocker_title, "
+            "blocker.status AS blocker_status, blocker.path AS blocker_path "
+            "FROM link dependency JOIN item blocker "
+            "ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
+            "JOIN item target ON dependency.dst_type = 'item' AND dependency.dst_id = target.id "
+            f"WHERE dependency.predicate = 'blocks' AND {scope.replace('path', 'target.path')} "
+            "AND blocker.status != 'done' ORDER BY target.key,blocker.key",
+            params,
+        )
+    ]
+    red_checks = [
+        {"key": row["key"], "title": row["title"]}
+        for row in conn.execute(
+            f"SELECT key,title FROM item WHERE kind = 'task' AND test_status = 'red' AND {scope} ORDER BY key",
+            params,
+        )
+    ]
+    completion_evidence = [
+        {"key": task.key, "title": task.title, "state": assessment.state, "reason": assessment.reason}
+        for task in _scoped_tasks(conn, root)
+        if (assessment := items_mod.assess_completion_evidence(conn, task)).state not in {"verified", "not_applicable"}
+    ]
+    review_needed_handoffs = [
+        {"key": row["key"], "title": row["title"], "note": {"slug": row["slug"], "title": row["note_title"]}}
+        for row in conn.execute(
+            "SELECT DISTINCT target.key,target.title,n.slug,n.title AS note_title FROM note n "
+            "JOIN note_label nl ON nl.note_id = n.id JOIN label label ON label.id = nl.label_id "
+            "JOIN link handoff ON ((handoff.src_type = 'note' AND handoff.src_id = n.id "
+            "AND handoff.dst_type = 'item') OR (handoff.dst_type = 'note' AND handoff.dst_id = n.id "
+            "AND handoff.src_type = 'item')) "
+            "JOIN item target ON target.id = CASE WHEN handoff.dst_type = 'item' THEN handoff.dst_id ELSE handoff.src_id END "
+            f"WHERE n.kind = 'handoff' AND label.name = 'review-needed' AND {scope.replace('path', 'target.path')} "
+            "ORDER BY target.key,n.slug",
+            params,
+        )
+    ]
+    return {
+        "expired_claims": _exception_page(expired_claims, page_limit),
+        "stale_activity": _exception_page(stale_activity, page_limit),
+        "unresolved_dependencies": _exception_page(dependencies, page_limit),
+        "red_checks": _exception_page(red_checks, page_limit),
+        "completion_evidence": _exception_page(completion_evidence, page_limit),
+        "review_needed_handoffs": _exception_page(review_needed_handoffs, page_limit),
+    }
+
+
 def list_goals(
     conn: sqlite3.Connection,
     *,
@@ -203,6 +343,7 @@ def task_context(
     activity, activity_truncated = _bounded(activity_rows, limit)
     return {
         "task": task,
+        "assessment": items_mod.assess_completion_evidence(conn, task),
         "ancestors": ancestors,
         "handoff": handoffs[0] if handoffs else None,
         "decision": decisions[0] if decisions else None,
@@ -247,6 +388,13 @@ def next_item(
         "   SELECT 1 FROM item a"
         "   WHERE a.status = 'waiting' AND a.id != i.id"
         "     AND (i.path = a.path OR i.path LIKE a.path || '/%')"
+        " )"
+        " AND NOT EXISTS ("
+        "   SELECT 1 FROM link dependency"
+        "   JOIN item blocker ON dependency.src_type = 'item' AND dependency.src_id = blocker.id"
+        "   JOIN item blocked ON dependency.dst_type = 'item' AND dependency.dst_id = blocked.id"
+        "   WHERE dependency.predicate = 'blocks' AND blocker.status != 'done'"
+        "     AND (i.path = blocked.path OR i.path LIKE blocked.path || '/%')"
         " )"
     )
     params: list[object] = list(ACTIONABLE)

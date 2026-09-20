@@ -1,6 +1,6 @@
 import sqlite3
 
-from onigiri import docs, items, query
+from onigiri import docs, items, labels, links, query
 
 NOW = "2026-08-03T12:00:00"
 
@@ -75,6 +75,27 @@ def test_next_skips_items_blocked_by_a_waiting_ancestor(conn: sqlite3.Connection
     assert query.next_item(conn, kind="task") is None
 
 
+def test_next_skips_unresolved_blockers_on_a_candidate_or_its_ancestors(
+    conn: sqlite3.Connection,
+) -> None:
+    k = _tree(conn)
+    other = items.create_item(conn, kind="project", title="Other", project_slug="OTHER", at=NOW)
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key=other.key, at=NOW)
+    story = items.create_item(conn, kind="story", title="Work", parent_key=epic.key, at=NOW)
+    blocker = items.create_item(conn, kind="task", title="Blocker", parent_key=story.key, at=NOW)
+    items.update_item(conn, k["t1"], expected_revision=items.require_item(conn, k["t1"]).revision, priority=1, at=NOW)
+    links.create_link(conn, blocker.key, "blocks", k["t1"], src_type="item", dst_type="item", at=NOW)
+
+    assert query.next_item(conn, kind="task").key == k["t2"]
+
+    links.create_link(conn, blocker.key, "blocks", k["s"], src_type="item", dst_type="item", at=NOW)
+    assert query.next_item(conn, kind="task", under=k["p"]) is None
+
+    conn.execute("UPDATE item SET status = 'done' WHERE key = ?", (blocker.key,))
+    conn.commit()
+    assert query.next_item(conn, kind="task", under=k["p"]).key == k["t1"]
+
+
 def test_next_is_deterministic(conn: sqlite3.Connection) -> None:
     _tree(conn)
     assert query.next_item(conn).key == query.next_item(conn).key
@@ -128,3 +149,74 @@ def test_goal_count_is_not_capped(conn: sqlite3.Connection) -> None:
         docs.create_goal(conn, title=f"Goal {number}", at=NOW)
 
     assert query.goal_count(conn, status="active") == 201
+
+
+def test_scoped_exceptions_and_rollup_are_complete_and_do_not_leak_projects(
+    conn: sqlite3.Connection,
+) -> None:
+    k = _tree(conn)
+    other = items.create_item(conn, kind="project", title="Other", project_slug="OTHER", at=NOW)
+    other_epic = items.create_item(conn, kind="epic", title="v1", parent_key=other.key, at=NOW)
+    other_story = items.create_item(conn, kind="story", title="Work", parent_key=other_epic.key, at=NOW)
+    outside = items.create_item(conn, kind="task", title="Outside blocker", parent_key=other_story.key, at=NOW)
+    other_red = items.create_item(conn, kind="task", title="Other red", parent_key=other_story.key, at=NOW)
+
+    conn.execute(
+        "UPDATE item SET claim_owner='agent:a', claim_session='s', claim_token='secret', "
+        "claim_expires_at='2026-08-09T00:00:00' WHERE key = ?",
+        (k["t1"],),
+    )
+    conn.execute(
+        "UPDATE item SET status='working', updated_at='2026-08-01T00:00:00' WHERE key = ?",
+        (k["t1"],),
+    )
+    conn.commit()
+    items.update_item(conn, k["t2"], expected_revision=items.require_item(conn, k["t2"]).revision, test_status="red", at=NOW)
+    items.update_item(conn, other_red.key, expected_revision=items.require_item(conn, other_red.key).revision, test_status="red", at=NOW)
+    links.create_link(conn, outside.key, "blocks", k["s"], src_type="item", dst_type="item", at=NOW)
+    handoff = docs.create_note(conn, title="Review", kind="handoff", at=NOW)
+    links.create_link(conn, handoff.slug, "documents", k["t2"], src_type="note", dst_type="item", at=NOW)
+    labels.attach(conn, handoff.slug, "review-needed", type_="note", at=NOW)
+    conn.execute("UPDATE item SET status = 'done' WHERE key = ?", (k["t2"],))
+    conn.commit()
+
+    report = query.scoped_exceptions(conn, k["p"], at="2026-08-10T00:00:00", stale_after_days=7)
+    assert [row["key"] for row in report["expired_claims"]["items"]] == [k["t1"]]
+    assert [row["key"] for row in report["stale_activity"]["items"]] == [k["t1"]]
+    dependency = report["unresolved_dependencies"]["items"]
+    assert dependency == [{
+        "key": k["s"], "title": "Login",
+        "blocker": {"key": outside.key, "title": "Outside blocker", "status": "backlog", "external": True},
+    }]
+    assert [row["key"] for row in report["red_checks"]["items"]] == [k["t2"]]
+    assert [row["key"] for row in report["completion_evidence"]["items"]] == [
+        k["t1"], k["t2"],
+    ]
+    assert report["review_needed_handoffs"]["items"] == [{
+        "key": k["t2"], "title": "Impl", "note": {"slug": handoff.slug, "title": "Review"},
+    }]
+    assert all(not category["truncated"] for category in report.values())
+
+    rollup = query.progress_rollup(conn, k["p"])
+    assert rollup == {
+        "total": 2,
+        "done": 1,
+        "verified": 0,
+        "not_applicable": 0,
+        "overridden": 0,
+        "unknown": 2,
+        "failed": 0,
+        "stale": 0,
+    }
+
+
+def test_rollup_counts_all_leaf_tasks_once_beyond_the_exception_page(conn: sqlite3.Connection) -> None:
+    p = items.create_item(conn, kind="project", title="Bulk", project_slug="BULK", at=NOW).key
+    e = items.create_item(conn, kind="epic", title="v1", parent_key=p, at=NOW).key
+    s = items.create_item(conn, kind="story", title="Work", parent_key=e, at=NOW).key
+    for n in range(201):
+        task = items.create_item(conn, kind="task", title=f"Task {n}", parent_key=s, at=NOW)
+        conn.execute("UPDATE item SET status = 'done' WHERE key = ?", (task.key,))
+    conn.commit()
+
+    assert query.progress_rollup(conn, p)["total"] == 201

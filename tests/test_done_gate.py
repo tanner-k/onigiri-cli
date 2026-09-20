@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from onigiri import items, repos, runner
+from onigiri import items, links, repos, runner
 
 
 @pytest.fixture
@@ -180,6 +180,18 @@ def test_waiting_ancestor_blocks_assessment_and_done_transition(conn, task) -> N
     with pytest.raises(items.DoneGateError, match="blocked by waiting work"):
         items.update_item(conn, task.key, expected_revision=item.revision, status="done")
     assert items.require_item(conn, task.key).status == "backlog"
+
+
+def test_unresolved_blocker_is_not_presented_as_verified(conn, task) -> None:
+    _not_applicable(conn, task.key)
+    blocker = items.create_item(conn, kind="task", title="Blocker", parent_key="AUTH-2")
+    links.create_link(
+        conn, blocker.key, "blocks", task.key, src_type="item", dst_type="item"
+    )
+
+    assessment = items.assess_completion_evidence(conn, items.require_item(conn, task.key))
+    assert assessment.state == "unknown"
+    assert assessment.reason == "blocked by unresolved dependency"
 
 
 def test_a_refused_transition_changes_nothing(conn, task) -> None:
