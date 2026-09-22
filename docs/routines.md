@@ -156,3 +156,39 @@ non-repo `DIR` still errors, telling you to `git init` it yourself or drop
 It will never be a repo Onigiri manages: exporting into a registered repo is
 refused outright. Repo to planner is a name; planner to repo is nothing
 (see [testing.md](testing.md) §6).
+
+## Release activation (after developer review)
+
+This worktree/branch is a **review candidate**, not the running copy. The
+user's installed default `oni` is a separate executable (`oni doctor --json`
+prints both `invocation.path` and `executable.path` so you can tell which one
+ran), and the live database stays at its current schema until a developer
+deliberately approves activation. Do not treat an ordinary read against the
+live store as harmless "just in case" while a schema migration is pending —
+reads against the wrong copy still report the wrong state.
+
+Steps to run only after developer sign-off, in order:
+
+| Step | Command | Why |
+|---|---|---|
+| 1. Back up | `oni backup ~/onigiri-archives/pre-oni33-$(date +%F).db --json` | New destination only; refuses to overwrite; reports validated key/link/evidence/event counts. |
+| 2. Stop the old server | stop any running `oni serve` / `oni serve-ics` process | A running server holds the old store open during migration. |
+| 3. Install reviewed code | point the installed `oni` at this reviewed checkout/build consistently (same executable everywhere: shell, launchd plists, server) | Avoids the mismatched-executable state `doctor` flags via `matches_invocation`. |
+| 4. Verify | `oni doctor --json` against the live `ONIGIRI_HOME`, confirm `store.status`/`schema_version` | Confirms the migrated store is readable and current before anyone relies on it. |
+| 5. Verify scoped dashboard | `oni serve`, check the release's board/table view | Confirms the reviewed code renders the live data correctly. |
+
+**Rollback**: restore from the step-1 backup into a *fresh* path — never
+overwrite the original live database file in place — so the pre-activation
+original is always still on disk to fall back to.
+
+**Evidence**: measured pilot results for this workflow are in
+[docs/reports/2026-09-20-oni-32-acceptance-pilot.md](reports/2026-09-20-oni-32-acceptance-pilot.md),
+which used only an isolated preview store, never the live one. Its packet
+reads were against a **known key** (`ONI-32`), not discovery/search, and its
+byte/time figures are a **current, single-run capture** — compare against the
+**historical** (unmeasured-time) baseline in
+[docs/reports/2026-09-19-agent-workflow-baseline.md](reports/2026-09-19-agent-workflow-baseline.md)
+only as different capture states, not a controlled speed comparison. The
+pilot's fresh-model first-pass rate was **2 of 3** (one worker initially
+called present fields absent and needed a prompted correction) — report that
+count as-is, not as 2/2.

@@ -12,7 +12,7 @@ Use the CLI, not file reads. Every command takes `--json`.
     oni tree AUTH
     oni ls --test red --json              everything with a failing test
     oni add --kind task --parent AUTH-3 --title "..." --actor agent:claude
-    oni set AUTH-4 --status working --actor agent:claude
+    oni set AUTH-4 --status working --expected-revision 3 --actor agent:claude
     oni search "session expiry" --json
     oni brief --json                      what is due, moving, and red
     oni digest --json                     what closed today, what needs a look
@@ -21,6 +21,14 @@ Use the CLI, not file reads. Every command takes `--json`.
 
 Always pass `--actor agent:<name>` on mutations. Attribution is telemetry, and
 `oni` records who changed what.
+
+`set`, `mv`, `test`, `claim`, `renew`, and `release` all require
+`--expected-revision <current>` (read it from `oni show`/`oni context` first;
+a stale value is rejected as a conflict). A claimed item's mutations also need
+`--session <id>` and `--claim-token <token>` from the `oni claim` response —
+without them a claimed item refuses with "current unexpired claim credentials
+are required". See [README.md](README.md#the-test-gate) and
+[docs/routines.md](docs/routines.md) for the full resume/claim/handoff cycle.
 
 ## Hierarchy
 

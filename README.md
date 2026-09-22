@@ -61,13 +61,76 @@ A task is done when its test is green.
     oni set PROJ-4 --status done --expected-revision 3
     oni sync-ci PROJ                               # or learn the result from CI
 
+`--expected-revision` must be the revision `oni show`/`oni context` just
+returned; a stale number is rejected as a conflict, not silently applied. If
+the item is claimed (see below), `set` and `test` also need that claim's
+`--session` and `--claim-token`.
+
+`oni test` records a verdict, not just an exit code: exit 0/1 map to
+green/red, while a usage or configuration error (bad target, missing
+`.onigiri.toml`, timeout) is neither and is reported separately — see
+[docs/testing.md](docs/testing.md) for the report-derived rules. `set
+--status done` then requires completion evidence matching that verdict; a
+task cannot go done on a red or missing check.
+
 Overriding is possible and recorded:
 
     oni set PROJ-4 --status done --expected-revision 3 --force --reason "flaky runner, verified by hand"
 
+`--force --reason` remains the only documented way past the gate, and it is
+always recorded on the event, never silent.
+
 The command comes from the repo's git-tracked `.onigiri.toml`; the target comes
 from the database. See [docs/testing.md](docs/testing.md) for the contract a
 managed repo has to satisfy.
+
+### Claim, resume, and hand off
+
+Concurrent agents coordinate with a lease, not a status flag:
+
+    oni claim PROJ-4 --session agent-a --expected-revision 3            # returns claim_token
+    oni set PROJ-4 --status working --expected-revision 4 \
+            --session agent-a --claim-token <token>                     # mutate while claimed
+    oni renew PROJ-4 --session agent-a --claim-token <token> \
+            --expected-revision 5                                       # extend before it expires
+    oni release PROJ-4 --session agent-a --claim-token <token> \
+            --expected-revision 6                                       # done for now
+
+`claim`, `renew`, `release`, `set`, `mv`, and `test` all require
+`--expected-revision`; a second claim against an active lease is rejected
+until it expires or `--takeover` is used. To resume after a restart or
+handoff, read the bounded packet instead of guessing from the free-text body:
+
+    oni context PROJ-4 --json      # task, criteria_and_context, incoming_blockers,
+                                    # activity, source_evidence, ancestors, references
+    oni show PROJ-4 --json         # full record: current revision and any active claim
+    oni history PROJ-4 --json      # complete event history, for conflict recovery
+
+Read `criteria_and_context` and `incoming_blockers` before writing anything —
+a fresh session that guessed at missing fields instead of reading the packet
+sections produced a wrong first-pass read in practice; see the trial counts in
+[docs/reports/2026-09-20-oni-32-acceptance-pilot.md](docs/reports/2026-09-20-oni-32-acceptance-pilot.md).
+On a revision conflict, re-read `oni show`/`oni context` for the current
+revision and claim state before retrying.
+
+To review and complete: check `oni exceptions <key> --json` and
+`oni rollup <key> --json` for outstanding work before closing, and treat a
+linked note carrying the `review-needed` label as an unacknowledged handoff
+until it is addressed. See [docs/routines.md](docs/routines.md#release-activation-after-developer-review)
+for the operator workflow around a candidate branch, and the "Exceptions and
+progress" section below for what `exceptions`/`rollup` cover.
+
+## Diagnostics and backup
+
+    oni doctor --json                     # read-only: invocation, store, repos
+    oni backup /path/to/new-archive.db --json
+
+`doctor` reports which `oni` executable is running, the store's path and
+schema version, and repository status — it never creates or migrates a
+store, only reads what is there. `backup` requires a destination that does
+not already exist (an existing path is refused, not overwritten); it copies
+the store and reports validated counts — keys, links, evidence records, and
+events — so a restored copy can be checked before anyone trusts it.
 
 ## Goals
 

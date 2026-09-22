@@ -77,6 +77,11 @@ When a verdict does not follow the exit code, the reason is printed and stored
 as a `test_reason` event — otherwise "red on exit 0" is unreadable three days
 later.
 
+This report-derived evidence, not the bare process exit code, is what `set
+--status done` checks against and what `oni exceptions` flags as stale when a
+task's source changes without a fresh run — an exit 0 alone never satisfies
+the Done gate on its own.
+
 ## 3. One command per stack
 
 | stack  | `test`                                                       | `collect`                             |
