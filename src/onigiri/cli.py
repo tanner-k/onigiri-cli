@@ -31,6 +31,14 @@ class _ParseError(Exception):
 class _Parser(argparse.ArgumentParser):
     json_errors = False
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Abbreviated flags (`--act` for `--actor`) would parse silently, but
+        # the raw-token actor scan below only recognizes the full spelling
+        # and would misattribute the mutation to "human" instead. Require
+        # flags in full so an abbreviation is a loud parse error instead.
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str) -> None:
         if self.json_errors:
             raise _ParseError(message)
@@ -375,7 +383,9 @@ def _build_parser() -> argparse.ArgumentParser:
     # subcommand (`oni --json show X` and `oni show X --json` both work).
     # A subparser does not inherit its parent's options — argparse requires
     # each one to declare them itself, hence `parents=[common]` everywhere.
-    common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    common = argparse.ArgumentParser(
+        add_help=False, argument_default=argparse.SUPPRESS, allow_abbrev=False
+    )
     common.add_argument("--json", action="store_true", help="structured output")
     common.add_argument("--actor", help="who is making this change")
 
@@ -1139,7 +1149,14 @@ def main(argv: list[str] | None = None) -> int:
         conn = db.connect(path, read_only=read_only_summary)
     try:
         if read_only_summary:
-            db.validate_schema_version(conn)
+            try:
+                db.validate_schema_version(conn)
+            except RuntimeError as exc:
+                _emit_error(
+                    f"{exc}; run a write command or `oni doctor` to see the schema state",
+                    args.json,
+                )
+                return 2
         else:
             db.init_schema(conn)
         return _dispatch(args, conn)

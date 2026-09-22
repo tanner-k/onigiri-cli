@@ -1374,3 +1374,34 @@ def test_ls_filters_by_label(home: pathlib.Path, capsys: pytest.CaptureFixture[s
     out = json.loads(capsys.readouterr().out)
     assert len(out) == 1
     assert out[0]["key"] == "AUTH-2"
+
+
+def test_abbreviated_actor_flag_is_rejected_not_misattributed(home, capsys) -> None:
+    # M1: argparse abbreviation matching used to let `--act` stand in for
+    # `--actor`, but the raw-token actor scan only recognizes the full
+    # `--actor`/`--actor=` spelling, so the actor silently reset to "human"
+    # instead of failing loudly. `allow_abbrev=False` makes argparse reject
+    # the abbreviation outright.
+    exit_code = run(
+        "add", "--kind", "project", "--title", "Auth", "--slug", "AUTH",
+        "--act", "agent:claude",
+    )
+    assert exit_code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_old_schema_store_reports_json_error_on_read_only_command(home, capsys) -> None:
+    # M5: a read-only command against an older-schema store must surface the
+    # existing JSON error contract, not an uncaught RuntimeError traceback.
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert run("brief", "--json") == 2
+
+    result = json.loads(capsys.readouterr().out)
+    assert "needs migration" in result["error"]
