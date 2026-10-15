@@ -1405,3 +1405,46 @@ def test_old_schema_store_reports_json_error_on_read_only_command(home, capsys) 
 
     result = json.loads(capsys.readouterr().out)
     assert "needs migration" in result["error"]
+
+
+def test_json_flag_is_honored_when_a_search_value_is_literally_label(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv in (("search", "label", "--json"), ("--json", "search", "label"),
+                 ("--actor", "agent:t", "--json", "search", "label")):
+        capsys.readouterr()
+        assert run(*argv) == 0
+        assert isinstance(json.loads(capsys.readouterr().out), list)
+
+
+def test_json_flag_after_a_real_label_command_is_still_a_label_token(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("--actor", "agent:t", "--json", "label", "AUTH", "+bug") == 0
+    assert json.loads(capsys.readouterr().out)
+    assert run("label", "AUTH", "+bug", "--json") == 2
+
+
+def test_sync_ci_reports_rejections_as_json_and_exits_1(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str], tmp_path, monkeypatch
+) -> None:
+    from onigiri import ci
+
+    d = tmp_path / "auth"
+    d.mkdir()
+    run("repo", "add", str(d))
+    monkeypatch.setattr(
+        ci, "sync",
+        lambda *a, **k: ci.SyncResult(
+            updated=[("AUTH-3", "green")], rejected=[("AUTH-4", "claimed by agent:a")]
+        ),
+    )
+    capsys.readouterr()
+    assert run("sync-ci", str(d), "--json") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "updated": [{"key": "AUTH-3", "test_status": "green"}],
+        "rejected": [{"key": "AUTH-4", "error": "claimed by agent:a"}],
+    }

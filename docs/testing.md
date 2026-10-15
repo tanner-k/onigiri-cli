@@ -125,7 +125,9 @@ and would be one inert argv element even if it were not.
 
 `oni sync-ci REPO` downloads the latest run's artifact named `junit` and maps
 per-test node ids onto individual tasks. Without it, CI can only tell you that
-a whole project is red.
+a whole project is red. A claimed or concurrently edited task is skipped and
+reported under `rejected` (JSON: `{"updated": [...], "rejected": [{"key", "error"}]}`);
+the other tasks still land, and the command exits 1 if anything was rejected.
 
 ```yaml
 - run: uv run pytest --junitxml=junit.xml

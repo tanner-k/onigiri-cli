@@ -167,15 +167,36 @@ deliberately approves activation. Do not treat an ordinary read against the
 live store as harmless "just in case" while a schema migration is pending —
 reads against the wrong copy still report the wrong state.
 
-Steps to run only after developer sign-off, in order:
+Steps to run only after developer sign-off, in order. Every command names the
+reviewed executable (`ONI`) and the store (`ONIGIRI_HOME`) explicitly; never
+rely on whichever `oni` is first on `PATH`. Backup and `doctor` do **not**
+migrate. The first ordinary command (any one that is not `backup`, `doctor`, or
+a read-only summary such as `context`/`history`/`exceptions`/`rollup`/unpublished
+`brief`/`digest`) runs the migration, so step 4 is the deliberate one.
 
-| Step | Command | Why |
-|---|---|---|
-| 1. Back up | `oni backup ~/onigiri-archives/pre-oni33-$(date +%F).db --json` | New destination only; refuses to overwrite; reports validated key/link/evidence/event counts. |
-| 2. Stop the old server | stop any running `oni serve` / `oni serve-ics` process | A running server holds the old store open during migration. |
-| 3. Install reviewed code | point the installed `oni` at this reviewed checkout/build consistently (same executable everywhere: shell, launchd plists, server) | Avoids the mismatched-executable state `doctor` flags via `matches_invocation`. |
-| 4. Verify | `oni doctor --json` against the live `ONIGIRI_HOME`, confirm `store.status`/`schema_version` | Confirms the migrated store is readable and current before anyone relies on it. |
-| 5. Verify scoped dashboard | `oni serve`, check the release's board/table view | Confirms the reviewed code renders the live data correctly. |
+```bash activation
+# ONI=/path/to/reviewed/bin/oni   ONIGIRI_HOME=/path/to/store   ARCHIVE=/new/path/pre.db
+set -euo pipefail
+schema() { "$ONI" doctor --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["store"]["schema_version"])'; }
+# 1. Precondition: the store is still schema 1 (stop here if not).
+[ "$(schema)" = 1 ] || { echo "expected schema 1, found $(schema)" >&2; exit 1; }
+# 2. Back up to a NEW path (refuses to overwrite; does not migrate).
+"$ONI" backup "$ARCHIVE" --json
+# 3. (Stop any running `oni serve` / `oni serve-ics` before this point.)
+# 4. Migrate: first ordinary command upgrades the store in one transaction per step.
+"$ONI" ls --kind project --json > /dev/null
+# 5. Verify: the store must now be schema 3 (the backup is untouched, still schema 1).
+[ "$(schema)" = 3 ] || { echo "migration failed: schema is $(schema)" >&2; exit 1; }
+```
+
+| Step | Why |
+|---|---|
+| 1. Precondition | A wrong or already-upgraded store aborts before anything changes. |
+| 2. Back up | New destination only; reports validated key/link/evidence/event counts. |
+| 3. Stop old servers | A running server holds the old store open during migration. |
+| 4. Migrate | The only step that changes the schema; failed migrations roll back and exit non-zero, leaving schema 1. |
+| 5. Verify | `schema_version` 3 confirms the migration; the backup stays schema 1 for rollback. |
+| 6. Serve | `ONIGIRI_HOME=... "$ONI" serve` and check the release's board/table view. Install the reviewed build consistently first (same executable in shell, launchd plists, server); `doctor` flags a mismatch via `matches_invocation`. |
 
 **Rollback**: restore from the step-1 backup into a *fresh* path — never
 overwrite the original live database file in place — so the pre-activation

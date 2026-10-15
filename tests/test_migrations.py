@@ -363,3 +363,91 @@ def test_migrates_v2_items_to_nullable_check_evidence(conn: sqlite3.Connection) 
     row = conn.execute("SELECT last_check FROM item WHERE key = 'AUTH'").fetchone()
     assert row["last_check"] is None
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
+def _make_old_store(path, version: int) -> None:
+    """Build a store at schema 1 or 2 by stripping newer columns off a v3 one."""
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+        conn.execute("ALTER TABLE item DROP COLUMN last_check")
+        if version == 1:
+            for column in ("claim_expires_at", "claim_token", "claim_session", "claim_owner", "revision"):
+                conn.execute(f"ALTER TABLE item DROP COLUMN {column}")
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.execute(
+            "INSERT INTO item (key,kind,parent_id,path,title,created_at,updated_at)"
+            " VALUES ('KEEP','project',NULL,'KEEP','Keep me',?,?)", (NOW, NOW)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_concurrent_initializers_converge_on_an_old_store(tmp_path, version: int) -> None:
+    import threading
+
+    path = tmp_path / "old.db"
+    _make_old_store(path, version)
+    workers = 6
+    barrier = threading.Barrier(workers)
+    errors: list[BaseException] = []
+
+    def opener() -> None:
+        conn = db.connect(path)
+        try:
+            barrier.wait()
+            db.init_schema(conn)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=opener) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert {"revision", "claim_token", "last_check"} <= _columns(conn, "item")
+        assert conn.execute("SELECT title FROM item WHERE key = 'KEEP'").fetchone()[0] == "Keep me"
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("version", "step"), [(1, "_migrate_v1_to_v2"), (2, "_migrate_v2_to_v3")]
+)
+def test_opener_that_loses_the_lock_race_rechecks_instead_of_remigrating(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, version: int, step: str
+) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, version)
+    real_step = getattr(db, step)
+    interleaved: list[bool] = []
+
+    def lose_the_race(conn: sqlite3.Connection) -> None:
+        # Another opener finishes the whole upgrade after this one read the
+        # version but before it takes the write lock.
+        if not interleaved:
+            interleaved.append(True)
+            other = db.connect(path)
+            try:
+                db.init_schema(other)
+            finally:
+                other.close()
+        real_step(conn)
+
+    monkeypatch.setattr(db, step, lose_the_race)
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+        assert interleaved == [True]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        conn.close()

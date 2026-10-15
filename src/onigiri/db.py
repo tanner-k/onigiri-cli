@@ -141,8 +141,26 @@ def backup(source: Path | str, destination: Path | str) -> dict[str, object]:
     }
 
 
-def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+def _user_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _begin_at(conn: sqlite3.Connection, expected: int) -> bool:
+    """Take the write lock, then confirm nobody migrated while we waited.
+
+    Returns False (lock released) when another opener already moved the store
+    past ``expected``; the caller must then re-read the version, not migrate.
+    """
     conn.execute("BEGIN IMMEDIATE")
+    if _user_version(conn) != expected:
+        conn.rollback()
+        return False
+    return True
+
+
+def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+    if not _begin_at(conn, 0):
+        return
     try:
         from onigiri import keys
 
@@ -249,7 +267,8 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
 
 def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
     """Add optimistic revision and private claim generation fields."""
-    conn.execute("BEGIN IMMEDIATE")
+    if not _begin_at(conn, 1):
+        return
     try:
         conn.execute("ALTER TABLE item ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
         conn.execute("ALTER TABLE item ADD COLUMN claim_owner TEXT")
@@ -265,7 +284,8 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
 
 def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
     """Add nullable structured check evidence without rewriting history."""
-    conn.execute("BEGIN IMMEDIATE")
+    if not _begin_at(conn, 2):
+        return
     try:
         conn.execute("ALTER TABLE item ADD COLUMN last_check TEXT")
         conn.execute("PRAGMA user_version = 3")
@@ -277,7 +297,7 @@ def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     """Initialize or migrate the database to the current schema version."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _user_version(conn)
     if version > SCHEMA_VERSION:
         raise RuntimeError(
             f"database schema version {version} is newer than supported version "
@@ -285,7 +305,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         )
     if version == 0 and _has_schema(conn):
         _migrate_v0_to_v1(conn)
-        version = 1
+        version = _user_version(conn)
     if version == 0:
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         try:
@@ -299,9 +319,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
         return
     if version == 1:
         _migrate_v1_to_v2(conn)
-        version = 2
+        version = _user_version(conn)
     if version == 2:
         _migrate_v2_to_v3(conn)
-        return
+        version = _user_version(conn)
+        if version == SCHEMA_VERSION:
+            return
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

@@ -258,9 +258,20 @@ def _emit_error(error: Exception | str, as_json: bool) -> None:
 def _json_requested(argv: list[str] | None) -> bool:
     tokens = sys.argv[1:] if argv is None else argv
     # label's changes use REMAINDER, so flags after the command are labels by
-    # contract rather than global options (see its parser help below).
-    if "label" in tokens:
-        tokens = tokens[:tokens.index("label")]
+    # contract rather than global options (see its parser help below). Only the
+    # real subcommand counts: skip leading global options (--actor takes a
+    # value) so a data value such as `search label` is not mistaken for it.
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--actor":
+            index += 2
+        elif token == "--json" or token.startswith("--actor="):
+            index += 1
+        else:
+            break
+    if index < len(tokens) and tokens[index] == "label":
+        tokens = tokens[:index]
     return "--json" in tokens
 
 
@@ -967,15 +978,22 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 _emit(_d(found), j, "\n".join(_repo_line(r) for r in found))
         case "sync-ci":
             target_repo = repos.require_repo(conn, args.repo)
-            updated = ci.sync(
+            result = ci.sync(
                 conn, target_repo, branch=args.branch, artifact=args.artifact,
                 actor="ci",
             )
+            human = [f"{s:<6} {k}" for k, s in result.updated]
+            human += [f"reject {k}: {why}" for k, why in result.rejected]
             _emit(
-                [{"key": k, "test_status": s} for k, s in updated],
+                {
+                    "updated": [{"key": k, "test_status": s} for k, s in result.updated],
+                    "rejected": [{"key": k, "error": why} for k, why in result.rejected],
+                },
                 j,
-                "\n".join(f"{s:<6} {k}" for k, s in updated) or "nothing matched",
+                "\n".join(human) or "nothing matched",
             )
+            # 1, not 2: the command ran, but some CI evidence did not land.
+            return 1 if result.rejected else 0
         case "brief":
             if args.push and not args.publish:
                 _emit_error("--push needs --publish", j)

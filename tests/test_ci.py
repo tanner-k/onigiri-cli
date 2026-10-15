@@ -153,8 +153,9 @@ def _stub_gh(monkeypatch, tmp_path: Path, body: str) -> None:
 
 def test_sync_updates_matching_targets(board, repo, monkeypatch, tmp_path) -> None:
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
-    updated = ci.sync(board, repo)
-    assert dict(updated) == {"AUTH-3": "green", "AUTH-4": "red"}
+    result = ci.sync(board, repo)
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-4": "red"}
+    assert result.rejected == []
     assert items.require_item(board, "AUTH-3").test_status == "green"
     assert items.require_item(board, "AUTH-4").test_status == "red"
 
@@ -187,7 +188,8 @@ def test_sync_leaves_unmatched_and_untargeted_items_alone(
     board, repo, monkeypatch, tmp_path
 ) -> None:
     _stub_gh(monkeypatch, tmp_path, VITEST_XML)
-    assert ci.sync(board, repo) == []
+    result = ci.sync(board, repo)
+    assert result.updated == [] and result.rejected == []
     assert items.require_item(board, "AUTH-5").test_status == "none"
 
 
@@ -223,9 +225,32 @@ def test_sync_rejects_ci_evidence_when_its_sha_is_not_delivered(
         items.update_item(board, "AUTH-3", expected_revision=items.require_item(board, "AUTH-3").revision, status="done")
 
 
-def test_sync_rejects_a_result_when_the_item_changes_during_download(
+def _add_third_target(board) -> None:
+    items.create_item(board, kind="task", title="Boom", parent_key="AUTH-2",
+                      test_target="tests/test_auth.py::test_boom")
+
+
+def test_sync_reports_a_claimed_middle_target_and_still_runs_later_ones(
     board, repo, monkeypatch, tmp_path
 ) -> None:
+    _add_third_target(board)  # AUTH-6, after the claimed AUTH-4
+    items.claim(board, "AUTH-4", owner="agent:a", session="s1",
+                expected_revision=items.require_item(board, "AUTH-4").revision)
+    _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
+
+    result = ci.sync(board, repo)
+
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-6": "red"}
+    assert [k for k, _ in result.rejected] == ["AUTH-4"]
+    assert "claim" in result.rejected[0][1].lower()
+    assert items.require_item(board, "AUTH-4").test_status == "none"
+    assert items.require_item(board, "AUTH-6").test_status == "red"
+
+
+def test_sync_reports_a_target_edited_during_download_and_runs_the_rest(
+    board, repo, monkeypatch, tmp_path
+) -> None:
+    _add_third_target(board)
     monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
     monkeypatch.setattr(
         ci, "run_metadata",
@@ -236,21 +261,23 @@ def test_sync_rejects_a_result_when_the_item_changes_during_download(
 
     def download(repo, run_id, dest, name=ci.ARTIFACT_NAME):
         items.update_item(
-            board, "AUTH-3", title="Changed while CI downloaded",
-            expected_revision=items.require_item(board, "AUTH-3").revision,
+            board, "AUTH-4", title="Changed while CI downloaded",
+            expected_revision=items.require_item(board, "AUTH-4").revision,
         )
         return [_xml(tmp_path, "junit.xml", PYTEST_XML)]
 
     monkeypatch.setattr(ci, "download_artifact", download)
     before = board.execute(
-        "SELECT count(*) FROM event WHERE item_key = 'AUTH-3' AND field = 'test_status'"
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-4' AND field = 'test_status'"
     ).fetchone()[0]
 
-    with pytest.raises(items.RevisionConflict, match="stale"):
-        ci.sync(board, repo)
+    result = ci.sync(board, repo)
 
-    assert items.require_item(board, "AUTH-3").test_status == "none"
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-6": "red"}
+    assert [k for k, _ in result.rejected] == ["AUTH-4"]
+    assert "stale" in result.rejected[0][1]
+    assert items.require_item(board, "AUTH-4").test_status == "none"
     after = board.execute(
-        "SELECT count(*) FROM event WHERE item_key = 'AUTH-3' AND field = 'test_status'"
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-4' AND field = 'test_status'"
     ).fetchone()[0]
     assert after == before

@@ -169,6 +169,14 @@ def _targeted_items(
     return [(r["key"], r["test_target"], r["test_status"], r["revision"]) for r in rows]
 
 
+@dataclass(frozen=True)
+class SyncResult:
+    """Outcome of :func:`sync`: what landed and what was refused, per item."""
+
+    updated: list[tuple[str, str]]
+    rejected: list[tuple[str, str]]
+
+
 def sync(
     conn: sqlite3.Connection,
     repo: Repo,
@@ -177,12 +185,17 @@ def sync(
     artifact: str = ARTIFACT_NAME,
     actor: str = "ci",
     at: str | None = None,
-) -> list[tuple[str, str]]:
+) -> SyncResult:
     """Pull the latest CI run's results onto this repo's items.
 
+    Each item commits independently. A claimed or concurrently edited item is
+    rejected and reported; the remaining eligible items still run.
+
     Returns:
-        ``(item key, new status)`` for every item whose target appeared in the
-        report. Items with no target, no match, or another repo are untouched.
+        A :class:`SyncResult`: ``updated`` holds ``(item key, new status)`` for
+        every item recorded, ``rejected`` holds ``(item key, reason)`` for every
+        matched item that was refused. Items with no target, no match, or
+        another repo are untouched.
 
     Raises:
         junit.JUnitError: any step of the `gh` or XML path failed. `gh` failures
@@ -199,37 +212,41 @@ def sync(
         results = junit.parse_junit(paths)
 
     updated: list[tuple[str, str]] = []
+    rejected: list[tuple[str, str]] = []
     for key, target, _current, observed_revision in targets:
         status = junit.lookup(results, target)
         if status is None:
             continue
         # A synthetic TestRun so record_test_result stays the single writer of
         # test_status. No local process ran, hence the empty argv and None code.
-        items.record_test_result(
-            conn,
-            key,
-            TestRun(
-                status=status,
-                argv=(),
-                returncode=None,
-                stdout="",
-                stderr=f"from GitHub Actions run {run_id}",
-                timed_out=False,
-                duration_s=0.0,
-                started_at=run.started_at,
-                finished_at=run.finished_at,
-            ),
-            actor=actor,
-            expected_revision=observed_revision,
-            evidence={
-                "source": "ci", "outcome": status, "target": target,
-                "argv": None, "started_at": run.started_at, "finished_at": run.finished_at,
-                "duration_s": None, "repository": repo.identity, "worktree": None,
-                "commit": run.head_sha, "dirty": None,
-                "source_fingerprint_before": None, "source_fingerprint_after": None,
-                "reason": None, "ci_run_url": run.url, "ci_run_id": run.id,
-            },
-            at=at,
-        )
-        updated.append((key, status))
-    return updated
+        try:
+            items.record_test_result(
+                conn,
+                key,
+                TestRun(
+                    status=status,
+                    argv=(),
+                    returncode=None,
+                    stdout="",
+                    stderr=f"from GitHub Actions run {run_id}",
+                    timed_out=False,
+                    duration_s=0.0,
+                    started_at=run.started_at,
+                    finished_at=run.finished_at,
+                ),
+                actor=actor,
+                expected_revision=observed_revision,
+                evidence={
+                    "source": "ci", "outcome": status, "target": target,
+                    "argv": None, "started_at": run.started_at, "finished_at": run.finished_at,
+                    "duration_s": None, "repository": repo.identity, "worktree": None,
+                    "commit": run.head_sha, "dirty": None,
+                    "source_fingerprint_before": None, "source_fingerprint_after": None,
+                    "reason": None, "ci_run_url": run.url, "ci_run_id": run.id,
+                },
+                at=at,
+            )
+            updated.append((key, status))
+        except (items.ClaimError, items.RevisionConflict) as exc:
+            rejected.append((key, str(exc)))
+    return SyncResult(updated=updated, rejected=rejected)
