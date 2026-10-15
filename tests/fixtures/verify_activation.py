@@ -123,6 +123,30 @@ def main() -> int:
                                text=True, capture_output=True, cwd=work)
         check(clash.returncode != 0, "a missing/wrong store aborts the sequence")
 
+        # Store selection must not fall back to the default home: run the block
+        # with shell-LOCAL assignments (nothing inherited) and a recorder as ONI.
+        recorder = work / "fake-oni"
+        calls = work / "calls.log"
+        recorder.write_text(f'#!/bin/bash\necho "${{ONIGIRI_HOME-UNSET}}" >> {calls}\n'
+                            'echo \'{"store":{"schema_version":3}}\'\n')
+        recorder.chmod(0o755)
+        scrubbed = {k: v for k, v in os.environ.items()
+                    if k not in ("ONI", "ONIGIRI_HOME", "ARCHIVE")}
+        local = (f'ONI={recorder}; ONIGIRI_HOME={work / "local-home"}; '
+                 f'ARCHIVE={work / "archive" / "x.db"}; ')
+        run = subprocess.run(["bash", "-c", local + activation_block()], env=scrubbed,
+                             text=True, capture_output=True, cwd=work)
+        seen = set(calls.read_text().split()) if calls.exists() else set()
+        check(seen == {str(work / "local-home")},
+              f"shell-local ONIGIRI_HOME reaches every oni call (saw {sorted(seen)})")
+        for missing in ("ONI", "ONIGIRI_HOME", "ARCHIVE"):
+            calls.unlink(missing_ok=True)
+            partial = local.replace(f"{missing}=", f"X{missing}=")
+            miss = subprocess.run(["bash", "-c", partial + activation_block()], env=scrubbed,
+                                  text=True, capture_output=True, cwd=work)
+            check(miss.returncode != 0 and f"{missing} must be set" in miss.stderr
+                  and not calls.exists(), f"missing {missing} aborts before any oni call")
+
         port = 18000 + os.getpid() % 1000
         server = subprocess.Popen(
             [args.oni, "serve", "--port", str(port)], env={**os.environ, "ONIGIRI_HOME": str(home)},
