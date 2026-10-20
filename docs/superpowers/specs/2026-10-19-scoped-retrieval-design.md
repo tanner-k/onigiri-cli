@@ -76,8 +76,9 @@ defaults, not token estimates.
 note — child items, linked items and notes with their predicate — up to 20
 rows and 4,000 characters. No second hop; the agent expands again if it needs to.
 
-**Logging (ONI-42)**: each call writes an event with the query, project,
-returned keys, and output size. This turns real use into labeled eval data later.
+**Logging (ONI-42)**: each call writes a row to a dedicated `recall_log` table
+with the query, project, returned keys, and output size. Not to `event`: the
+brief and digest read every event, and a read is not a mutation. This turns real use into labeled eval data later.
 Logging never changes the output.
 
 **Session procedure (ONI-43)**: AI-system-template `docs/session-workflow.md`
