@@ -251,3 +251,39 @@ def test_render_expansion(conn, auth) -> None:
     for n in range(20):
         _task(conn, story, f"t{n}")
     assert "Truncated" in recall.render_expansion(recall.expand(conn, story))
+
+
+def test_log_call_round_trips_newest_first(conn) -> None:
+    for n, mode in enumerate(["recall", "expand", "recall"]):
+        recall.log_call(conn, mode=mode, actor="human",
+                        project="AUTH" if mode == "recall" else None,
+                        anchor="AUTH-2" if mode == "expand" else None, query=None,
+                        returned=[f"AUTH-{n}", "x"], chars=n + 1, at=f"2026-08-03T12:00:0{n}")
+    log = recall.read_log(conn)
+    assert [e.chars for e in log] == [3, 2, 1]
+    assert log[0] == recall.RecallLogEntry(
+        id=3, ts="2026-08-03T12:00:02", actor="human", mode="recall", project="AUTH",
+        anchor=None, query=None, returned=["AUTH-2", "x"], chars=3)
+    assert [e.chars for e in recall.read_log(conn, limit=2)] == [3, 2]
+    assert conn.execute("SELECT returned FROM recall_log WHERE id = 1").fetchone()[0] \
+        == '["AUTH-0", "x"]'
+
+
+def test_log_call_defaults_ts_to_now(conn) -> None:
+    recall.log_call(conn, mode="recall", actor="human", project="AUTH", anchor=None,
+                    query="q", returned=[], chars=1)
+    (entry,) = recall.read_log(conn)
+    assert entry.ts[:4].isdigit() and entry.returned == []
+
+
+def test_log_call_rejects_unknown_mode(conn) -> None:
+    with pytest.raises(ValueError, match="mode must be"):
+        recall.log_call(conn, mode="peek", actor="human", project=None, anchor=None,
+                        query=None, returned=[], chars=1)
+    assert recall.read_log(conn) == []
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_read_log_rejects_non_positive_limit(conn, limit) -> None:
+    with pytest.raises(ValueError, match="limit"):
+        recall.read_log(conn, limit=limit)

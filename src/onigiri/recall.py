@@ -6,11 +6,12 @@ and characters), and says which ceiling cut the answer and how to see the rest.
 
 from __future__ import annotations
 
+import json
 import shlex
 import sqlite3
 from dataclasses import dataclass
 
-from onigiri import docs, items, links, search
+from onigiri import docs, items, keys, links, search
 from onigiri import query as query_mod
 from onigiri.models import Link
 
@@ -23,6 +24,7 @@ RECALL_KINDS = ("epic", "story")
 EXPAND_ROW_LIMIT = 20
 #: Ceiling on the summed ``len(title)`` of every expansion row.
 EXPAND_CHAR_LIMIT = 4000
+LOG_MODES = ("recall", "expand")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,22 @@ class Expansion:
     truncated: bool
     omitted_other_projects: int
     more: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class RecallLogEntry:
+    """One logged ``oni recall`` call. ``returned`` is the idents it printed;
+    ``chars`` is the length of the text it printed."""
+
+    id: int
+    ts: str
+    actor: str
+    mode: str
+    project: str | None
+    anchor: str | None
+    query: str | None
+    returned: list[str]
+    chars: int
 
 
 def _hit_row(conn: sqlite3.Connection, hit: search.SearchHit) -> RecallRow:
@@ -257,3 +275,46 @@ def render_expansion(result: Expansion) -> str:
         lines.append(f"Truncated: showing the first {len(result.neighbors)} records.")
     lines.extend(f"More: {cmd}" for cmd in result.more)
     return "\n".join(lines)
+
+
+def log_call(
+    conn: sqlite3.Connection,
+    *,
+    mode: str,
+    actor: str,
+    project: str | None,
+    anchor: str | None,
+    query: str | None,
+    returned: list[str],
+    chars: int,
+    at: str | None = None,
+) -> None:
+    """Record one recall or expand call for later evaluation, and commit.
+
+    Writes no ``event`` row: the log is measurement, not item history.
+
+    Raises:
+        ValueError: if ``mode`` is not ``recall`` or ``expand``.
+    """
+    if mode not in LOG_MODES:
+        raise ValueError(f"mode must be one of {', '.join(LOG_MODES)}, not {mode!r}")
+    conn.execute(
+        "INSERT INTO recall_log (ts, actor, mode, project, anchor, query, returned, chars)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (at or keys.now(), actor, mode, project, anchor, query, json.dumps(returned), chars),
+    )
+    conn.commit()
+
+
+def read_log(conn: sqlite3.Connection, *, limit: int | None = None) -> list[RecallLogEntry]:
+    """Logged calls, newest first.
+
+    Raises:
+        ValueError: if ``limit`` is below 1.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be at least 1, not {limit}")
+    rows = conn.execute(
+        "SELECT * FROM recall_log ORDER BY id DESC LIMIT ?", (-1 if limit is None else limit,)
+    ).fetchall()
+    return [RecallLogEntry(**{**dict(r), "returned": json.loads(r["returned"])}) for r in rows]

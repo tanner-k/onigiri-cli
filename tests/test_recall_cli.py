@@ -1,8 +1,9 @@
 import json
+import sqlite3
 
 import pytest
 
-from onigiri import cli
+from onigiri import cli, config, db, recall
 
 
 @pytest.fixture
@@ -112,3 +113,99 @@ def test_recall_without_project_or_expand_says_why(home, capsys) -> None:
     capsys.readouterr()
     assert cli.main(["recall", "godot", "--json"]) == 2
     assert "--project" in capsys.readouterr().out
+
+
+def _entries() -> list[recall.RecallLogEntry]:
+    conn = db.connect(config.db_path())
+    try:
+        return recall.read_log(conn)
+    finally:
+        conn.close()
+
+
+def _event_count() -> int:
+    conn = db.connect(config.db_path())
+    try:
+        return conn.execute("SELECT count(*) FROM event").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_recall_cli_logs_query_project_and_returned_keys(home, capsys) -> None:
+    _seed()
+    capsys.readouterr()
+    assert cli.main(["recall", "godot", "--project", "AUTH", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    printed = [r["ident"] for r in out["hits"] + out["recent"]]
+    (entry,) = _entries()
+    assert (entry.mode, entry.project, entry.query) == ("recall", "AUTH", "godot")
+    assert entry.anchor is None and entry.actor == "human"
+    assert entry.returned == list(dict.fromkeys(printed)) == ["AUTH-2", "AUTH-1"]
+    assert entry.chars > 0
+
+
+def test_expand_cli_logs_anchor(home, capsys) -> None:
+    _seed_story_with_task()
+    capsys.readouterr()
+    assert cli.main(["recall", "--expand", "AUTH-2"]) == 0
+    (entry,) = _entries()
+    assert (entry.mode, entry.anchor, entry.project) == ("expand", "AUTH-2", None)
+    assert entry.query is None and entry.returned == ["AUTH-3"]
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+@pytest.mark.parametrize("argv", [
+    ["recall", "godot", "--project", "AUTH"],
+    ["recall", "--expand", "AUTH-2"],
+])
+def test_logged_chars_is_the_printed_length(home, capsys, argv, flags) -> None:
+    _seed_story_with_task()
+    capsys.readouterr()
+    assert cli.main([*argv, *flags]) == 0
+    printed = capsys.readouterr().out.removesuffix("\n")
+    assert _entries()[0].chars == len(printed) > 0
+
+
+def test_recall_log_records_the_actor(home) -> None:
+    _seed()
+    assert cli.main(["recall", "godot", "--project", "AUTH", "--actor", "agent:x"]) == 0
+    assert cli.main(["--actor", "agent:y", "recall", "--expand", "AUTH-2"]) == 0
+    assert [e.actor for e in _entries()] == ["agent:y", "agent:x"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["recall", "godot", "--project", "AUTH"],
+    ["recall", "--expand", "AUTH-2"],
+])
+def test_log_failure_does_not_change_output(home, capsys, monkeypatch, argv) -> None:
+    _seed_story_with_task()
+    capsys.readouterr()
+    assert cli.main(argv) == 0
+    baseline = capsys.readouterr()
+    assert baseline.err == ""
+
+    def locked(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(recall, "log_call", locked)
+    assert cli.main(argv) == 0
+    failed = capsys.readouterr()
+    assert failed.out == baseline.out
+    assert "warning: recall not logged: locked" in failed.err
+    assert len(_entries()) == 1
+
+
+def test_logging_writes_no_event_rows(home) -> None:
+    _seed_story_with_task()
+    before = _event_count()
+    assert cli.main(["recall", "godot", "--project", "AUTH"]) == 0
+    assert cli.main(["recall", "--expand", "AUTH-2"]) == 0
+    assert len(_entries()) == 2
+    assert _event_count() == before
+
+
+def test_failed_recall_is_not_logged(home) -> None:
+    _seed()
+    assert cli.main(["recall", "godot", "--project", "NOPE"]) == 2
+    assert cli.main(["recall", "--expand", "NOPE-1"]) == 2
+    assert _entries() == []

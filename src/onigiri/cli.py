@@ -262,8 +262,19 @@ def _exception_payload(
     }
 
 
-def _emit(payload: Any, as_json: bool, human: str) -> None:
-    print(json.dumps(payload, indent=2) if as_json else human)
+def _emit(payload: Any, as_json: bool, human: str) -> str:
+    """Print the JSON or human text and return it, so callers can measure it."""
+    text = json.dumps(payload, indent=2) if as_json else human
+    print(text)
+    return text
+
+
+def _log_recall(conn: sqlite3.Connection, **entry: Any) -> None:
+    """Log a recall call after its output; a failure warns and never changes the exit code."""
+    try:
+        recall.log_call(conn, **entry)
+    except sqlite3.Error as exc:
+        print(f"warning: recall not logged: {exc}", file=sys.stderr)
 
 
 def _emit_error(error: Exception | str, as_json: bool) -> None:
@@ -862,12 +873,21 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 if args.query is not None or args.project is not None:
                     raise ValueError("--expand takes no query or --project")
                 expansion = recall.expand(conn, args.expand)
-                _emit(_d(expansion), j, recall.render_expansion(expansion))
+                text = _emit(_d(expansion), j, recall.render_expansion(expansion))
+                _log_recall(conn, mode="expand", actor=args.actor, project=None,
+                            anchor=args.expand, query=None,
+                            returned=list(dict.fromkeys(n.ident for n in expansion.neighbors)),
+                            chars=len(text))
             else:
                 if args.project is None:
                     raise ValueError("recall needs --project KEY, or --expand KEY")
                 result = recall.recall(conn, args.project, args.query, hit_limit=args.limit)
-                _emit(_d(result), j, recall.render(result))
+                text = _emit(_d(result), j, recall.render(result))
+                _log_recall(conn, mode="recall", actor=args.actor, project=args.project,
+                            anchor=None, query=args.query,
+                            returned=list(dict.fromkeys(
+                                r.ident for r in result.hits + result.recent)),
+                            chars=len(text))
         case "note":
             if args.sub == "new":
                 n = docs.create_note(conn, title=args.title, body=args.body,
