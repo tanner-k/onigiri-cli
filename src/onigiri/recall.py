@@ -10,8 +10,9 @@ import shlex
 import sqlite3
 from dataclasses import dataclass
 
+from onigiri import docs, items, links, search
 from onigiri import query as query_mod
-from onigiri import search
+from onigiri.models import Link
 
 HIT_LIMIT = 8
 RECENT_LIMIT = 5
@@ -19,6 +20,9 @@ RECENT_LIMIT = 5
 CHAR_LIMIT = 6000
 #: Item kinds recall surfaces; tasks are detail, reached by ``oni tree``.
 RECALL_KINDS = ("epic", "story")
+EXPAND_ROW_LIMIT = 20
+#: Ceiling on the summed ``len(title)`` of every expansion row.
+EXPAND_CHAR_LIMIT = 4000
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +46,35 @@ class Recall:
     recent: list[RecallRow]
     hits_truncated: bool
     recent_truncated: bool
+    more: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class Neighbor:
+    """One record a hit touches. ``relation`` is ``"child"`` or a link predicate.
+
+    ``direction`` is ``"down"`` for a child, ``"out"`` when the anchor is the
+    link's source and ``"in"`` when it is the target.
+    """
+
+    relation: str
+    direction: str
+    kind: str
+    ident: str
+    title: str
+    status: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Expansion:
+    """``project`` is None for a note anchor: a note bridges projects."""
+
+    anchor: str
+    anchor_kind: str
+    project: str | None
+    neighbors: list[Neighbor]
+    truncated: bool
+    omitted_other_projects: int
     more: list[str]
 
 
@@ -130,5 +163,97 @@ def render(result: Recall) -> str:
     if not result.recent and not result.recent_truncated:
         lines.append("No recent work.")
     lines.extend(_line(r) for r in result.recent)
+    lines.extend(f"More: {cmd}" for cmd in result.more)
+    return "\n".join(lines)
+
+
+# Columns every link end needs, per record type; goals have a status, notes none.
+_END_SQL = {
+    "item": "SELECT key AS ident, kind, title, status, path FROM item WHERE id = ?",
+    "note": "SELECT slug AS ident, 'note' AS kind, title, NULL AS status, NULL AS path"
+            " FROM note WHERE id = ?",
+    "goal": "SELECT slug AS ident, 'goal' AS kind, title, status, NULL AS path"
+            " FROM goal WHERE id = ?",
+}
+
+
+def _link_end(
+    conn: sqlite3.Connection, anchor: tuple[str, int], link: Link
+) -> tuple[Neighbor, str, int, str | None]:
+    """The record at the far end of ``link``, with its type, id and item path."""
+    out = (link.src_type, link.src_id) == anchor
+    end_type, end_id = (link.dst_type, link.dst_id) if out else (link.src_type, link.src_id)
+    r = conn.execute(_END_SQL[end_type], (end_id,)).fetchone()
+    neighbor = Neighbor(link.predicate, "out" if out else "in",
+                        r["kind"], r["ident"], r["title"], r["status"])
+    return neighbor, end_type, end_id, r["path"]
+
+
+def expand(
+    conn: sqlite3.Connection,
+    ident: str,
+    *,
+    row_limit: int = EXPAND_ROW_LIMIT,
+    char_limit: int = EXPAND_CHAR_LIMIT,
+) -> Expansion:
+    """Everything one hop from an item or note: its children, then its links.
+
+    An item key wins over a note slug, as in ``oni links``. For an item, links
+    to other projects' items (and to notes or goals that only touch other
+    projects) are counted in ``omitted_other_projects``, not listed. Rows stop
+    at ``row_limit`` and a summed title length of ``char_limit``.
+
+    Raises:
+        KeyError: if neither an item nor a note has this identifier.
+    """
+    item = items.get_item(conn, ident)
+    if item is not None:
+        anchor, kind, project = ("item", item.id), item.kind, item.path.split("/")[0]
+        # Numeric key order: SQL's text order puts AUTH-10 before AUTH-2.
+        kids = sorted(items.children(conn, ident), key=lambda c: int(c.key.rsplit("-", 1)[1]))
+        found = [Neighbor("child", "down", c.kind, c.key, c.title, c.status) for c in kids]
+    else:
+        note = docs.get_note(conn, ident)
+        if note is None:
+            raise KeyError(f"no item or note {ident!r}")
+        anchor, kind, project, found = ("note", note.id), "note", None, []
+    omitted = 0
+    for link in links.links_for(conn, ident, type_=anchor[0]):
+        neighbor, end_type, end_id, path = _link_end(conn, anchor, link)
+        if project is not None:
+            in_project = (path.split("/")[0] == project if end_type == "item"
+                          else query_mod.related_to_project(conn, end_type, end_id, project))
+            if not in_project:
+                omitted += 1
+                continue
+        found.append(neighbor)
+    kept: list[Neighbor] = []
+    size = 0
+    for n in found[:row_limit]:
+        if size + len(n.title) > char_limit:
+            break
+        kept.append(n)
+        size += len(n.title)
+    more = [f"oni tree {shlex.quote(ident)}"] if item is not None else []
+    more.append(f"oni links {shlex.quote(ident)}")
+    return Expansion(ident, kind, project, kept, len(kept) < len(found), omitted, more)
+
+
+def render_expansion(result: Expansion) -> str:
+    """Human text: a header, one line per neighbor, then notices and follow-ups."""
+    scope = f", project {result.project}" if result.project else ""
+    lines = [f"{result.anchor} ({result.anchor_kind}{scope})"]
+    if not result.neighbors:
+        lines.append("No connected records.")
+    lines.extend(
+        f"{n.relation:<10} {n.direction:<4} {n.kind:<7} {n.ident:<14} "
+        f"{n.status or '-':<8} {n.title}"
+        for n in result.neighbors
+    )
+    if result.omitted_other_projects:
+        count = result.omitted_other_projects
+        lines.append(f"{count} linked record{'s' if count != 1 else ''} in other projects omitted.")
+    if result.truncated:
+        lines.append(f"Truncated: showing the first {len(result.neighbors)} records.")
     lines.extend(f"More: {cmd}" for cmd in result.more)
     return "\n".join(lines)

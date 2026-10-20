@@ -534,7 +534,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rc = sub.add_parser("recall", parents=[common],
                         help="orient in a project: related epics, stories, notes + recent work")
     rc.add_argument("query", nargs="?", help="topic words; omit for recent work only")
-    rc.add_argument("--project", required=True, help="project key to recall within")
+    rc.add_argument("--project", help="project key to recall within (required without --expand)")
+    rc.add_argument("--expand", metavar="KEY",
+                    help="list the records one hop from this epic, story, or note")
     rc.add_argument("--limit", type=_recall_limit, default=recall.HIT_LIMIT,
                     help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
 
@@ -856,8 +858,16 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                   "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
                             for h in hits))
         case "recall":
-            result = recall.recall(conn, args.project, args.query, hit_limit=args.limit)
-            _emit(_d(result), j, recall.render(result))
+            if args.expand is not None:
+                if args.query is not None or args.project is not None:
+                    raise ValueError("--expand takes no query or --project")
+                expansion = recall.expand(conn, args.expand)
+                _emit(_d(expansion), j, recall.render_expansion(expansion))
+            else:
+                if args.project is None:
+                    raise ValueError("recall needs --project KEY, or --expand KEY")
+                result = recall.recall(conn, args.project, args.query, hit_limit=args.limit)
+                _emit(_d(result), j, recall.render(result))
         case "note":
             if args.sub == "new":
                 n = docs.create_note(conn, title=args.title, body=args.body,

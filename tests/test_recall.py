@@ -141,3 +141,113 @@ def test_render_sections(conn, auth) -> None:
     assert "Matches" not in recall.render(recall.recall(conn, "AUTH"))
     empty = recall.render(recall.recall(conn, _project(conn, "BILL")))
     assert "No recent work." in empty
+
+
+def _task(conn: sqlite3.Connection, story: str, title: str = "a task") -> str:
+    return items.create_item(conn, kind="task", title=title, parent_key=story, at=NOW).key
+
+
+def _rows(result: recall.Expansion) -> list[tuple[str, str, str, str]]:
+    return [(n.relation, n.direction, n.kind, n.ident) for n in result.neighbors]
+
+
+def test_expand_story_lists_tasks_and_linked_notes(conn, auth) -> None:
+    story = _story(conn, auth, "login")
+    t1, t2 = _task(conn, story), _task(conn, story)
+    note = docs.create_note(conn, title="why login", at=NOW)
+    links.create_link(conn, note.slug, "documents", story, src_type="note", dst_type="item", at=NOW)
+    result = recall.expand(conn, story)
+    assert (result.anchor, result.anchor_kind, result.project) == (story, "story", "AUTH")
+    assert _rows(result) == [("child", "down", "task", t1), ("child", "down", "task", t2),
+                             ("documents", "in", "note", note.slug)]
+    assert result.neighbors[0].title == "a task" and result.neighbors[0].status == "backlog"
+    assert result.neighbors[2].status is None
+    assert not result.truncated and result.omitted_other_projects == 0
+    assert result.more == [f"oni tree {story}", f"oni links {story}"]
+
+
+def test_expand_is_one_hop(conn, auth) -> None:
+    story = _story(conn, auth, "login")
+    _task(conn, story)
+    assert _rows(recall.expand(conn, auth)) == [("child", "down", "story", story)]
+
+
+def test_expand_omits_and_counts_other_project_links(conn, auth) -> None:
+    mine = _task(conn, _story(conn, auth, "login"))
+    peer = _task(conn, _story(conn, auth, "logout"))
+    theirs = _task(conn, _story(conn, _epic(conn, _project(conn, "BILL")), "invoice"))
+    links.create_link(conn, mine, "blocks", peer, src_type="item", dst_type="item", at=NOW)
+    links.create_link(conn, mine, "blocks", theirs, src_type="item", dst_type="item", at=NOW)
+    result = recall.expand(conn, mine)
+    assert _rows(result) == [("blocks", "out", "task", peer)]
+    assert result.omitted_other_projects == 1
+
+
+def test_expand_task_shows_incoming_links_and_goals(conn, auth) -> None:
+    task = _task(conn, _story(conn, auth, "login"))
+    peer = _task(conn, _story(conn, auth, "logout"))
+    goal = docs.create_goal(conn, title="ship auth", at=NOW)
+    links.create_link(conn, peer, "blocks", task, src_type="item", dst_type="item", at=NOW)
+    links.create_link(conn, task, "advances", goal.slug, src_type="item", dst_type="goal", at=NOW)
+    result = recall.expand(conn, task)
+    assert _rows(result) == [("blocks", "in", "task", peer), ("advances", "out", "goal", goal.slug)]
+    assert result.neighbors[1].status == goal.status
+    assert result.omitted_other_projects == 0
+
+
+def test_expand_note_lists_linked_items_across_projects(conn, auth) -> None:
+    mine = _story(conn, auth, "login")
+    theirs = _story(conn, _epic(conn, _project(conn, "BILL")), "invoice")
+    note = docs.create_note(conn, title="shared decision", at=NOW)
+    links.create_link(conn, note.slug, "documents", mine, src_type="note", dst_type="item", at=NOW)
+    links.create_link(conn, theirs, "relates_to", note.slug, src_type="item", dst_type="note",
+                      at=NOW)
+    result = recall.expand(conn, note.slug)
+    assert (result.anchor_kind, result.project) == ("note", None)
+    assert _rows(result) == [("documents", "out", "story", mine),
+                             ("relates_to", "in", "story", theirs)]
+    assert result.omitted_other_projects == 0
+    assert result.more == [f"oni links {note.slug}"]
+
+
+def test_expand_row_limit_marks_truncation(conn, auth) -> None:
+    story = _story(conn, auth, "login")
+    for n in range(25):
+        _task(conn, story, f"task {n}")
+    result = recall.expand(conn, story)
+    assert len(result.neighbors) == recall.EXPAND_ROW_LIMIT == 20 and result.truncated
+    assert result.neighbors[0].title == "task 0" and result.neighbors[-1].title == "task 19"
+    exact = recall.expand(conn, story, row_limit=25)
+    assert len(exact.neighbors) == 25 and not exact.truncated
+
+
+def test_expand_char_limit_marks_truncation(conn, auth) -> None:
+    story = _story(conn, auth, "login")
+    for n in range(5):
+        _task(conn, story, "x" * 10)
+    result = recall.expand(conn, story, char_limit=25)
+    assert len(result.neighbors) == 2 and result.truncated
+    assert sum(len(n.title) for n in result.neighbors) <= 25
+    assert not recall.expand(conn, story, char_limit=50).truncated
+
+
+def test_expand_unknown_ident_raises_keyerror(conn, auth) -> None:
+    with pytest.raises(KeyError, match="no item or note 'NOPE-9'"):
+        recall.expand(conn, "NOPE-9")
+
+
+def test_render_expansion(conn, auth) -> None:
+    story = _story(conn, auth, "login")
+    task = _task(conn, story, "build form")
+    theirs = _task(conn, _story(conn, _epic(conn, _project(conn, "BILL")), "invoice"))
+    links.create_link(conn, task, "blocks", theirs, src_type="item", dst_type="item", at=NOW)
+    text = recall.render_expansion(recall.expand(conn, task))
+    assert "No connected records." in text
+    assert "1 linked record in other projects omitted." in text
+    assert f"More: oni links {task}" in text and f"More: oni tree {task}" in text
+    full = recall.render_expansion(recall.expand(conn, story))
+    assert f"child      down task    {task:<14} backlog  build form" in full
+    assert "omitted" not in full and "Truncated" not in full
+    for n in range(20):
+        _task(conn, story, f"t{n}")
+    assert "Truncated" in recall.render_expansion(recall.expand(conn, story))
