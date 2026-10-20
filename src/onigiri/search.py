@@ -7,7 +7,10 @@ so must never change a result.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+from onigiri import items as items_mod
 
 SNIPPET = "'[', ']', '…', 12"
 
@@ -35,18 +38,35 @@ def search(
     want_notes: bool = True,
     limit: int = 20,
     project: str | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> list[SearchHit]:
-    """Ranked full-text search. ``rank`` is BM25 — lower is more relevant."""
+    """Ranked full-text search. ``rank`` is BM25 — lower is more relevant.
+
+    ``kinds`` restricts *item* hits (notes have no kind) and, like ``project``,
+    is applied in SQL before ``LIMIT`` so a filter never starves the result.
+
+    Raises:
+        ValueError: if ``kinds`` names a kind that does not exist.
+    """
+    for kind in kinds or ():
+        if kind not in items_mod.KINDS:
+            raise ValueError(
+                f"unknown kind {kind!r}; expected one of {', '.join(items_mod.KINDS)}"
+            )
     hits: list[SearchHit] = []
     if want_items:
-        scope = ""
+        conditions: list[str] = []
         params: list[object] = [query]
         if project:
-            scope = (
-                " AND key IN (SELECT key FROM item "
-                "WHERE path = ? OR instr(path, ? || '/') = 1)"
-            )
+            conditions.append("(path = ? OR instr(path, ? || '/') = 1)")
             params.extend((project, project))
+        if kinds:
+            conditions.append(f"kind IN ({', '.join('?' * len(kinds))})")
+            params.extend(kinds)
+        scope = (
+            " AND key IN (SELECT key FROM item WHERE " + " AND ".join(conditions) + ")"
+            if conditions else ""
+        )
         params.append(limit)
         rows = conn.execute(
             f"SELECT key AS ident, title,"

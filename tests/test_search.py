@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from onigiri import docs, items, search
 
 NOW = "2026-08-03T12:00:00"
@@ -70,3 +72,39 @@ def test_rebuild_produces_identical_results(conn: sqlite3.Connection) -> None:
     before = search.search(conn, "session")
     search.rebuild(conn)
     assert search.search(conn, "session") == before
+
+
+def _project(conn: sqlite3.Connection, slug: str) -> str:
+    return items.create_item(conn, kind="project", title=f"{slug} project",
+                             project_slug=slug, at=NOW).key
+
+
+def _epic(conn: sqlite3.Connection, project: str) -> str:
+    return items.create_item(conn, kind="epic", title="v1", parent_key=project, at=NOW).key
+
+
+def test_kind_filter_applies_before_limit(conn: sqlite3.Connection) -> None:
+    epic = _epic(conn, _project(conn, "AUTH"))
+    story = items.create_item(conn, kind="story", title="session story",
+                              parent_key=epic, at=NOW).key
+    for n in range(25):
+        items.create_item(conn, kind="task", title=f"session task {n}",
+                          parent_key=story, at=NOW)
+    hits = search.search(conn, "session", kinds=("story",), limit=5, want_notes=False)
+    assert [h.ident for h in hits] == [story]
+
+
+def test_kind_filter_combines_with_project_scope(conn: sqlite3.Connection) -> None:
+    keys = {}
+    for slug in ("AUTH", "BILL"):
+        epic = _epic(conn, _project(conn, slug))
+        keys[slug] = items.create_item(conn, kind="story", title="session",
+                                       parent_key=epic, at=NOW).key
+    hits = search.search(conn, "session", project="AUTH", kinds=("story",),
+                         want_notes=False)
+    assert [h.ident for h in hits] == [keys["AUTH"]]
+
+
+def test_unknown_kind_is_rejected(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError, match="unknown kind 'x'; expected one of project, epic"):
+        search.search(conn, "session", kinds=("x",))

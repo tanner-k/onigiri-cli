@@ -263,6 +263,21 @@ def scoped_exceptions(
     }
 
 
+def require_project(conn: sqlite3.Connection, key: str) -> Item:
+    """The project with exactly this key.
+
+    Raises:
+        KeyError: if no item has that key.
+        ValueError: if the item exists but is not a project.
+    """
+    item = items_mod.get_item(conn, key)
+    if item is None:
+        raise KeyError(f"no project {key!r}")
+    if item.kind != "project":
+        raise ValueError(f"{key} is a {item.kind}, not a project")
+    return item
+
+
 def _linked_project(record_type: str) -> str:
     """A directly linked item belongs to the project by its current path."""
     if record_type not in {"note", "goal"}:

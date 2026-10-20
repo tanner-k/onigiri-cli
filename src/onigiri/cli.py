@@ -65,6 +65,16 @@ def _context_limit(value: str) -> int:
     return limit
 
 
+def _kinds(value: str) -> tuple[str, ...]:
+    kinds = tuple(value.split(","))
+    for kind in kinds:
+        if kind not in items.KINDS:
+            raise argparse.ArgumentTypeError(
+                f"unknown kind {kind!r}; expected one of {', '.join(items.KINDS)}"
+            )
+    return kinds
+
+
 def _positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -506,6 +516,8 @@ def _build_parser() -> argparse.ArgumentParser:
     se.add_argument("query")
     se.add_argument("--items-only", action="store_true")
     se.add_argument("--notes-only", action="store_true")
+    se.add_argument("--project", help="only results under this project key")
+    se.add_argument("--kind", type=_kinds, help="comma-separated item kinds, e.g. epic,story")
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -810,8 +822,11 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             )
             _emit(_d(it), j, _line(it))
         case "search":
+            if args.project:
+                query.require_project(conn, args.project)
             hits = search.search(conn, args.query, want_items=not args.notes_only,
-                                 want_notes=not args.items_only)
+                                 want_notes=not args.items_only,
+                                 project=args.project, kinds=args.kind)
             _emit(_d(hits), j,
                   "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
                             for h in hits))
