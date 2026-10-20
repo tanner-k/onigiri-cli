@@ -7,7 +7,7 @@
   {% else %}
     <h1>Not found</h1>
     <p>No item with key '{{ key }}'.</p>
-    {% if project_key %}
+    {% if project_keys %}
       <p>It may belong to another project. <a href="{{ request.url.path }}">Look in All projects</a></p>
     {% endif %}
   {% endif %}

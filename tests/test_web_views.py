@@ -413,8 +413,9 @@ def test_the_board_marks_a_red_test(client: TestClient, store: sqlite3.Connectio
 
 
 def test_board_distinguishes_owner_age_and_completion_evidence(
-    client: TestClient, store: sqlite3.Connection
+    client: TestClient, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("onigiri.keys.now", lambda: NOW)
     keys = _tree(store)
     failed = items.create_item(store, kind="task", title="Failed", parent_key=keys["s"], at=NOW)
     items.claim(
@@ -615,8 +616,9 @@ def test_the_summary_shows_project_rollup_counts_by_status(
 
 
 def test_summary_shows_scoped_rollup_and_exception_oversight(
-    client: TestClient, store: sqlite3.Connection
+    client: TestClient, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("onigiri.keys.now", lambda: NOW)
     keys = _tree(store)
     items.claim(
         store, keys["t1"], owner="agent:release", session="preview",

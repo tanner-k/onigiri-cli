@@ -497,33 +497,67 @@ h1, h2, h3 {
   }
 }
 
-/* The project scope remains visible above every view. */
+/* Project checkboxes look like buttons and wrap to keep every project visible. */
 .project-bar {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.project-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+.project-choices legend { font-weight: 600; margin-bottom: 0.7rem; }
+.project-hint { color: var(--fg-muted); font-weight: 400; font-size: 0.85rem; }
+.project-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.project-chip { position: relative; cursor: pointer; }
+.project-chip input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.project-chip span {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--fg-muted);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.project-chip small { color: var(--fg-muted); font-size: 0.75rem; }
+.project-chip input:checked + span {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+.project-chip input:checked + span small { color: inherit; }
+.project-chip input:checked + span::before { content: "✓"; }
+.project-chip:hover span { border-color: var(--accent); }
+.project-chip input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.view-filter-options {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.75rem 1.5rem;
-  padding: 0.8rem 1.25rem;
-  border-bottom: 1px solid var(--border);
+  gap: 0.75rem 1rem;
+  margin-top: 0.85rem;
 }
-.project-filter {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  max-width: 100%;
-}
-.project-filter label { font-weight: 600; }
-.project-filter select {
-  min-width: 0;
-  max-width: min(24rem, 65vw);
-  padding: 0.5rem 2rem 0.5rem 0.75rem;
+.history-filter label { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
+.history-filter input { accent-color: var(--accent); }
+.clear-filters, .filter-apply {
+  padding: 0.4rem 0.7rem;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--bg);
   color: var(--fg);
+  background: var(--bg);
   font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
 }
-.project-hint { color: var(--fg-muted); }
+.clear-filters:hover { border-color: var(--accent); }
+.clear-filters:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 nav { flex-wrap: wrap; }
 @media (max-width: 600px) {
   nav { gap: 0.75rem; }

@@ -27,8 +27,8 @@ def test_project_hides_other_work_and_all_projects_restores_it(client, projects,
     response = client.get(route, params={"project": first["p"]})
     assert response.status_code == 200
     body = response.text
-    assert 'id="project-select"' in body
-    assert '<option value="ONI" selected>' in body
+    assert 'class="project-chips"' in body
+    assert re.search(r'<input[^>]*name="project"[^>]*value="ONI"[^>]* checked', body)
     assert "Onigiri Project" in body
     assert first["t1"] in body
     assert other["t1"] not in body
@@ -44,7 +44,7 @@ def test_scope_survives_navigation_forms_and_sorting(client, projects):
     assert f'href="/item/{first["t1"]}?project=ONI"' in body
     assert 'name="project" value="ONI"' in body
     assert "project=ONI" in re.search(r'href="([^"]*sort=key[^"]*)"', body)[1]
-    form = re.search(r'<form[^>]*class="project-filter".*?</form>', body, re.S)[0]
+    form = re.search(r'<form[^>]*class="project-filter auto-filter".*?</form>', body, re.S)[0]
     assert 'name="kind" value="task"' in form
     assert 'name="q" value="write"' in form
     assert 'name="under"' not in form
@@ -117,7 +117,7 @@ def test_out_of_scope_404_offers_all_projects(client, projects):
 def test_switching_project_from_details_goes_to_listing(client, projects):
     first, _ = projects
     body = client.get(f'/item/{first["t1"]}?project=ONI').text
-    assert '<form action="/" method="get" class="project-filter">' in body
+    assert '<form action="/" method="get" class="project-filter auto-filter">' in body
 
 
 def test_out_of_scope_details_do_not_show_unrelated_records(client, projects):
@@ -145,8 +145,8 @@ def test_custom_charts_do_not_display_global_data_when_scoped(client, projects, 
     monkeypatch.setattr(charts, "load_all", lambda: [cfg])
     body = client.get("/charts?project=ONI").text
     assert 'id="chart-spec-custom"' not in body
-    assert "Select All projects to view this chart" in body
-    assert 'id="chart-spec-custom"' in client.get("/charts").text
+    assert "Clear project filters and show older completed tasks" in body
+    assert 'id="chart-spec-custom"' in client.get("/charts?show_closed=1").text
 
 
 def test_document_scope_applies_before_limit_and_deduplicates(client, store, projects):
@@ -184,7 +184,7 @@ def test_project_picker_has_no_200_project_limit(client, store):
     for n in range(201):
         items.create_item(store, kind="project", title=f"Project {n}", project_slug=f"P{n}")
     body = client.get("/table?project=P99").text
-    assert body.count('<option value="P') == 201
+    assert body.count('class="project-chip"') == 201
 
 
 def test_project_prefix_is_not_another_projects_scope(client, store, projects):

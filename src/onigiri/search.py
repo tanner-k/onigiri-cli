@@ -9,6 +9,8 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from onigiri.query import ProjectScope, _linked_project, project_predicate, visible_task_predicate
+
 SNIPPET = "'[', ']', '…', 12"
 
 #: Column argument to FTS5's ``snippet()``. -1 means "the column with the most
@@ -34,19 +36,19 @@ def search(
     want_items: bool = True,
     want_notes: bool = True,
     limit: int = 20,
-    project: str | None = None,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
 ) -> list[SearchHit]:
     """Ranked full-text search. ``rank`` is BM25 — lower is more relevant."""
     hits: list[SearchHit] = []
     if want_items:
         scope = ""
         params: list[object] = [query]
-        if project:
-            scope = (
-                " AND key IN (SELECT key FROM item "
-                "WHERE path = ? OR instr(path, ? || '/') = 1)"
-            )
-            params.extend((project, project))
+        if project or closed_before:
+            selected, values = project_predicate(project)
+            visible, cutoff = visible_task_predicate(closed_before)
+            scope = f" AND key IN (SELECT key FROM item WHERE {selected} AND {visible})"
+            params.extend([*values, *cutoff])
         params.append(limit)
         rows = conn.execute(
             f"SELECT key AS ident, title,"
@@ -62,10 +64,9 @@ def search(
         scope = ""
         params = [query]
         if project:
-            from onigiri.query import _linked_project
-
-            scope = " AND slug IN (SELECT slug FROM note WHERE " + _linked_project("note") + ")"
-            params.extend((project, project))
+            predicate, values = _linked_project("note", project)
+            scope = " AND slug IN (SELECT slug FROM note WHERE " + predicate + ")"
+            params.extend(values)
         params.append(limit)
         rows = conn.execute(
             f"SELECT slug AS ident, title,"

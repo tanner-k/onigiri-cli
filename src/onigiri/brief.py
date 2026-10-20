@@ -42,7 +42,8 @@ def _open(rows: list[Item]) -> tuple[Item, ...]:
 
 
 def build_brief(
-    conn: sqlite3.Connection, *, at: str | None = None, project: str | None = None
+    conn: sqlite3.Connection, *, at: str | None = None, project: query.ProjectScope = None,
+    closed_before: str | None = None,
 ) -> Brief:
     """Assemble the brief for the day containing ``at``.
 
@@ -58,9 +59,11 @@ def build_brief(
     return Brief(
         date=day,
         at=ts,
-        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT, project=project)),
+        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT, project=project,
+                                   closed_before=closed_before)),
         working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT, project=project)),
-        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT, project=project)),
+        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT, project=project,
+                                   closed_before=closed_before)),
     )
 
 

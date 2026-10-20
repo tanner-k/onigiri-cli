@@ -5,6 +5,13 @@
   <p class="fg-muted">
     Shipped examples plus anything under <code>~/.config/onigiri/charts/</code>.
   </p>
+  {% if chart_filters_active %}
+    <p class="fg-muted">
+      Charts include only tasks visible with the current filters.
+      Custom charts require the complete history.
+      <a href="/charts?show_closed=1">View complete chart history for all projects</a>.
+    </p>
+  {% endif %}
 
   {% if not charts %}
     <p class="empty-state">No charts configured.</p>
