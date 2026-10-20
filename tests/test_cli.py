@@ -594,6 +594,12 @@ def test_search_unknown_project_is_a_structured_error(home, capsys) -> None:
     assert "no project" in json.loads(capsys.readouterr().out)["error"]
 
 
+def test_search_empty_project_is_rejected_not_ignored(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("--json", "search", "session", "--project", "") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
 def test_search_non_project_key_is_rejected(home, capsys) -> None:
     _seed_two_projects(capsys)
     assert run("search", "session", "--json", "--project", "AUTH-1") == 2

@@ -85,11 +85,17 @@ def _epic(conn: sqlite3.Connection, project: str) -> str:
 
 def test_kind_filter_applies_before_limit(conn: sqlite3.Connection) -> None:
     epic = _epic(conn, _project(conn, "AUTH"))
-    story = items.create_item(conn, kind="story", title="session story",
-                              parent_key=epic, at=NOW).key
+    # One 'session' in a long title ranks the story below every short, repetitive
+    # task, so a kind filter applied after LIMIT would lose it.
+    story = items.create_item(
+        conn, kind="story", title="session lifecycle for the long running billing and "
+        "authentication flows described in the release plan", parent_key=epic, at=NOW,
+    ).key
     for n in range(25):
-        items.create_item(conn, kind="task", title=f"session task {n}",
+        items.create_item(conn, kind="task", title=f"session session {n}",
                           parent_key=story, at=NOW)
+    unfiltered = search.search(conn, "session", limit=5, want_notes=False)
+    assert story not in [h.ident for h in unfiltered]
     hits = search.search(conn, "session", kinds=("story",), limit=5, want_notes=False)
     assert [h.ident for h in hits] == [story]
 

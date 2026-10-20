@@ -841,7 +841,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             )
             _emit(_d(it), j, _line(it))
         case "search":
-            if args.project:
+            if args.project is not None:
                 query.require_project(conn, args.project)
             find = search.search if args.raw else search.search_text
             try:
