@@ -1,7 +1,8 @@
 # Scoped retrieval and decision memory
 
 Date: 2026-10-19
-Status: **Proposed — for review.** Nothing here is built.
+Status: **Approved for planning (2026-10-19).** Metrics and the pass bar stay open
+until real usage exists (ONI-53, ONI-54). Nothing here is built.
 Tracked as: epic ONI-34 (stories ONI-35, ONI-39, ONI-44, ONI-52).
 Supersedes: `2026-09-19-project-memory-design.md` (still untracked in the main
 checkout). Its trust model, lifecycle checks, and "keep the simpler solution if
@@ -27,6 +28,9 @@ work. It drills into tasks and linked records only when something looks relevant
 | Data | The developer uses Onigiri more first, so there are real data points to test on |
 | Evaluation | Built once there is enough usage; metrics and a pass bar are defined before the first run |
 | Baselines | **A** (status quo) and **D** (full tree). B and C are later ablations |
+| Pilot ceilings | Recall: 8 search rows, 5 recent rows, 6,000 characters. Expansion: 20 rows, 4,000 characters |
+| Existing decision notes | The 7 are imported as proposals and confirmed once each |
+| Metrics and pass bar | Not decided yet; candidate metrics below are a starting point for ONI-54 |
 
 ## Current state (checked 2026-10-19)
 
@@ -127,7 +131,8 @@ weeks. Write 20+ orientation questions a fresh session should answer, across at
 least two projects. Each question has its expected epic/story, latest work, and
 current decision, with sources. Recall logs (ONI-42) supply more candidates.
 
-**Metrics (ONI-54)** — defined, with a pass bar, before the first run:
+**Metrics (ONI-54)** — candidates only; the developer will choose metrics and a
+pass bar after using Onigiri more, and before the first run:
 
 | Metric | Meaning |
 |---|---|
@@ -176,8 +181,8 @@ boundary. Actor names are attribution, not authentication. A chat-approved
 record is as trustworthy as the agent that recorded the excerpt, which is why
 the excerpt is stored verbatim and shown with the decision.
 
-## Open for review
+## Resolved in review (2026-10-19)
 
-1. Pilot ceilings (8 / 5 / 6,000 characters; expansion 20 / 4,000): acceptable starting points?
-2. Default for the 7 existing decision notes: import as proposals to confirm once?
-3. Pass-bar numbers are set in ONI-54, before any run. Any thresholds you already want fixed?
+1. Pilot ceilings accepted as proposed.
+2. The 7 existing decision notes are imported as proposals.
+3. Metrics and the pass bar are deliberately open until ONI-53 has real data.
