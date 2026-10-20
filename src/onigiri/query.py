@@ -26,6 +26,7 @@ def list_items(
     kind: str | None = None,
     test_status: str | None = None,
     under: str | None = None,
+    project: str | None = None,
     due_before: str | None = None,
     done_on: str | None = None,
     label: str | None = None,
@@ -53,8 +54,11 @@ def list_items(
         params.append(done_on)
     if under:
         parent = items_mod.require_item(conn, under)
-        sql += " AND path LIKE ? || '/%'"
+        sql += " AND instr(path, ? || '/') = 1"
         params.append(parent.path)
+    if project:
+        sql += " AND (path = ? OR instr(path, ? || '/') = 1)"
+        params.extend((project, project))
     if label:
         sql += (
             " AND id IN (SELECT j.item_id FROM item_label j"
@@ -71,6 +75,7 @@ def list_notes(
     *,
     kind: str | None = None,
     label: str | None = None,
+    project: str | None = None,
     limit: int = 200,
 ) -> list[Note]:
     """Filtered note list, most recently updated first."""
@@ -85,6 +90,9 @@ def list_notes(
             " JOIN label l ON l.id = j.label_id WHERE l.name = ?)"
         )
         params.append(" ".join(label.split()).lower())
+    if project:
+        sql += " AND " + _linked_project("note")
+        params.extend((project, project))
     sql += " ORDER BY updated_at DESC, slug LIMIT ?"
     params.append(limit)
     return [Note.from_row(r) for r in conn.execute(sql, params)]
@@ -102,7 +110,7 @@ def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict
     params: list[object] = []
     if under:
         parent = items_mod.require_item(conn, under)
-        sql += " AND path LIKE ? || '/%'"
+        sql += " AND instr(path, ? || '/') = 1"
         params.append(parent.path)
     sql += " GROUP BY status"
     return {r["status"]: r["n"] for r in conn.execute(sql, params)}
@@ -110,7 +118,7 @@ def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict
 
 def _scope(root: Item) -> tuple[str, tuple[str, str]]:
     """SQL predicate and values for an item and every descendant."""
-    return "(path = ? OR path LIKE ? || '/%')", (root.path, root.path)
+    return "(path = ? OR instr(path, ? || '/') = 1)", (root.path, root.path)
 
 
 def _exception_page(rows: list[dict[str, object]], limit: int) -> dict[str, object]:
@@ -255,32 +263,64 @@ def scoped_exceptions(
     }
 
 
+def _linked_project(record_type: str) -> str:
+    """A directly linked item belongs to the project by its current path."""
+    if record_type not in {"note", "goal"}:
+        raise ValueError("expected a note or goal")
+    return (
+        "EXISTS (SELECT 1 FROM link l JOIN item i ON "
+        f"((l.src_type = '{record_type}' AND l.src_id = {record_type}.id "
+        "AND l.dst_type = 'item' AND l.dst_id = i.id) OR "
+        f"(l.dst_type = '{record_type}' AND l.dst_id = {record_type}.id "
+        "AND l.src_type = 'item' AND l.src_id = i.id)) "
+        "WHERE (i.path = ? OR instr(i.path, ? || '/') = 1))"
+    )
+
+
+def related_to_project(
+    conn: sqlite3.Connection, record_type: str, record_id: int, project: str
+) -> bool:
+    predicate = _linked_project(record_type)
+    return conn.execute(
+        f"SELECT 1 FROM {record_type} WHERE id = ? AND {predicate}",
+        (record_id, project, project),
+    ).fetchone() is not None
+
+
 def list_goals(
     conn: sqlite3.Connection,
     *,
     status: str | None = None,
+    project: str | None = None,
     limit: int = 200,
 ) -> list[Goal]:
     """Filtered goal list, most recently updated first."""
-    sql = "SELECT * FROM goal"
+    sql = "SELECT * FROM goal WHERE 1=1"
     params: list[object] = []
     if status is not None:
-        sql += " WHERE status = ?"
+        sql += " AND status = ?"
         params.append(status)
+    if project:
+        sql += " AND " + _linked_project("goal")
+        params.extend((project, project))
     sql += " ORDER BY updated_at DESC, slug LIMIT ?"
     params.append(limit)
     return [Goal.from_row(row) for row in conn.execute(sql, params)]
 
 
-def goal_count(conn: sqlite3.Connection, *, status: str | None = None) -> int:
-    """Number of goals, optionally scoped by status, without a page limit."""
-    if status is None:
-        row = conn.execute("SELECT count(*) FROM goal").fetchone()
-    else:
-        row = conn.execute(
-            "SELECT count(*) FROM goal WHERE status = ?", (status,)
-        ).fetchone()
-    return int(row[0])
+def goal_count(
+    conn: sqlite3.Connection, *, status: str | None = None, project: str | None = None
+) -> int:
+    """Number of matching goals without a page limit."""
+    sql = "SELECT count(*) FROM goal WHERE 1=1"
+    params: list[object] = []
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(status)
+    if project:
+        sql += " AND " + _linked_project("goal")
+        params.extend((project, project))
+    return int(conn.execute(sql, params).fetchone()[0])
 
 
 def item_by_id(conn: sqlite3.Connection, item_id: int) -> Item | None:
@@ -370,7 +410,7 @@ def tree(
     root = items_mod.require_item(conn, key)
     base = root.path.count("/")
     rows = conn.execute(
-        "SELECT * FROM item WHERE path = ? OR path LIKE ? || '/%' ORDER BY path",
+        "SELECT * FROM item WHERE path = ? OR instr(path, ? || '/') = 1 ORDER BY path",
         (root.path, root.path),
     ).fetchall()
     out = [(r["path"].count("/") - base, Item.from_row(r)) for r in rows]
@@ -411,7 +451,7 @@ def next_item(
         params.append(kind)
     if under:
         parent = items_mod.require_item(conn, under)
-        sql += " AND i.path LIKE ? || '/%'"
+        sql += " AND instr(i.path, ? || '/') = 1"
         params.append(parent.path)
     sql += (
         " ORDER BY i.priority DESC,"

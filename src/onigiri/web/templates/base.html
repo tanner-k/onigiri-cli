@@ -7,14 +7,31 @@
   <link rel="stylesheet" href="/static/app.css?v={{ asset_version('app.css') }}">
 </head>
 <body>
-  <nav>
-    <a href="/">Summary</a>
-    <a href="/table">Table</a>
-    <a href="/board">Board</a>
-    <a href="/notes">Notes</a>
-    <a href="/goals">Goals</a>
-    <a href="/charts">Charts</a>
+  <header class="project-bar">
+    <form action="{{ project_action }}" method="get" class="project-filter">
+      <label for="project-select">Project</label>
+      <select id="project-select" name="project" aria-label="Project">
+        <option value="">All projects</option>
+        {% for project in all_projects %}
+          <option value="{{ project.key }}" {% if project_key == project.key %}selected{% endif %}>{{ project.title }} ({{ project.key }})</option>
+        {% endfor %}
+      </select>
+      {% for name, value in project_filters %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {% endfor %}
+      <button type="submit" id="project-apply">Apply</button>
+    </form>
+    {% if selected_project %}<span class="project-hint">Showing only {{ selected_project.title }}</span>{% endif %}
+  </header>
+  <nav aria-label="Main navigation">
+    <a href="{{ project_url('/') }}">Summary</a>
+    <a href="{{ project_url('/table') }}">Table</a>
+    <a href="{{ project_url('/board') }}">Board</a>
+    <a href="{{ project_url('/notes') }}">Notes</a>
+    <a href="{{ project_url('/goals') }}">Goals</a>
+    <a href="{{ project_url('/charts') }}">Charts</a>
     <form action="/table" method="get" class="search">
+      {% if project_key %}<input type="hidden" name="project" value="{{ project_key }}">{% endif %}
       <input type="search" name="q" placeholder="Search" value="{{ q or '' }}">
     </form>
   </nav>

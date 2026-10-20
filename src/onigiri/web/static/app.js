@@ -267,3 +267,11 @@ document.addEventListener("DOMContentLoaded", () => {
     matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAll);
   }
 });
+
+// GET navigation keeps project selections bookmarkable and isolated per tab.
+document.addEventListener("DOMContentLoaded", () => {
+  const select = document.getElementById("project-select");
+  if (!select) return;
+  document.getElementById("project-apply").hidden = true;
+  select.addEventListener("change", () => select.form.requestSubmit());
+});

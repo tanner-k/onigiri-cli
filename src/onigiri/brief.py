@@ -41,7 +41,9 @@ def _open(rows: list[Item]) -> tuple[Item, ...]:
     return tuple(i for i in rows if i.status not in CLOSED)
 
 
-def build_brief(conn: sqlite3.Connection, *, at: str | None = None) -> Brief:
+def build_brief(
+    conn: sqlite3.Connection, *, at: str | None = None, project: str | None = None
+) -> Brief:
     """Assemble the brief for the day containing ``at``.
 
     ``due`` is everything due on that day **or earlier** and not closed —
@@ -56,9 +58,9 @@ def build_brief(conn: sqlite3.Connection, *, at: str | None = None) -> Brief:
     return Brief(
         date=day,
         at=ts,
-        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT)),
-        working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT)),
-        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT)),
+        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT, project=project)),
+        working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT, project=project)),
+        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT, project=project)),
     )
 
 

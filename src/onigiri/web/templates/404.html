@@ -1,6 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Onigiri — Not found{% endblock %}
 {% block content %}
-  <h1>Not found</h1>
-  <p>No item with key '{{ key }}'.</p>
+  {% if missing_project %}
+    <h1>Unknown project</h1>
+    <p>No project with key '{{ missing_project }}'. <a href="{{ request.url.path }}">Show all projects</a></p>
+  {% else %}
+    <h1>Not found</h1>
+    <p>No item with key '{{ key }}'.</p>
+    {% if project_key %}
+      <p>It may belong to another project. <a href="{{ request.url.path }}">Look in All projects</a></p>
+    {% endif %}
+  {% endif %}
 {% endblock %}

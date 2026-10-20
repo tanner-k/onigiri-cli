@@ -281,7 +281,7 @@ def render(
     try:
         conn.set_authorizer(_read_only)
         try:
-            cursor = conn.execute(cfg.sql, params or {})
+            cursor = conn.execute(cfg.sql, {"project": None, **(params or {})})
             columns = {d[0] for d in cursor.description} if cursor.description else set()
             rows = [dict(row) for row in cursor.fetchall()]
         except sqlite3.Error as exc:

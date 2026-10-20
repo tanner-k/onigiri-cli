@@ -18,6 +18,24 @@ calendar feed. Both may run at once; they share the database, not a process.
 | Goals | `/goals`, `/goals/{slug}` | List and edit outcome goals, with status, measure, target, accountability, cadence, links, and history. |
 | Charts | `/charts` | Every configured chart, each running its own SQL over the database. |
 
+The **Project** selector at the top of every page starts at **All projects**.
+Choose a project to focus Summary, Table, Board, search, Notes, Goals, and the
+built-in charts on that project. The selection stays in the URL as
+`?project=KEY` and follows navigation, filters, and sorting, so it can be
+bookmarked and different tabs can focus on different projects. Choose
+**All projects** to restore the complete view.
+
+Project membership follows the current hierarchy, including work moved from
+another project. Notes and goals appear when directly linked to the selected
+project or one of its items; unlinked records remain in All projects. Existing
+`under` filters further narrow the selected project. Switching projects clears
+that subtree filter; switching from a detail page opens its list (or Summary
+for an item). Without JavaScript, use the selector's Apply button.
+
+Built-in charts filter their source rows before aggregation. Custom charts,
+including overrides of built-in examples, are available in All projects only,
+because their arbitrary SQL does not have a guaranteed project filter.
+
 The Summary includes the active-goal count and up to five recently updated
 active goals, each linking to its detail page. Table and Board are item-only:
 notes and goals never appear in either view.

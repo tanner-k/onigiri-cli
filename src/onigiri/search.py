@@ -34,26 +34,44 @@ def search(
     want_items: bool = True,
     want_notes: bool = True,
     limit: int = 20,
+    project: str | None = None,
 ) -> list[SearchHit]:
     """Ranked full-text search. ``rank`` is BM25 — lower is more relevant."""
     hits: list[SearchHit] = []
     if want_items:
+        scope = ""
+        params: list[object] = [query]
+        if project:
+            scope = (
+                " AND key IN (SELECT key FROM item "
+                "WHERE path = ? OR instr(path, ? || '/') = 1)"
+            )
+            params.extend((project, project))
+        params.append(limit)
         rows = conn.execute(
             f"SELECT key AS ident, title,"
             f" snippet(item_fts, {BEST_COLUMN}, {SNIPPET}) AS snip, rank"
-            " FROM item_fts WHERE item_fts MATCH ? ORDER BY rank LIMIT ?",
-            (query, limit),
+            " FROM item_fts WHERE item_fts MATCH ?" + scope + " ORDER BY rank LIMIT ?",
+            params,
         ).fetchall()
         hits += [
             SearchHit("item", r["ident"], r["title"], r["snip"], float(r["rank"]))
             for r in rows
         ]
     if want_notes:
+        scope = ""
+        params = [query]
+        if project:
+            from onigiri.query import _linked_project
+
+            scope = " AND slug IN (SELECT slug FROM note WHERE " + _linked_project("note") + ")"
+            params.extend((project, project))
+        params.append(limit)
         rows = conn.execute(
             f"SELECT slug AS ident, title,"
             f" snippet(note_fts, {BEST_COLUMN}, {SNIPPET}) AS snip, rank"
-            " FROM note_fts WHERE note_fts MATCH ? ORDER BY rank LIMIT ?",
-            (query, limit),
+            " FROM note_fts WHERE note_fts MATCH ?" + scope + " ORDER BY rank LIMIT ?",
+            params,
         ).fetchall()
         hits += [
             SearchHit("note", r["ident"], r["title"], r["snip"], float(r["rank"]))

@@ -4,6 +4,7 @@
   <h1>Table</h1>
 
   <form action="/table" method="get" class="filters">
+    {% if project_key %}<input type="hidden" name="project" value="{{ project_key }}">{% endif %}
     <input type="hidden" name="q" value="{{ q or '' }}">
     <input type="text" name="status" placeholder="status" value="{{ status or '' }}">
     <input type="text" name="kind" placeholder="kind" value="{{ kind or '' }}">
@@ -28,7 +29,7 @@
     <tbody>
       {% for item, item_labels in rows %}
         <tr class="kind kind-{{ item.kind }}">
-          <td><a href="/item/{{ item.key }}">{{ item.key }}</a></td>
+          <td><a href="{{ project_url('/item/' ~ item.key) }}">{{ item.key }}</a></td>
           <td>{{ item.kind }}</td>
           <td>{{ item.status }}</td>
           <td>{{ item.test_status }}</td>

@@ -9,6 +9,7 @@ sql   = """
 SELECT date(done_at, 'weekday 0', '-6 days') AS week, COUNT(*) AS count
 FROM   item
 WHERE  done_at IS NOT NULL
+  AND (:project IS NULL OR item.path = :project OR instr(item.path, :project || '/') = 1)
 GROUP BY week
 ORDER BY week
 """

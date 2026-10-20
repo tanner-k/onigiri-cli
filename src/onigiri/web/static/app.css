@@ -496,3 +496,37 @@ h1, h2, h3 {
     grid-column: auto;
   }
 }
+
+/* The project scope remains visible above every view. */
+.project-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  padding: 0.8rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+.project-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: 100%;
+}
+.project-filter label { font-weight: 600; }
+.project-filter select {
+  min-width: 0;
+  max-width: min(24rem, 65vw);
+  padding: 0.5rem 2rem 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.project-hint { color: var(--fg-muted); }
+nav { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  nav { gap: 0.75rem; }
+  nav .search { margin-left: 0; width: 100%; }
+  nav .search input { width: 100%; }
+}
