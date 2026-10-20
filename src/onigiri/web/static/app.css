@@ -499,9 +499,14 @@ h1, h2, h3 {
 
 /* Project checkboxes look like buttons and wrap to keep every project visible. */
 .project-bar {
-  padding: 1rem 1.25rem;
+  padding: 0.65rem 1.25rem;
   border-bottom: 1px solid var(--border);
 }
+.filter-toggle { cursor: pointer; font-size: 0.85rem; padding: 0.25rem 0; }
+.filter-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.filter-panel { margin-top: 1rem; }
+.project-filters[open] .filters-show,
+.project-filters:not([open]) .filters-hide { display: none; }
 .project-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
 .project-choices legend { font-weight: 600; margin-bottom: 0.7rem; }
 .project-hint { color: var(--fg-muted); font-weight: 400; font-size: 0.85rem; }

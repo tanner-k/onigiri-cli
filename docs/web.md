@@ -24,6 +24,11 @@ several together, and click a selected project to remove it. With none selected,
 all projects are visible. **Clear filters** resets the current view, including
 project, search, subtree, and history filters.
 
+**Hide filters** collapses this area to a compact line that still shows the
+selected project keys. **Show filters** expands it again. The browser remembers
+this preference across views and reloads; hiding the controls keeps selections
+active.
+
 Selections stay in the URL (`?project=ONI&project=OTHER`) and follow navigation,
 forms, search, and sorting. Tabs can therefore keep independent selections,
 and existing single-project bookmarks still work. Project membership follows

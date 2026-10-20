@@ -270,6 +270,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
 // Native checkbox toggles also work without JavaScript via the Apply buttons.
 document.addEventListener("DOMContentLoaded", () => {
+  const panel = document.querySelector(".project-filters");
+  if (panel) {
+    const collapsedKey = "onigiri-filters-collapsed";
+    try {
+      panel.open = localStorage.getItem(collapsedKey) !== "true";
+    } catch (_) {
+      // Native disclosure still works when browser storage is unavailable.
+    }
+    panel.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem(collapsedKey, String(!panel.open));
+      } catch (_) {
+        // Remembering this preference is optional.
+      }
+    });
+  }
   const focusKey = "onigiri-filter-focus";
   const controls = document.querySelectorAll(".auto-filter input[type=checkbox]");
   const hint = document.getElementById("filter-behavior");
