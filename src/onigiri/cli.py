@@ -19,7 +19,7 @@ from typing import Any
 
 from onigiri import (
     agents, brief, ci, config, db, diagnostics, docs, events, export, ics, items, junit, keys, labels,
-    links, query, repos, runner, search,
+    links, query, recall, repos, runner, search,
 )
 from onigiri.models import Event, Item, Note, Repo
 
@@ -73,6 +73,16 @@ def _kinds(value: str) -> tuple[str, ...]:
                 f"unknown kind {kind!r}; expected one of {', '.join(items.KINDS)}"
             )
     return kinds
+
+
+def _recall_limit(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 50") from exc
+    if not 1 <= limit <= 50:
+        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 50")
+    return limit
 
 
 def _positive_int(value: str) -> int:
@@ -521,6 +531,13 @@ def _build_parser() -> argparse.ArgumentParser:
     se.add_argument("--raw", action="store_true",
                     help="pass QUERY to FTS5 unchanged (AND/OR/NEAR/prefix*)")
 
+    rc = sub.add_parser("recall", parents=[common],
+                        help="orient in a project: related epics, stories, notes + recent work")
+    rc.add_argument("query", nargs="?", help="topic words; omit for recent work only")
+    rc.add_argument("--project", required=True, help="project key to recall within")
+    rc.add_argument("--limit", type=_recall_limit, default=recall.HIT_LIMIT,
+                    help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
+
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
     )
@@ -838,6 +855,9 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             _emit(_d(hits), j,
                   "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
                             for h in hits))
+        case "recall":
+            result = recall.recall(conn, args.project, args.query, hit_limit=args.limit)
+            _emit(_d(result), j, recall.render(result))
         case "note":
             if args.sub == "new":
                 n = docs.create_note(conn, title=args.title, body=args.body,

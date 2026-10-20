@@ -7,6 +7,7 @@ SQLite store.
 
 Use the CLI, not file reads. Every command takes `--json`.
 
+    oni recall "<topic>" --project KEY --json   start here: related epics, stories, notes + recent work
     oni next --json                       highest-priority actionable item
     oni show AUTH-3 --children --json
     oni tree AUTH
