@@ -111,7 +111,14 @@ def test_more_command_quotes_the_query(conn, auth) -> None:
     for n in range(9):
         _story(conn, auth, f"it's godot {n}")
     result = recall.recall(conn, "AUTH", "it's godot")
-    assert result.more[0] == "oni search 'it'\"'\"'s godot' --project AUTH --kind epic,story"
+    assert result.more[0] == "oni search --project AUTH --kind epic,story -- 'it'\"'\"'s godot'"
+
+
+def test_more_command_survives_a_dash_leading_query(conn, auth) -> None:
+    for n in range(9):
+        _story(conn, auth, f"foo {n}")
+    result = recall.recall(conn, "AUTH", "-foo")
+    assert result.more[0] == "oni search --project AUTH --kind epic,story -- -foo"
 
 
 def test_char_ceiling_drops_rows_and_marks_truncation(conn, auth) -> None:

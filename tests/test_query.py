@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from onigiri import docs, items, labels, links, query
 
 NOW = "2026-08-03T12:00:00"
@@ -251,3 +253,13 @@ def test_completion_exceptions_assess_only_a_bounded_done_page(conn: sqlite3.Con
     assert [row["key"] for row in report["completion_evidence"]["items"]] == assessed[:3]
     assert report["completion_evidence"]["truncated"] is True
     assert len(assessed) == 4
+
+
+def test_require_project_names_the_wrong_kind_grammatically(conn: sqlite3.Connection) -> None:
+    k = _tree(conn)
+    with pytest.raises(ValueError) as e:
+        query.require_project(conn, k["e"])
+    assert str(e.value) == f"{k['e']} is an epic, not a project"
+    with pytest.raises(ValueError) as e:
+        query.require_project(conn, k["s"])
+    assert str(e.value) == f"{k['s']} is a story, not a project"

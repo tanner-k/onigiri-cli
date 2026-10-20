@@ -865,9 +865,11 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 if not args.raw:
                     raise
                 raise ValueError(f"invalid FTS query: {exc}") from exc
-            _emit(_d(hits), j,
-                  "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
-                            for h in hits))
+            text = "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
+                             for h in hits)
+            if not args.raw and not search.terms(args.query):
+                text = "No searchable words in query."
+            _emit(_d(hits), j, text)
         case "recall":
             if args.expand is not None:
                 if args.query is not None or args.project is not None:

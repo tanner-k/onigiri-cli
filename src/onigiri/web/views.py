@@ -321,7 +321,7 @@ def table(
 
     With no ``q`` this is one ``query.list_items`` call — it already does all
     the filtering, so the route does none of its own. With ``q``, results
-    come from ``search.search`` (item hits only; notes are Task 7's view) and
+    come from ``search.search_text`` (item hits only; notes are Task 7's view) and
     the other filters narrow that list in :func:`_narrow`.
 
     If an unknown item key is passed in the ``under`` filter, render the table
@@ -332,8 +332,8 @@ def table(
     search_limit: int = 20
     try:
         if q:
-            hits = search.search(conn, q, want_notes=False, limit=search_limit,
-                                 project=request.state.project)
+            hits = search.search_text(conn, q, want_notes=False, limit=search_limit,
+                                      project=request.state.project)
             found = (items_mod.get_item(conn, hit.ident) for hit in hits)
             candidates = [it for it in found if it is not None]
             matched = _narrow(

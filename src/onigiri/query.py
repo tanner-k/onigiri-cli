@@ -274,7 +274,8 @@ def require_project(conn: sqlite3.Connection, key: str) -> Item:
     if item is None:
         raise KeyError(f"no project {key!r}")
     if item.kind != "project":
-        raise ValueError(f"{key} is a {item.kind}, not a project")
+        article = "an" if item.kind[0] in "aeiou" else "a"
+        raise ValueError(f"{key} is {article} {item.kind}, not a project")
     return item
 
 

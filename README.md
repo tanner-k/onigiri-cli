@@ -168,6 +168,10 @@ items, plus linked items and notes with their predicate, up to 20 rows and
 4,000 characters. It goes one hop only; expand again to go further. It takes no
 query and no `--project`.
 
+Each recall and expand call is logged (query, project, returned keys, output
+size) to the local `recall_log` table for later evaluation, and never to the
+event history.
+
 ## Task context
 
     oni context AUTH-3 --json           # bounded task, handoff, blockers, and activity

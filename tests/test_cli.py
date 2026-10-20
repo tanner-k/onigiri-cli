@@ -615,6 +615,13 @@ def test_search_plain_text_with_punctuation_succeeds(home, capsys) -> None:
     assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
 
 
+def test_search_with_no_searchable_words_says_so(home, capsys) -> None:
+    assert run("search", "!!!") == 0
+    assert capsys.readouterr().out.strip() == "No searchable words in query."
+    assert run("search", "!!!", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
 def test_search_raw_invalid_query_is_structured_error(home, capsys) -> None:
     assert run("--json", "search", "--raw", "NEAR(") == 2
     assert json.loads(capsys.readouterr().out)["error"].startswith("invalid FTS query")

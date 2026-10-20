@@ -155,9 +155,10 @@ def recall(
             hits, hits_cut = hits[:-1], True
     more = []
     if hits_cut and query is not None:
-        more.append(f"oni search {shlex.quote(query)} --project {project} --kind epic,story")
+        more.append(f"oni search --project {shlex.quote(project)} --kind epic,story -- "
+                    f"{shlex.quote(query)}")
     if recent_cut:
-        more.append(f"oni tree {project}")
+        more.append(f"oni tree {shlex.quote(project)}")
     return Recall(project, query, search.terms(query) if query is not None else (),
                   hits, recent, hits_cut, recent_cut, more)
 
