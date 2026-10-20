@@ -602,6 +602,25 @@ def test_search_non_project_key_is_rejected(home, capsys) -> None:
     assert "no project" in json.loads(capsys.readouterr().out)["error"]
 
 
+def test_search_plain_text_with_punctuation_succeeds(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Post login", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", 'post-login: "x"', "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
+
+
+def test_search_raw_invalid_query_is_structured_error(home, capsys) -> None:
+    assert run("--json", "search", "--raw", "NEAR(") == 2
+    assert json.loads(capsys.readouterr().out)["error"].startswith("invalid FTS query")
+
+
+def test_search_raw_passes_fts_syntax_through(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Authentication", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", "--raw", "auth*", "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
+
+
 def test_note_and_goal_and_link(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("note", "new", "--title", "Design", "--body", "notes here")

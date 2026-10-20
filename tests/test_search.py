@@ -108,3 +108,39 @@ def test_kind_filter_combines_with_project_scope(conn: sqlite3.Connection) -> No
 def test_unknown_kind_is_rejected(conn: sqlite3.Connection) -> None:
     with pytest.raises(ValueError, match="unknown kind 'x'; expected one of project, epic"):
         search.search(conn, "session", kinds=("x",))
+
+
+def test_fts_query_quotes_every_term() -> None:
+    assert search.fts_query('fix "auth" (v1): post-login*') == '"fix" "auth" "v1" "post" "login"'
+
+
+def test_fts_query_or_mode() -> None:
+    assert search.fts_query("a b", any_term=True) == '"a" OR "b"'
+
+
+def test_fts_query_returns_none_without_words() -> None:
+    assert search.fts_query("") is None
+    assert search.fts_query("!!! -- ::") is None
+
+
+def test_fts_query_caps_terms() -> None:
+    query = search.fts_query(" ".join(f"w{n}" for n in range(20)))
+    assert query is not None and query.count('"') == 2 * search.MAX_TERMS
+
+
+def test_terms_splits_on_non_word_characters_and_caps() -> None:
+    assert search.terms("post-login: v1") == ("post", "login", "v1")
+    assert len(search.terms(" ".join("w" * 3 for _ in range(20)))) == search.MAX_TERMS
+
+
+def test_search_text_never_raises_on_fts_syntax(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    for q in ['"', "a AND", "NEAR(", "x:y", "-z", "(", "*", "OR"]:
+        assert isinstance(search.search_text(conn, q), list)
+
+
+def test_search_text_falls_back_to_any_term(conn: sqlite3.Connection) -> None:
+    items.create_item(conn, kind="project", title="session refresh", project_slug="SES", at=NOW)
+    assert search.search(conn, search.fts_query("session payroll")) == []
+    assert [h.ident for h in search.search_text(conn, "session payroll")] == ["SES"]
+    assert [h.ident for h in search.search_text(conn, "session refresh")] == ["SES"]

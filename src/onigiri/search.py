@@ -6,6 +6,7 @@ so must never change a result.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -19,6 +20,9 @@ SNIPPET = "'[', ']', '…', 12"
 #: text for a query that matched only the title, which is most of them —
 #: titles are what people search for.
 BEST_COLUMN = -1
+
+#: Most words of a plain-text query that reach FTS5; the rest are dropped.
+MAX_TERMS = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +103,52 @@ def search(
         ]
     hits.sort(key=lambda h: h.rank)
     return hits[:limit]
+
+
+def terms(text: str) -> tuple[str, ...]:
+    """The first :data:`MAX_TERMS` words (runs of Unicode word characters) of ``text``."""
+    return tuple(re.findall(r"\w+", text)[:MAX_TERMS])
+
+
+def fts_query(text: str, *, any_term: bool = False) -> str | None:
+    """Plain text as an FTS5 query: every word quoted, so no word is syntax.
+
+    Words are ANDed, or ORed when ``any_term``. ``None`` when ``text`` has no
+    words — FTS5 rejects an empty query.
+    """
+    words = terms(text)
+    if not words:
+        return None
+    return (" OR " if any_term else " ").join(f'"{w}"' for w in words)
+
+
+def search_text(
+    conn: sqlite3.Connection,
+    text: str,
+    *,
+    want_items: bool = True,
+    want_notes: bool = True,
+    limit: int = 20,
+    project: str | None = None,
+    kinds: Sequence[str] | None = None,
+) -> list[SearchHit]:
+    """:func:`search` over plain words; never raises on FTS5 syntax.
+
+    Tries every word first; if that finds nothing and there are several words,
+    retries with any word.
+    """
+
+    def run(query: str) -> list[SearchHit]:
+        return search(conn, query, want_items=want_items, want_notes=want_notes,
+                      limit=limit, project=project, kinds=kinds)
+
+    all_words = fts_query(text)
+    if all_words is None:
+        return []
+    hits = run(all_words)
+    if not hits and len(terms(text)) > 1:
+        hits = run(fts_query(text, any_term=True) or all_words)
+    return hits
 
 
 def rebuild(conn: sqlite3.Connection) -> None:

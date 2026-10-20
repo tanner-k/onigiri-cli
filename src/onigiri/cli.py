@@ -518,6 +518,8 @@ def _build_parser() -> argparse.ArgumentParser:
     se.add_argument("--notes-only", action="store_true")
     se.add_argument("--project", help="only results under this project key")
     se.add_argument("--kind", type=_kinds, help="comma-separated item kinds, e.g. epic,story")
+    se.add_argument("--raw", action="store_true",
+                    help="pass QUERY to FTS5 unchanged (AND/OR/NEAR/prefix*)")
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -824,9 +826,15 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         case "search":
             if args.project:
                 query.require_project(conn, args.project)
-            hits = search.search(conn, args.query, want_items=not args.notes_only,
-                                 want_notes=not args.items_only,
-                                 project=args.project, kinds=args.kind)
+            find = search.search if args.raw else search.search_text
+            try:
+                hits = find(conn, args.query, want_items=not args.notes_only,
+                            want_notes=not args.items_only,
+                            project=args.project, kinds=args.kind)
+            except sqlite3.OperationalError as exc:
+                if not args.raw:
+                    raise
+                raise ValueError(f"invalid FTS query: {exc}") from exc
             _emit(_d(hits), j,
                   "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
                             for h in hits))
