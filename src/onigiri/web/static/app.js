@@ -268,10 +268,68 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
-// GET navigation keeps project selections bookmarkable and isolated per tab.
+// Individual hierarchy branches remain usable without JavaScript.
 document.addEventListener("DOMContentLoaded", () => {
-  const select = document.getElementById("project-select");
-  if (!select) return;
-  document.getElementById("project-apply").hidden = true;
-  select.addEventListener("change", () => select.form.requestSubmit());
+  const actions = document.querySelector(".hierarchy-actions");
+  if (!actions) return;
+  actions.hidden = false;
+  actions.querySelectorAll("button[data-expand]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".hierarchy-branch").forEach((branch) => {
+        branch.open = button.dataset.expand === "true";
+      });
+    });
+  });
+});
+
+// Native checkbox toggles also work without JavaScript via the Apply buttons.
+document.addEventListener("DOMContentLoaded", () => {
+  const panel = document.querySelector(".project-filters");
+  if (panel) {
+    const collapsedKey = "onigiri-filters-collapsed";
+    try {
+      panel.open = localStorage.getItem(collapsedKey) !== "true";
+    } catch (_) {
+      // Native disclosure still works when browser storage is unavailable.
+    }
+    panel.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem(collapsedKey, String(!panel.open));
+      } catch (_) {
+        // Remembering this preference is optional.
+      }
+    });
+  }
+  const focusKey = "onigiri-filter-focus";
+  const controls = document.querySelectorAll(".auto-filter input[type=checkbox]");
+  const hint = document.getElementById("filter-behavior");
+  if (hint) hint.hidden = false;
+  // Keep keyboard users on the control they toggled after the GET navigation.
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(focusKey));
+    sessionStorage.removeItem(focusKey);
+    if (saved && saved.path === location.pathname) {
+      const control = Array.from(controls).find(
+        (input) => input.name === saved.name && input.value === saved.value
+      );
+      if (control) control.focus({ preventScroll: true });
+    }
+  } catch (_) {
+    // Filters still work when browser storage is unavailable.
+  }
+  document.querySelectorAll(".auto-filter").forEach((form) => {
+    form.querySelector(".filter-apply").hidden = true;
+    form.addEventListener("change", (event) => {
+      try {
+        sessionStorage.setItem(focusKey, JSON.stringify({
+          path: new URL(form.action).pathname,
+          name: event.target.name,
+          value: event.target.value,
+        }));
+      } catch (_) {
+        // Saving focus must never prevent filtering.
+      }
+      form.requestSubmit();
+    });
+  });
 });

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Hierarchy{% endblock %}
+{% block content %}
+  <h1>Hierarchy</h1>
+  <p class="fg-muted">Project → Epic → Story → Task. Expand a row to see its children; click an item key to open its details.</p>
+
+  {% macro item_row(item) %}
+    <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+    <a class="hierarchy-key" href="{{ project_url('/item/' ~ item.key) }}" aria-label="Open {{ item.key }} details">{{ item.key }}</a>
+    <span class="hierarchy-title">{{ item.title }}</span>
+    <span class="hierarchy-status">{{ item.status }}</span>
+  {% endmacro %}
+
+  {% macro branch(item) %}
+    {% set descendants = children.get(item.id, []) %}
+    <li data-item-key="{{ item.key }}">
+      {% if item.kind == 'task' %}
+        <div class="hierarchy-leaf">{{ item_row(item) }}</div>
+      {% else %}
+        {% set child_kind = {'project': ('epic', 'epics'), 'epic': ('story', 'stories'), 'story': ('task', 'tasks')}[item.kind] %}
+        <details class="hierarchy-branch" data-key="{{ item.key }}" {% if item.kind == 'project' %}open{% endif %}>
+          <summary>
+            {{ item_row(item) }}
+            <small class="hierarchy-count">{{ descendants|length }} {{ child_kind[0] if descendants|length == 1 else child_kind[1] }}</small>
+          </summary>
+          {% if descendants %}
+            <ul>
+              {% for child in descendants %}{{ branch(child) }}{% endfor %}
+            </ul>
+          {% else %}
+            <p class="hierarchy-empty fg-muted">No visible {{ child_kind[1] }}.</p>
+          {% endif %}
+        </details>
+      {% endif %}
+    </li>
+  {% endmacro %}
+
+  {% if projects %}
+    <div class="hierarchy-actions" hidden>
+      <button type="button" data-expand="true">Expand all</button>
+      <button type="button" data-expand="false">Collapse all</button>
+    </div>
+    <ul class="hierarchy-tree" aria-label="Project hierarchy">
+      {% for project in projects %}{{ branch(project) }}{% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty-state">No projects yet. Create a project to start its hierarchy.</p>
+  {% endif %}
+{% endblock %}

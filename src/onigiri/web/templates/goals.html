@@ -3,7 +3,7 @@
 {% block content %}
   <h1>Goals</h1>
   <form action="/goals" method="get" class="filters">
-    {% if project_key %}<input type="hidden" name="project" value="{{ project_key }}">{% endif %}
+    {% include "scope_fields.html" %}
     <label for="goal-status">Status</label>
     <select id="goal-status" name="status">
       <option value="">all</option>

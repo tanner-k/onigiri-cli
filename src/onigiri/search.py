@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from onigiri import items as items_mod
+from onigiri.query import ProjectScope, _linked_project, project_predicate, visible_task_predicate
 
 SNIPPET = "'[', ']', '…', 12"
 
@@ -41,7 +42,8 @@ def search(
     want_items: bool = True,
     want_notes: bool = True,
     limit: int = 20,
-    project: str | None = None,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
     kinds: Sequence[str] | None = None,
 ) -> list[SearchHit]:
     """Ranked full-text search. ``rank`` is BM25 — lower is more relevant.
@@ -61,9 +63,11 @@ def search(
     if want_items:
         conditions: list[str] = []
         params: list[object] = [query]
-        if project:
-            conditions.append("(path = ? OR instr(path, ? || '/') = 1)")
-            params.extend((project, project))
+        if project or closed_before:
+            selected, values = project_predicate(project)
+            visible, cutoff = visible_task_predicate(closed_before)
+            conditions.extend((selected, visible))
+            params.extend([*values, *cutoff])
         if kinds:
             conditions.append(f"kind IN ({', '.join('?' * len(kinds))})")
             params.extend(kinds)
@@ -86,10 +90,9 @@ def search(
         scope = ""
         params = [query]
         if project:
-            from onigiri.query import _linked_project
-
-            scope = " AND slug IN (SELECT slug FROM note WHERE " + _linked_project("note") + ")"
-            params.extend((project, project))
+            predicate, values = _linked_project("note", project)
+            scope = " AND slug IN (SELECT slug FROM note WHERE " + predicate + ")"
+            params.extend(values)
         params.append(limit)
         rows = conn.execute(
             f"SELECT slug AS ident, title,"
@@ -129,7 +132,8 @@ def search_text(
     want_items: bool = True,
     want_notes: bool = True,
     limit: int = 20,
-    project: str | None = None,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
     kinds: Sequence[str] | None = None,
 ) -> list[SearchHit]:
     """:func:`search` over plain words; never raises on FTS5 syntax.
@@ -140,7 +144,8 @@ def search_text(
 
     def run(query: str) -> list[SearchHit]:
         return search(conn, query, want_items=want_items, want_notes=want_notes,
-                      limit=limit, project=project, kinds=kinds)
+                      limit=limit, project=project, closed_before=closed_before,
+                      kinds=kinds)
 
     all_words = fts_query(text)
     if all_words is None:

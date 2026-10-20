@@ -6,6 +6,7 @@ makes mistakes.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from onigiri import items as items_mod
@@ -18,6 +19,45 @@ ACTIONABLE: tuple[str, ...] = ("backlog", "working")
 #: endpoint's validation — keep in sync with schema.sql if that ever changes.
 STATUSES: tuple[str, ...] = ("backlog", "working", "waiting", "done", "dropped")
 
+ProjectScope = str | Sequence[str] | None
+
+
+def project_predicate(project: ProjectScope, column: str = "path") -> tuple[str, list[object]]:
+    """Match any selected project's current path, with bound case-sensitive keys."""
+    keys = [project] if isinstance(project, str) else list(project or [])
+    if not keys:
+        return "1=1", []
+    return (
+        "(" + " OR ".join(f"({column} = ? OR instr({column}, ? || '/') = 1)" for _ in keys) + ")",
+        [value for key in keys for value in (key, key)],
+    )
+
+
+def visible_task_predicate(closed_before: str | None, alias: str = "item") -> tuple[str, list[object]]:
+    """UI-only history window; edits after closure do not reset its age.
+
+    Dropped tasks have no done_at, so use their latest status transition.
+    Legacy records without that history fall back to updated_at. Keep records
+    with unreadable timestamps visible rather than silently losing them.
+    """
+    if closed_before is None:
+        return "1=1", []
+    return (
+        f"({alias}.kind != 'task' OR {alias}.status NOT IN ('done','dropped') OR "
+        "COALESCE(julianday(COALESCE("
+        f"CASE WHEN {alias}.status = 'done' THEN {alias}.done_at END,"
+        f"(SELECT ts FROM event WHERE item_key = {alias}.key AND field = 'status' "
+        f"AND new = {alias}.status ORDER BY id DESC LIMIT 1), {alias}.updated_at"
+        ")), julianday(?)) >= julianday(?))",
+        [closed_before, closed_before],
+    )
+
+
+def item_visible(conn: sqlite3.Connection, item: Item, closed_before: str | None) -> bool:
+    predicate, params = visible_task_predicate(closed_before)
+    return conn.execute(f"SELECT 1 FROM item WHERE id = ? AND {predicate}",
+                        [item.id, *params]).fetchone() is not None
+
 
 def list_items(
     conn: sqlite3.Connection,
@@ -26,7 +66,8 @@ def list_items(
     kind: str | None = None,
     test_status: str | None = None,
     under: str | None = None,
-    project: str | None = None,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
     due_before: str | None = None,
     done_on: str | None = None,
     label: str | None = None,
@@ -57,8 +98,12 @@ def list_items(
         sql += " AND instr(path, ? || '/') = 1"
         params.append(parent.path)
     if project:
-        sql += " AND (path = ? OR instr(path, ? || '/') = 1)"
-        params.extend((project, project))
+        predicate, values = project_predicate(project)
+        sql += " AND " + predicate
+        params.extend(values)
+    predicate, values = visible_task_predicate(closed_before)
+    sql += " AND " + predicate
+    params.extend(values)
     if label:
         sql += (
             " AND id IN (SELECT j.item_id FROM item_label j"
@@ -75,7 +120,7 @@ def list_notes(
     *,
     kind: str | None = None,
     label: str | None = None,
-    project: str | None = None,
+    project: ProjectScope = None,
     limit: int = 200,
 ) -> list[Note]:
     """Filtered note list, most recently updated first."""
@@ -91,14 +136,17 @@ def list_notes(
         )
         params.append(" ".join(label.split()).lower())
     if project:
-        sql += " AND " + _linked_project("note")
-        params.extend((project, project))
+        predicate, values = _linked_project("note", project)
+        sql += " AND " + predicate
+        params.extend(values)
     sql += " ORDER BY updated_at DESC, slug LIMIT ?"
     params.append(limit)
     return [Note.from_row(r) for r in conn.execute(sql, params)]
 
 
-def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict[str, int]:
+def status_counts(
+    conn: sqlite3.Connection, *, under: str | None = None, closed_before: str | None = None
+) -> dict[str, int]:
     """Item counts by status, optionally scoped to a subtree.
 
     Same ``under`` semantics as :func:`list_items` — the named item itself is
@@ -112,13 +160,19 @@ def status_counts(conn: sqlite3.Connection, *, under: str | None = None) -> dict
         parent = items_mod.require_item(conn, under)
         sql += " AND instr(path, ? || '/') = 1"
         params.append(parent.path)
-    sql += " GROUP BY status"
+    predicate, values = visible_task_predicate(closed_before)
+    sql += " AND " + predicate + " GROUP BY status"
+    params.extend(values)
     return {r["status"]: r["n"] for r in conn.execute(sql, params)}
 
 
-def _scope(root: Item) -> tuple[str, tuple[str, str]]:
+def _scope(
+    root: Item, closed_before: str | None = None, alias: str = "item"
+) -> tuple[str, list[object]]:
     """SQL predicate and values for an item and every descendant."""
-    return "(path = ? OR instr(path, ? || '/') = 1)", (root.path, root.path)
+    scope, params = project_predicate(root.path, f"{alias}.path")
+    visible, values = visible_task_predicate(closed_before, alias)
+    return scope + " AND " + visible, params + values
 
 
 def _exception_page(rows: list[dict[str, object]], limit: int) -> dict[str, object]:
@@ -138,8 +192,8 @@ def _exception_time(at: str | None) -> datetime:
         raise ValueError("exception time must be an ISO-8601 timestamp") from exc
 
 
-def _scoped_tasks(conn: sqlite3.Connection, root: Item) -> list[Item]:
-    scope, params = _scope(root)
+def _scoped_tasks(conn: sqlite3.Connection, root: Item, closed_before: str | None = None) -> list[Item]:
+    scope, params = _scope(root, closed_before)
     return [
         Item.from_row(row)
         for row in conn.execute(
@@ -148,9 +202,11 @@ def _scoped_tasks(conn: sqlite3.Connection, root: Item) -> list[Item]:
     ]
 
 
-def progress_rollup(conn: sqlite3.Connection, key: str) -> dict[str, int]:
+def progress_rollup(
+    conn: sqlite3.Connection, key: str, *, closed_before: str | None = None
+) -> dict[str, int]:
     """Unbounded completion and current-verification counts for leaf tasks."""
-    tasks = _scoped_tasks(conn, items_mod.require_item(conn, key))
+    tasks = _scoped_tasks(conn, items_mod.require_item(conn, key), closed_before)
     counts = {
         "total": len(tasks), "done": sum(task.status == "done" for task in tasks),
         "verified": 0, "not_applicable": 0, "overridden": 0,
@@ -168,6 +224,7 @@ def scoped_exceptions(
     at: str | None = None,
     stale_after_days: int = 7,
     limit: int = 200,
+    closed_before: str | None = None,
 ) -> dict[str, dict[str, object]]:
     """Bounded exception rows for one subtree, with each list's own truncation.
 
@@ -181,7 +238,9 @@ def scoped_exceptions(
     now = _exception_time(at)
     now_text = now.strftime("%Y-%m-%dT%H:%M:%S")
     stale_before = (now - timedelta(days=stale_after_days)).strftime("%Y-%m-%dT%H:%M:%S")
-    scope, params = _scope(root)
+    scope, params = _scope(root, closed_before)
+    target_scope, target_params = _scope(root, closed_before, "target")
+    blocker_visible, blocker_params = visible_task_predicate(closed_before, "blocker")
 
     expired_claims = [
         {"key": row["key"], "title": row["title"], "owner": row["claim_owner"], "session": row["claim_session"], "expires_at": row["claim_expires_at"]}
@@ -214,9 +273,9 @@ def scoped_exceptions(
             "FROM link dependency JOIN item blocker "
             "ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
             "JOIN item target ON dependency.dst_type = 'item' AND dependency.dst_id = target.id "
-            f"WHERE dependency.predicate = 'blocks' AND {scope.replace('path', 'target.path')} "
-            "AND blocker.status != 'done' ORDER BY target.key,blocker.key LIMIT ?",
-            (*params, page_limit + 1),
+            f"WHERE dependency.predicate = 'blocks' AND {target_scope} "
+            f"AND blocker.status != 'done' AND {blocker_visible} ORDER BY target.key,blocker.key LIMIT ?",
+            (*target_params, *blocker_params, page_limit + 1),
         )
     ]
     red_checks = [
@@ -248,9 +307,9 @@ def scoped_exceptions(
             "AND handoff.dst_type = 'item') OR (handoff.dst_type = 'note' AND handoff.dst_id = n.id "
             "AND handoff.src_type = 'item')) "
             "JOIN item target ON target.id = CASE WHEN handoff.dst_type = 'item' THEN handoff.dst_id ELSE handoff.src_id END "
-            f"WHERE n.kind = 'handoff' AND label.name = 'review-needed' AND {scope.replace('path', 'target.path')} "
+            f"WHERE n.kind = 'handoff' AND label.name = 'review-needed' AND {target_scope} "
             "ORDER BY target.key,n.slug LIMIT ?",
-            (*params, page_limit + 1),
+            (*target_params, page_limit + 1),
         )
     ]
     return {
@@ -279,27 +338,29 @@ def require_project(conn: sqlite3.Connection, key: str) -> Item:
     return item
 
 
-def _linked_project(record_type: str) -> str:
+def _linked_project(record_type: str, project: ProjectScope) -> tuple[str, list[object]]:
     """A directly linked item belongs to the project by its current path."""
     if record_type not in {"note", "goal"}:
         raise ValueError("expected a note or goal")
+    scope, params = project_predicate(project, "i.path")
     return (
         "EXISTS (SELECT 1 FROM link l JOIN item i ON "
         f"((l.src_type = '{record_type}' AND l.src_id = {record_type}.id "
         "AND l.dst_type = 'item' AND l.dst_id = i.id) OR "
         f"(l.dst_type = '{record_type}' AND l.dst_id = {record_type}.id "
         "AND l.src_type = 'item' AND l.src_id = i.id)) "
-        "WHERE (i.path = ? OR instr(i.path, ? || '/') = 1))"
+        f"WHERE {scope})",
+        params,
     )
 
 
 def related_to_project(
-    conn: sqlite3.Connection, record_type: str, record_id: int, project: str
+    conn: sqlite3.Connection, record_type: str, record_id: int, project: ProjectScope
 ) -> bool:
-    predicate = _linked_project(record_type)
+    predicate, params = _linked_project(record_type, project)
     return conn.execute(
         f"SELECT 1 FROM {record_type} WHERE id = ? AND {predicate}",
-        (record_id, project, project),
+        [record_id, *params],
     ).fetchone() is not None
 
 
@@ -307,7 +368,7 @@ def list_goals(
     conn: sqlite3.Connection,
     *,
     status: str | None = None,
-    project: str | None = None,
+    project: ProjectScope = None,
     limit: int = 200,
 ) -> list[Goal]:
     """Filtered goal list, most recently updated first."""
@@ -317,15 +378,16 @@ def list_goals(
         sql += " AND status = ?"
         params.append(status)
     if project:
-        sql += " AND " + _linked_project("goal")
-        params.extend((project, project))
+        predicate, values = _linked_project("goal", project)
+        sql += " AND " + predicate
+        params.extend(values)
     sql += " ORDER BY updated_at DESC, slug LIMIT ?"
     params.append(limit)
     return [Goal.from_row(row) for row in conn.execute(sql, params)]
 
 
 def goal_count(
-    conn: sqlite3.Connection, *, status: str | None = None, project: str | None = None
+    conn: sqlite3.Connection, *, status: str | None = None, project: ProjectScope = None
 ) -> int:
     """Number of matching goals without a page limit."""
     sql = "SELECT count(*) FROM goal WHERE 1=1"
@@ -334,8 +396,9 @@ def goal_count(
         sql += " AND status = ?"
         params.append(status)
     if project:
-        sql += " AND " + _linked_project("goal")
-        params.extend((project, project))
+        predicate, values = _linked_project("goal", project)
+        sql += " AND " + predicate
+        params.extend(values)
     return int(conn.execute(sql, params).fetchone()[0])
 
 

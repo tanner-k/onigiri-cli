@@ -4,7 +4,7 @@
   <h1>Board</h1>
 
   <form action="/board" method="get" class="filters">
-    {% if project_key %}<input type="hidden" name="project" value="{{ project_key }}">{% endif %}
+    {% include "scope_fields.html" %}
     <input type="text" name="under" placeholder="under (key)" value="{{ under or '' }}">
     <button type="submit">Filter</button>
   </form>

@@ -8,7 +8,7 @@ sql   = """
 SELECT actor, (julianday(done_at) - julianday(created_at)) * 24 AS hours
 FROM   item JOIN event ON event.item_key = item.key
 WHERE  done_at IS NOT NULL
-  AND (:project IS NULL OR item.path = :project OR instr(item.path, :project || '/') = 1)
+  AND (:visible_keys IS NULL OR item.key IN (SELECT value FROM json_each(:visible_keys)))
 """
 
 [encoding.x]

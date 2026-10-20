@@ -7,31 +7,57 @@
   <link rel="stylesheet" href="/static/app.css?v={{ asset_version('app.css') }}">
 </head>
 <body>
-  <header class="project-bar">
-    <form action="{{ project_action }}" method="get" class="project-filter">
-      <label for="project-select">Project</label>
-      <select id="project-select" name="project" aria-label="Project">
-        <option value="">All projects</option>
+  <header class="project-bar" aria-label="View filters">
+    <details class="project-filters" open>
+      <summary class="filter-toggle">
+        <span class="filters-hide">Hide filters</span><span class="filters-show">Show filters</span>
+        <span class="project-hint">— {{ project_keys|join(', ') if project_keys else 'All projects' }} · {% if show_closed %}Full history{% else %}Older closed tasks hidden{% endif %}</span>
+      </summary>
+      <div class="filter-panel">
+    <form action="{{ project_action }}" method="get" class="project-filter auto-filter">
+      <fieldset class="project-choices">
+        <legend>Projects <span class="project-hint">— select any to focus your view</span></legend>
+        <div class="project-chips">
         {% for project in all_projects %}
-          <option value="{{ project.key }}" {% if project_key == project.key %}selected{% endif %}>{{ project.title }} ({{ project.key }})</option>
+          <label class="project-chip">
+            <input type="checkbox" name="project" value="{{ project.key }}" aria-describedby="filter-behavior filter-status" {% if project.key in project_keys %}checked{% endif %}>
+            <span>{{ project.title }} <small>{{ project.key }}</small></span>
+          </label>
         {% endfor %}
-      </select>
+        </div>
+      </fieldset>
       {% for name, value in project_filters %}
         <input type="hidden" name="{{ name }}" value="{{ value }}">
       {% endfor %}
-      <button type="submit" id="project-apply">Apply</button>
+      <button type="submit" class="filter-apply">Apply projects</button>
     </form>
-    {% if selected_project %}<span class="project-hint">Showing only {{ selected_project.title }}</span>{% endif %}
+    <div class="view-filter-options">
+      <form action="{{ project_action }}" method="get" class="history-filter auto-filter">
+        {% for name, value in history_filters %}
+          <input type="hidden" name="{{ name }}" value="{{ value }}">
+        {% endfor %}
+        <label><input type="checkbox" name="show_closed" value="1" aria-describedby="filter-behavior filter-status" {% if show_closed %}checked{% endif %}> Show older completed and dropped tasks</label>
+        <button type="submit" class="filter-apply">Apply history filter</button>
+      </form>
+      <form action="{{ project_action }}" method="get">
+        <button type="submit" class="clear-filters">Clear filters</button>
+      </form>
+      <span id="filter-behavior" class="project-hint" hidden>Filters update immediately.</span>
+      <span id="filter-status" class="project-hint" role="status" aria-live="polite">{% if not project_keys %}All projects.{% else %}{{ project_keys|length }} project{% if project_keys|length != 1 %}s{% endif %} selected.{% endif %} {% if not show_closed %}Tasks closed more than 7 days ago are hidden.{% else %}All task history is shown.{% endif %} Counts reflect visible work.</span>
+    </div>
+      </div>
+    </details>
   </header>
   <nav aria-label="Main navigation">
     <a href="{{ project_url('/') }}">Summary</a>
     <a href="{{ project_url('/table') }}">Table</a>
     <a href="{{ project_url('/board') }}">Board</a>
+    <a href="{{ project_url('/hierarchy') }}">Hierarchy</a>
     <a href="{{ project_url('/notes') }}">Notes</a>
     <a href="{{ project_url('/goals') }}">Goals</a>
     <a href="{{ project_url('/charts') }}">Charts</a>
     <form action="/table" method="get" class="search">
-      {% if project_key %}<input type="hidden" name="project" value="{{ project_key }}">{% endif %}
+      {% include "scope_fields.html" %}
       <input type="search" name="q" placeholder="Search" value="{{ q or '' }}">
     </form>
   </nav>
