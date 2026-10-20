@@ -13,6 +13,7 @@ calendar feed. Both may run at once; they share the database, not a process.
 | Summary | `/` | Project rollups, red and due work, and a compact list of active goals. |
 | Table | `/table` | Filterable grid over project items only — the primary surface. |
 | Board | `/board` | Kanban of project items by status. Drag a card to change status. |
+| Hierarchy | `/hierarchy` | Expandable project → epic → story → task tree. |
 | Item | `/item/{key}` | One item: body, children, labels, test status, event history. |
 | Notes | `/notes`, `/notes/{slug}` | List notes, then edit one in a textarea with a live preview. |
 | Goals | `/goals`, `/goals/{slug}` | List and edit outcome goals, with status, measure, target, accountability, cadence, links, and history. |
@@ -28,6 +29,15 @@ project, search, subtree, and history filters.
 selected project keys. **Show filters** expands it again. The browser remembers
 this preference across views and reloads; hiding the controls keeps selections
 active.
+
+The **Hierarchy** view groups every visible item under its actual parent.
+Projects start expanded; expand epics and stories to reveal their children, or
+use **Expand all** and **Collapse all**. Each row shows its kind, key, title,
+and status; item keys link to the existing detail pages. Branch counts include
+only visible direct children. Project selections and the seven-day history
+filter apply here too, while empty parents stay visible. Individual branches
+work without JavaScript. The complete tree is loaded so large projects are
+not truncated by the list views' row limits.
 
 Selections stay in the URL (`?project=ONI&project=OTHER`) and follow navigation,
 forms, search, and sorting. Tabs can therefore keep independent selections,

@@ -268,6 +268,20 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+// Individual hierarchy branches remain usable without JavaScript.
+document.addEventListener("DOMContentLoaded", () => {
+  const actions = document.querySelector(".hierarchy-actions");
+  if (!actions) return;
+  actions.hidden = false;
+  actions.querySelectorAll("button[data-expand]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".hierarchy-branch").forEach((branch) => {
+        branch.open = button.dataset.expand === "true";
+      });
+    });
+  });
+});
+
 // Native checkbox toggles also work without JavaScript via the Apply buttons.
 document.addEventListener("DOMContentLoaded", () => {
   const panel = document.querySelector(".project-filters");

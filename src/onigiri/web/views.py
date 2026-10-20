@@ -465,6 +465,20 @@ def board(
     )
 
 
+@router.get("/hierarchy", response_class=HTMLResponse)
+def hierarchy(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
+    """A complete parent/child tree using the shared project and history filters."""
+    children: dict[int | None, list[Item]] = {}
+    for item in query.list_items(
+        conn, project=request.state.project, closed_before=request.state.closed_before, limit=-1,
+    ):
+        children.setdefault(item.parent_id, []).append(item)
+    for siblings in children.values():
+        siblings.sort(key=lambda item: (item.position, item.id))
+    projects = sorted(children.get(None, []), key=lambda item: (item.title.lower(), item.key))
+    return _page(request, "hierarchy.html", {"projects": projects, "children": children})
+
+
 @router.get("/item/{key}", response_class=HTMLResponse)
 def item_view(
     request: Request, key: str, conn: sqlite3.Connection = Depends(get_conn)

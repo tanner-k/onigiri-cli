@@ -551,7 +551,7 @@ h1, h2, h3 {
 }
 .history-filter label { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
 .history-filter input { accent-color: var(--accent); }
-.clear-filters, .filter-apply {
+.clear-filters, .filter-apply, .hierarchy-actions button {
   padding: 0.4rem 0.7rem;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -564,7 +564,38 @@ h1, h2, h3 {
 .clear-filters:hover { border-color: var(--accent); }
 .clear-filters:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 nav { flex-wrap: wrap; }
+
+.hierarchy-actions { margin: 1rem 0; }
+.hierarchy-actions button + button { margin-left: 0.5rem; }
+.hierarchy-tree, .hierarchy-tree ul { list-style: none; padding: 0; }
+.hierarchy-tree ul {
+  margin: 0 0 0.5rem 1rem;
+  padding-left: 1rem;
+  border-left: 1px solid var(--border);
+}
+.hierarchy-tree > li { margin-bottom: 0.75rem; }
+.hierarchy-branch > summary, .hierarchy-leaf {
+  padding: 0.65rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.hierarchy-branch > summary { cursor: pointer; border-radius: 4px; }
+.hierarchy-branch > summary:hover { background: var(--bg-alt); }
+.hierarchy-leaf { padding-left: 1.5rem; }
+.hierarchy-key { margin: 0 0.4rem; white-space: nowrap; }
+.hierarchy-status {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 4px;
+  background: var(--label-bg);
+  color: var(--fg);
+  font-size: 0.8rem;
+}
+.hierarchy-count { margin-left: 0.5rem; color: var(--fg-muted); white-space: nowrap; }
+.hierarchy-empty { margin: 0.5rem 1.5rem; font-size: 0.85rem; }
 @media (max-width: 600px) {
+  .hierarchy-tree ul { margin-left: 0.35rem; padding-left: 0.55rem; }
   nav { gap: 0.75rem; }
   nav .search { margin-left: 0; width: 100%; }
   nav .search input { width: 100%; }
