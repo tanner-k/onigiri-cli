@@ -27,6 +27,14 @@ BEST_COLUMN = -1
 MAX_TERMS = 16
 
 
+def _one_line(snippet: str) -> str:
+    """Collapse a snippet's whitespace runs, line breaks included, to single spaces.
+
+    A body's line breaks would otherwise split one printed result row in two.
+    """
+    return " ".join(snippet.split())
+
+
 @dataclass(frozen=True, slots=True)
 class SearchHit:
     kind: str
@@ -87,7 +95,7 @@ def search(
             params,
         ).fetchall()
         hits += [
-            SearchHit("item", r["ident"], r["title"], r["snip"], float(r["rank"]))
+            SearchHit("item", r["ident"], r["title"], _one_line(r["snip"]), float(r["rank"]))
             for r in rows
         ]
     if want_notes:
@@ -114,7 +122,7 @@ def search(
             params,
         ).fetchall()
         hits += [
-            SearchHit("note", r["ident"], r["title"], r["snip"], float(r["rank"]))
+            SearchHit("note", r["ident"], r["title"], _one_line(r["snip"]), float(r["rank"]))
             for r in rows
         ]
     hits.sort(key=lambda h: h.rank)
