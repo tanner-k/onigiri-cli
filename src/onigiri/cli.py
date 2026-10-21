@@ -1353,14 +1353,16 @@ def _eval_candidates(args: argparse.Namespace) -> int:
     path = config.home() / "onigiri.db"  # unlike db_path(), creates nothing
     found: list[evaluation.Candidate] = []
     if path.is_file():
-        conn = db.connect(path, read_only=True)
+        conn: sqlite3.Connection | None = None
         try:
+            conn = db.connect(path, read_only=True)
             found = evaluation.candidates(conn, project=args.project, limit=args.limit)
         except (KeyError, ValueError, sqlite3.Error) as exc:
             _emit_error(exc, args.json)
             return 2
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
     lines = [
         f"{c.project:<6} {c.calls:>3}×  {c.query}  → {', '.join(c.returned[:5])}" for c in found
     ]
@@ -1375,15 +1377,21 @@ def _eval(args: argparse.Namespace) -> int:
     # Lazy: evaluation imports this module at the top.
     from onigiri import evaluation
 
+    questions_file = pathlib.Path(args.questions)
     try:
+        questions = evaluation.load_questions(questions_file)
+        at = keys.now()
+        # Refuse an existing report now, not after the run it would have recorded.
+        report = evaluation.report_path(at, pathlib.Path(args.report) if args.report else None)
         result = evaluation.run(
-            pathlib.Path(args.snapshot), evaluation.load_questions(pathlib.Path(args.questions))
+            pathlib.Path(args.snapshot), questions,
+            questions_file=str(questions_file.resolve()), at=at,
         )
-        path = evaluation.write_report(result, pathlib.Path(args.report) if args.report else None)
+        path = evaluation.write_report(result, report)
     except (KeyError, ValueError) as exc:
         _emit_error(exc, args.json)
         return 2
-    _emit(_d(result), args.json, str(path))
+    _emit({"report": str(path), **_d(result)}, args.json, str(path))
     return 0
 
 

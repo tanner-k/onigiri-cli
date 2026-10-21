@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_evaluation import _oni, _seed, snapshot
 
-from onigiri import cli, config, db
+from onigiri import cli, config, db, evaluation, keys
 
 QUESTIONS = (
     '[[question]]\nid = "q1"\nproject = "AUTH"\ntext = "session expiry"\n'
@@ -38,6 +39,17 @@ def test_eval_run_writes_report(
     assert "Pass bar: not set (ONI-54)." in text and "- **q2** (A)" in text
 
 
+def test_eval_run_report_header_ties_the_report_to_its_inputs(
+    snapshot: Path, questions: Path, tmp_path: Path
+) -> None:
+    report = tmp_path / "r.md"
+    assert _eval(str(questions), "--snapshot", str(snapshot), "--report", str(report)) == 0
+    header = report.read_text(encoding="utf-8").split("## Summary")[0]
+    assert f"- Questions file: `{questions.resolve()}`" in header
+    assert f"- Snapshot: `{snapshot.resolve()}`" in header
+    assert f"`{hashlib.sha256(snapshot.read_bytes()).hexdigest()}`" in header
+
+
 def test_eval_run_defaults_the_report_into_docs_reports(
     snapshot: Path, questions: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -60,8 +72,34 @@ def test_eval_run_refuses_existing_report(
     capsys.readouterr()
     assert _eval(str(questions), "--snapshot", str(snapshot), "--report", str(report),
                  "--json") == 2
-    assert json.loads(capsys.readouterr().out) == {"error": f"report already exists: {report}"}
+    assert json.loads(capsys.readouterr().out) == {
+        "error": f"report already exists: {report}; pass --report to choose another path"
+    }
     assert report.read_text(encoding="utf-8") == "mine"
+
+
+def test_eval_run_refuses_an_existing_report_before_running(
+    snapshot: Path, questions: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("evaluation.run must not start")
+
+    monkeypatch.setattr(evaluation, "run", never)
+    report = tmp_path / "r.md"
+    report.write_text("mine", encoding="utf-8")
+    assert _eval(str(questions), "--snapshot", str(snapshot), "--report", str(report)) == 2
+    assert "report already exists" in capsys.readouterr().err
+
+    # The default path is checked too, by the date the run would be stamped with.
+    monkeypatch.setattr(keys, "now", lambda: "2026-10-21T09:30:00")
+    work = tmp_path / "work"
+    (work / "docs/reports").mkdir(parents=True)
+    (work / "docs/reports/2026-10-21-recall-eval.md").write_text("mine", encoding="utf-8")
+    monkeypatch.chdir(work)
+    assert _eval(str(questions), "--snapshot", str(snapshot)) == 2
+    err = capsys.readouterr().err
+    assert "report already exists: docs/reports/2026-10-21-recall-eval.md" in err
 
 
 def test_eval_run_missing_snapshot_exit_2(
@@ -94,7 +132,9 @@ def test_eval_run_json(
     assert _eval(str(questions), "--snapshot", str(snapshot), "--report", str(report),
                  "--json") == 0
     out = json.loads(capsys.readouterr().out)
-    assert set(out) == {"snapshot", "questions", "scores", "at", "labels"}
+    assert set(out) == {"report", "snapshot", "questions", "scores", "at", "labels",
+                        "questions_file", "snapshot_sha256"}
+    assert out["report"] == str(report)
     assert out["questions"] == 2 and len(out["scores"]) == 6
     assert out["scores"][0]["method"] == "A" and out["labels"][1]["id"] == "q2"
     assert report.is_file()
@@ -163,6 +203,22 @@ def test_eval_candidates_on_a_store_without_recall_log(
     assert cli.main(["eval", "candidates", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert path.read_bytes() == before
+
+
+def test_eval_candidates_reports_an_unreadable_store_as_exit_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _seed()
+    path = config.home() / "onigiri.db"
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):  # running as root: permissions do not apply
+            pytest.skip("the store is readable despite chmod 0")
+        capsys.readouterr()
+        assert cli.main(["eval", "candidates", "--json"]) == 2
+        assert "unable to open database file" in json.loads(capsys.readouterr().out)["error"]
+    finally:
+        path.chmod(0o644)
 
 
 def test_eval_candidates_unknown_project_and_bad_limit(

@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import io
 import json
 import os
 import sqlite3
-import statistics
 import tempfile
 import tomllib
 from collections import Counter
@@ -29,7 +29,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from onigiri import cli, db, docs, items, keys, memory, query, recall
+from onigiri import cli, config, db, docs, items, keys, memory, query, recall
+
+# The report lives in its own module; callers keep importing it from here.
+from onigiri.evaluation_report import render_report, report_path, write_report  # noqa: F401
 
 METHODS = ("A", "D", "recall")
 #: Row kinds a recall answer is worth following with ``recall --expand``.
@@ -37,14 +40,12 @@ EXPAND_KINDS = ("epic", "story", "note")
 #: Most ``--expand`` calls one recall answer may spend.
 EXPAND_LIMIT = 5
 REQUIRED_TEXT_KEYS = ("id", "project", "text")
-OPTIONAL_KEYS = ("latest", "decision")
+OPTIONAL_KEYS = ("latest", "decision", "source")
 KNOWN_KEYS = frozenset((*REQUIRED_TEXT_KEYS, "expect", *OPTIONAL_KEYS))
 #: How many leading rows count for hit@5 and are listed as ``top``.
 HIT_RANK = 5
 #: Memory states a decision-currency answer must not contain.
 WITHDRAWN = ("superseded", "rejected")
-#: Where ``oni eval run`` writes its report by default, relative to the working directory.
-REPORT_DIR = Path("docs/reports")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +54,9 @@ class Question:
 
     ``expect`` holds item keys or note slugs; any one of them counts as the
     relevant epic, story or note. ``latest`` is the key of the latest relevant
-    work and ``decision`` the slug of the current decision, when they matter.
+    work (an item of any kind, a task included) and ``decision`` the slug of the
+    current decision, when they matter. ``source`` says where the labels came
+    from; it is shown beside a miss and never scored.
     """
 
     id: str
@@ -62,6 +65,7 @@ class Question:
     expect: tuple[str, ...]
     latest: str | None = None
     decision: str | None = None
+    source: str | None = None
 
 
 def _problem(table: dict[str, object]) -> str | None:
@@ -135,6 +139,7 @@ def load_questions(path: Path) -> list[Question]:
                 expect=tuple(table["expect"]),
                 latest=table.get("latest"),
                 decision=table.get("decision"),
+                source=table.get("source"),
             )
         )
     return questions
@@ -155,9 +160,10 @@ class Answer:
     ``commands`` is every argv run, in order; ``rows`` the returned records,
     de-duplicated and in the order the agent met them; ``chars`` the summed
     length of every command's stdout, duplicates included. ``expansions`` is
-    for recall only: the ``--expand`` calls run before an expected ident
-    appeared, ``0`` when none was needed, ``None`` when it never appeared (and
-    for baselines A and D).
+    for recall only: the ``--expand`` calls run up to and including the one
+    that first surfaced an expected ident, ``0`` when none was needed, ``None``
+    when it never appeared (and for baselines A and D). ``first_pass`` is how
+    many leading ``rows`` the method returned before any ``--expand`` call.
     """
 
     method: str
@@ -166,6 +172,22 @@ class Answer:
     rows: tuple[Row, ...]
     chars: int
     expansions: int | None
+    first_pass: int
+
+
+def _require_file(snapshot: Path) -> None:
+    if not snapshot.is_file():
+        raise ValueError(f"snapshot does not exist: {snapshot}")
+
+
+def _sha256(snapshot: Path) -> str:
+    """The hex SHA-256 of the snapshot file, so a report names exactly what it measured."""
+    _require_file(snapshot)
+    try:
+        with snapshot.open("rb") as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError as exc:
+        raise ValueError(f"{snapshot}: {exc.strerror or exc}") from exc
 
 
 @contextmanager
@@ -185,8 +207,7 @@ def snapshot_home(snapshot: Path) -> Iterator[Path]:
     Raises:
         ValueError: ``snapshot`` does not exist or cannot be copied.
     """
-    if not snapshot.is_file():
-        raise ValueError(f"snapshot does not exist: {snapshot}")
+    _require_file(snapshot)
     previous = os.environ.get("ONIGIRI_HOME")
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
@@ -222,16 +243,31 @@ class _Trace:
         """Run one ``oni`` command and return its parsed JSON.
 
         Raises:
-            ValueError: the exit code is not in ``ok``.
+            ValueError: the exit code is not in ``ok``; the message ends with
+                the command's own error.
         """
         code, out = run_cli(argv)
         self.commands.append(tuple(argv))
         self.chars += len(out)
         if code not in ok:
+            reason = _failure(out)
             raise ValueError(
                 f"{self.method} {self.question}: `oni {' '.join(argv)}` exited {code}"
+                + (f": {reason}" if reason else "")
             )
         return json.loads(out)
+
+
+def _failure(out: str) -> str:
+    """The ``error`` of a ``{"error": ...}`` stdout, else its last line."""
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and "error" in parsed:
+        return str(parsed["error"])
+    lines = out.strip().splitlines()
+    return lines[-1] if lines else ""
 
 
 def _row(conn: sqlite3.Connection, ident: str, kind: str) -> Row:
@@ -280,25 +316,45 @@ def _method_d(conn: sqlite3.Connection, trace: _Trace, q: Question) -> list[Row]
 
 def _method_recall(
     conn: sqlite3.Connection, trace: _Trace, q: Question
-) -> tuple[list[Row], int | None]:
-    """``oni recall``, the live memories, and ``--expand`` until an expected ident shows."""
+) -> tuple[list[Row], int | None, int]:
+    """``oni recall``, the live memories, and ``--expand`` until the labels show.
+
+    Expansion follows the first ``EXPAND_LIMIT`` epic, story or note rows and
+    stops once an ``expect`` ident and, when labeled, the ``latest`` ident are
+    among the rows. Returns the rows, the expansions used to reach an ``expect``
+    ident, and how many rows came before any expansion.
+    """
     result = trace.run(["recall", q.text, "--project", q.project, "--json"])
     rows = [Row(r["ident"], r["kind"]) for r in (*result["hits"], *result["recent"])]
     if result["live_memories"] > 0:
         listing = trace.run(["memory", "ls", "--project", q.project, "--state", "live", "--json"])
         rows += [Row(m["slug"], "note") for m in listing["memories"]]
+    first_pass = len(dict.fromkeys(rows))
 
-    expected = set(q.expect)
-    if any(r.ident in expected for r in rows):
-        return rows, 0
+    def has(*idents: str) -> bool:
+        return any(r.ident in idents for r in rows)
+
+    expansions = 0 if has(*q.expect) else None
     targets = [r for r in dict.fromkeys(rows) if r.kind in EXPAND_KINDS][:EXPAND_LIMIT]
     for count, target in enumerate(targets, start=1):
+        if expansions is not None and (q.latest is None or has(q.latest)):
+            break
         expansion = trace.run(["recall", "--expand", target.ident, "--json"])
-        found = [Row(n["ident"], n["kind"]) for n in expansion["neighbors"]]
-        rows += found
-        if any(r.ident in expected for r in found):
-            return rows, count
-    return rows, None
+        rows += [Row(n["ident"], n["kind"]) for n in expansion["neighbors"]]
+        if expansions is None and has(*q.expect):
+            expansions = count
+    return rows, expansions, first_pass
+
+
+def _require_snapshot_copy(conn: sqlite3.Connection) -> None:
+    """Refuse a connection that is not the copy ``ONIGIRI_HOME`` names.
+
+    ``oni`` commands run in-process against ``ONIGIRI_HOME`` and log into it, so
+    a mismatch would write to whatever store that names.
+    """
+    main = next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
+    if not main or Path(main).resolve() != (config.home() / "onigiri.db").resolve():
+        raise ValueError("answer() must run inside snapshot_home on the snapshot copy")
 
 
 def answer(conn: sqlite3.Connection, method: str, question: Question) -> Answer:
@@ -317,26 +373,31 @@ def answer(conn: sqlite3.Connection, method: str, question: Question) -> Answer:
         The commands run, the de-duplicated rows and the output size.
 
     Raises:
-        ValueError: ``method`` is unknown, or a command exits non-zero (except
-            ``next`` with nothing actionable).
+        ValueError: ``method`` is unknown, ``conn`` is not the copy
+            ``ONIGIRI_HOME`` names, or a command exits non-zero (except ``next``
+            with nothing actionable).
     """
+    _require_snapshot_copy(conn)
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r}")
     trace = _Trace(method, question.id)
     expansions: int | None = None
+    first_pass: int | None = None
     if method == "A":
         rows = _method_a(conn, trace, question)
     elif method == "D":
         rows = _method_d(conn, trace, question)
     else:
-        rows, expansions = _method_recall(conn, trace, question)
+        rows, expansions, first_pass = _method_recall(conn, trace, question)
+    unique = tuple(dict.fromkeys(rows))
     return Answer(
         method=method,
         question=question.id,
         commands=tuple(trace.commands),
-        rows=tuple(dict.fromkeys(rows)),
+        rows=unique,
         chars=trace.chars,
         expansions=expansions,
+        first_pass=len(unique) if first_pass is None else first_pass,
     )
 
 
@@ -344,65 +405,54 @@ def answer(conn: sqlite3.Connection, method: str, question: Question) -> Answer:
 class Score:
     """One answer scored on the candidate metrics (none of them is a pass bar).
 
-    ``hit_at_5`` is whether an expected ident is in the first 5 rows and
-    ``found`` whether it is anywhere in them. ``latest`` and ``decision_current``
-    are None when the question has no such label. ``unrelated_rate`` is the share
-    of rows from another project. ``top`` is the first 5 row idents, for listing
-    misses.
+    ``rank`` is the 1-based position of the first expected ident among the rows
+    the method returned before any ``--expand`` call (None if it was not among
+    them) and ``hit_at_5`` whether that is within the first 5. ``found`` is
+    whether an expected ident is anywhere in the rows, expansions included.
+    ``latest`` and ``decision_current`` are None when the question has no such
+    label. ``unrelated_rate`` is the share of rows from another project. ``top``
+    is the first 5 first-pass row idents, for listing misses, and ``withdrawn``
+    the superseded or rejected memories of the project among the rows (only
+    looked for when the question labels a decision).
     """
 
     question: str
     method: str
     hit_at_5: bool
     found: bool
+    rank: int | None
     latest: bool | None
     decision_current: bool | None
     unrelated_rate: float
     chars: int
     expansions: int | None
     top: tuple[str, ...]
+    withdrawn: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class Run:
-    """Every score from one run, with the questions behind them (``labels``)."""
+    """Every score from one run, with the questions and inputs behind them.
+
+    ``labels`` are the questions, ``questions_file`` the file they came from and
+    ``snapshot_sha256`` the digest of the snapshot file, taken before it was copied.
+    """
 
     snapshot: str
     questions: int
     scores: tuple[Score, ...]
     at: str
     labels: tuple[Question, ...]
+    questions_file: str
+    snapshot_sha256: str
 
 
-def check_labels(conn: sqlite3.Connection, questions: list[Question]) -> None:
-    """Check that every project and label a question names exists in the snapshot.
-
-    Args:
-        conn: A connection to the snapshot copy.
-        questions: The questions to check.
-
-    Raises:
-        KeyError: a question's project does not exist.
-        ValueError: a project is not a project, an ``expect``, ``latest`` or
-            ``decision`` ident is neither an item key nor a note slug, or a
-            ``decision`` has no memory.
-    """
-    for q in questions:
-        query.require_project(conn, q.project)
-        named = (*q.expect, *(i for i in (q.latest, q.decision) if i is not None))
-        for ident in named:
-            if items.get_item(conn, ident) is None and docs.get_note(conn, ident) is None:
-                raise ValueError(f"question {q.id!r}: {ident!r} is not in the snapshot")
-        if q.decision is not None and memory.get(conn, q.decision) is None:
-            raise ValueError(f"question {q.id!r}: {q.decision!r} is not a decision memory")
-
-
-def _withdrawn(conn: sqlite3.Connection, row: Row) -> bool:
-    """Whether ``row`` is a memory note that was superseded or rejected."""
+def _withdrawn(conn: sqlite3.Connection, row: Row, project: str) -> bool:
+    """Whether ``row`` is a superseded or rejected memory note of ``project``."""
     if row.kind != "note":
         return False
     found = memory.get(conn, row.ident)
-    return found is not None and found.state in WITHDRAWN
+    return found is not None and found.state in WITHDRAWN and _in_project(conn, row, project)
 
 
 def _in_project(conn: sqlite3.Connection, row: Row, project: str) -> bool:
@@ -412,6 +462,37 @@ def _in_project(conn: sqlite3.Connection, row: Row, project: str) -> bool:
         return note is not None and query.related_to_project(conn, "note", note.id, project)
     item = items.get_item(conn, row.ident)
     return item is not None and item.path.split("/")[0] == project
+
+
+def check_labels(conn: sqlite3.Connection, questions: list[Question]) -> None:
+    """Check that every project and label a question names can be reached.
+
+    Args:
+        conn: A connection to the snapshot copy.
+        questions: The questions to check.
+
+    Raises:
+        KeyError: a question's project does not exist.
+        ValueError: a project is not a project, an ``expect``, ``latest`` or
+            ``decision`` ident is neither an item key nor a note slug or is not
+            in the question's project, or a ``decision`` is not a current memory.
+    """
+    for q in questions:
+        query.require_project(conn, q.project)
+        named = (*q.expect, *(i for i in (q.latest, q.decision) if i is not None))
+        for ident in named:
+            item = items.get_item(conn, ident)
+            if item is None and docs.get_note(conn, ident) is None:
+                raise ValueError(f"question {q.id!r}: {ident!r} is not in the snapshot")
+            row = Row(ident, "note" if item is None else item.kind)
+            if not _in_project(conn, row, q.project):
+                raise ValueError(f"question {q.id!r}: {ident!r} is not in project {q.project}")
+        if q.decision is not None:
+            found = memory.get(conn, q.decision)
+            if found is None:
+                raise ValueError(f"question {q.id!r}: {q.decision!r} is not a decision memory")
+            if found.state != "current":
+                raise ValueError(f"question {q.id!r}: {q.decision!r} is not a current decision")
 
 
 def _unrelated_rate(conn: sqlite3.Connection, rows: tuple[Row, ...], project: str) -> float:
@@ -431,36 +512,59 @@ def score(conn: sqlite3.Connection, question: Question, answer: Answer) -> Score
         answer: What a method returned for it.
 
     Returns:
-        The score. ``decision_current`` needs the labeled decision among the
-        rows and no memory note that is superseded or rejected.
+        The score. ``hit_at_5`` and ``rank`` look only at the rows before any
+        ``--expand`` call. ``decision_current`` needs the labeled decision among
+        the rows and no superseded or rejected memory of the question's project.
     """
     idents = [row.ident for row in answer.rows]
     expected = set(question.expect)
+    first_pass = idents[: answer.first_pass]
+    rank = next((n for n, ident in enumerate(first_pass, start=1) if ident in expected), None)
+    withdrawn: tuple[str, ...] = ()
     decision = None
     if question.decision is not None:
-        decision = question.decision in idents and not any(
-            _withdrawn(conn, row) for row in answer.rows
+        withdrawn = tuple(
+            row.ident for row in answer.rows if _withdrawn(conn, row, question.project)
         )
+        decision = question.decision in idents and not withdrawn
     return Score(
         question=question.id,
         method=answer.method,
-        hit_at_5=any(ident in expected for ident in idents[:HIT_RANK]),
+        hit_at_5=rank is not None and rank <= HIT_RANK,
         found=any(ident in expected for ident in idents),
+        rank=rank,
         latest=None if question.latest is None else question.latest in idents,
         decision_current=decision,
         unrelated_rate=_unrelated_rate(conn, answer.rows, question.project),
         chars=answer.chars,
         expansions=answer.expansions,
-        top=tuple(idents[:HIT_RANK]),
+        top=tuple(first_pass[:HIT_RANK]),
+        withdrawn=withdrawn,
     )
 
 
-def run(snapshot: Path, questions: list[Question], *, at: str | None = None) -> Run:
+def _open_copy(path: Path, snapshot: Path) -> sqlite3.Connection:
+    """Open the copy and bring it to the current schema, as ``oni`` would on first use."""
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = db.connect(path)
+        db.init_schema(conn)
+    except (RuntimeError, sqlite3.Error) as exc:
+        if conn is not None:
+            conn.close()
+        raise ValueError(f"snapshot {snapshot}: {exc}") from exc
+    return conn
+
+
+def run(
+    snapshot: Path, questions: list[Question], *, questions_file: str = "", at: str | None = None
+) -> Run:
     """Answer and score every question with every method on a copy of ``snapshot``.
 
     Args:
         snapshot: A store file made with ``oni backup``; it is never written.
         questions: The labeled questions.
+        questions_file: The file they were read from, recorded for the report.
         at: The run time, ``YYYY-MM-DDTHH:MM:SS``; default now.
 
     Returns:
@@ -468,11 +572,12 @@ def run(snapshot: Path, questions: list[Question], *, at: str | None = None) -> 
 
     Raises:
         KeyError: a question's project does not exist.
-        ValueError: ``snapshot`` does not exist, a label is not in it, or a
-            command a method runs fails.
+        ValueError: ``snapshot`` does not exist or cannot be opened as a current
+            store, a label is not in it, or a command a method runs fails.
     """
+    digest = _sha256(snapshot)
     with snapshot_home(snapshot) as home:
-        conn = db.connect(home / "onigiri.db")
+        conn = _open_copy(home / "onigiri.db", snapshot)
         try:
             check_labels(conn, questions)
             scores = tuple(
@@ -481,139 +586,14 @@ def run(snapshot: Path, questions: list[Question], *, at: str | None = None) -> 
         finally:
             conn.close()
     return Run(
-        snapshot=str(snapshot),
+        snapshot=str(snapshot.resolve()),
         questions=len(questions),
         scores=scores,
         at=keys.now() if at is None else at,
         labels=tuple(questions),
+        questions_file=questions_file,
+        snapshot_sha256=digest,
     )
-
-
-def _percent(values: list[float]) -> str:
-    """The mean of ``values`` as a whole percent; ``–`` when there are none."""
-    return f"{int(100 * sum(values) / len(values) + 0.5)}%" if values else "–"
-
-
-def _idents(idents: tuple[str, ...]) -> str:
-    return ", ".join(f"`{ident}`" for ident in idents) or "–"
-
-
-def _summary_row(method: str, scores: list[Score]) -> str:
-    chars = [s.chars for s in scores]
-    cells = [
-        method,
-        _percent([float(s.hit_at_5) for s in scores]),
-        _percent([float(s.found) for s in scores]),
-        _percent([float(s.latest) for s in scores if s.latest is not None]),
-        _percent([float(s.decision_current) for s in scores if s.decision_current is not None]),
-        _percent([s.unrelated_rate for s in scores]),
-        str(int(statistics.median(chars) + 0.5)),
-        str(max(chars)),
-    ]
-    if method == "recall":
-        spent = Counter(s.expansions for s in scores)
-        cells.append(" · ".join(
-            [*(f"{n}: {spent[n]}" for n in range(EXPAND_LIMIT + 1)), f"miss: {spent[None]}"]
-        ))
-    else:
-        cells.append("–")
-    return "| " + " | ".join(cells) + " |"
-
-
-def _summary(result: Run) -> list[str]:
-    rows = [
-        _summary_row(method, [s for s in result.scores if s.method == method])
-        for method in METHODS
-        if any(s.method == method for s in result.scores)
-    ]
-    return [
-        "## Summary",
-        "",
-        "| Method | hit@5 | Found | Latest | Decision current | Unrelated (mean) "
-        "| Chars (median) | Chars (max) | Expansions |",
-        "|---|---|---|---|---|---|---|---|---|",
-        *rows,
-    ]
-
-
-def _per_question(result: Run) -> list[str]:
-    rows = [
-        f"| {s.question} | {s.method} | {'✓' if s.hit_at_5 else '✗'} | {s.chars} "
-        f"| {_idents(s.top)} |"
-        for s in result.scores
-    ]
-    return ["## Questions", "", "| Question | Method | hit@5 | Chars | Top 5 |",
-            "|---|---|---|---|---|", *rows]
-
-
-def _misses(result: Run) -> list[str]:
-    asked = {q.id: q for q in result.labels}
-    entries: list[str] = []
-    for s in result.scores:
-        failed = [
-            name
-            for name, ok in (("hit@5", s.hit_at_5), ("latest", s.latest),
-                             ("decision", s.decision_current))
-            if ok is False
-        ]
-        if not failed:
-            continue
-        q = asked[s.question]
-        wanted = [f"any of {_idents(q.expect)}"]
-        if q.latest is not None:
-            wanted.append(f"latest `{q.latest}`")
-        if q.decision is not None:
-            wanted.append(f"decision `{q.decision}`")
-        entries += [
-            f"- **{s.question}** ({s.method}): {' '.join(q.text.split())}",
-            f"  - missed: {', '.join(failed)}",
-            f"  - expected: {'; '.join(wanted)}",
-            f"  - top 5: {_idents(s.top)}",
-        ]
-    return ["## Misses", "", *(entries or ["No misses."])]
-
-
-def render_report(result: Run) -> str:
-    """The Markdown report: header, summary, every question, and every miss.
-
-    A pure function of ``result``. It never grades a method; the pass bar is the
-    developer's (ONI-54).
-    """
-    header = [
-        "# Recall evaluation",
-        "",
-        f"- Snapshot: `{result.snapshot}`",
-        f"- Run at: {result.at}",
-        f"- Questions: {result.questions}",
-        "",
-        "Pass bar: not set (ONI-54).",
-    ]
-    sections = [header, _summary(result), _per_question(result), _misses(result)]
-    return "\n\n".join("\n".join(section) for section in sections) + "\n"
-
-
-def write_report(result: Run, path: Path | None = None) -> Path:
-    """Write the report to ``path``, or ``docs/reports/<run date>-recall-eval.md``.
-
-    Args:
-        result: The run to report.
-        path: Where to write it; missing parent directories are created.
-
-    Returns:
-        The path written.
-
-    Raises:
-        ValueError: the file already exists or cannot be written.
-    """
-    path = path or REPORT_DIR / f"{result.at[:10]}-recall-eval.md"
-    if path.exists():
-        raise ValueError(f"report already exists: {path}")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(render_report(result), encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"{path}: {exc.strerror or exc}") from exc
-    return path
 
 
 #: Most candidate questions ``candidates`` may be asked for.
