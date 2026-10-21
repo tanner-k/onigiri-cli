@@ -4,8 +4,8 @@ Four scheduled jobs, all optional, all local.
 
 | Agent | Schedule | Command |
 |---|---|---|
-| `morning-brief` | weekdays 07:00 | `oni brief --push` |
-| `evening-digest` | weekdays 18:00 | `oni digest --push` |
+| `morning-brief` | weekdays 07:00 | `oni brief --publish --push` |
+| `evening-digest` | weekdays 18:00 | `oni digest --publish --push` |
 | `markdown-export` | nightly 23:30 | `oni export --md --commit` |
 | `calendar` | always up | `oni serve-ics` |
 
@@ -33,10 +33,10 @@ port = 8765
 
 ## Notifications
 
-`oni brief` and `oni digest` write a `note` row **before** they push. A dead
-ntfy server costs you a phone alert and never a record — the notification
-service is not the system of record, so `oni search` still finds every brief you
-have ever generated.
+`oni brief` and `oni digest` only render a summary. Add `--publish` to save it
+as a note; `--push` then optionally sends that saved note to ntfy. A dead ntfy
+server costs you a phone alert and never a record — the notification service is
+not the system of record, so `oni search` still finds every published brief.
 
 ntfy topics are unauthenticated: anyone who knows the topic can read it. Use a
 long random name, or self-host. The default sends `Cache: no`, which turns off
@@ -68,7 +68,7 @@ A quick way to tell retention is working, against your own server:
 curl -s "http://127.0.0.1:8090/<your-topic>/json?poll=1"
 ```
 
-An empty result after a successful `oni brief --push` means `Cache: no` is still
+An empty result after a successful `oni brief --publish --push` means `Cache: no` is still
 in play — set `cache = true`.
 
 ### Reaching your own server from the same machine
@@ -76,7 +76,7 @@ in play — set `cache = true`.
 Point `[ntfy].server` at `http://127.0.0.1:<port>`, not the LAN address, when
 Onigiri and ntfy run on the same Mac. macOS 26 gates local-network access per
 executable and *silently blackholes* connections rather than refusing them, so a
-LAN address makes `oni brief --push` fail with an opaque `URLError: timed out`
+LAN address makes `oni brief --publish --push` fail with an opaque `URLError: timed out`
 while `curl` from the same shell succeeds. Loopback is not subject to that gate.
 Your phone still uses the LAN address, via the server's own `base-url`.
 
@@ -101,7 +101,7 @@ The consequence is that **the calendar is Mac-only. Your iPhone cannot see it.**
 An iCloud subscription would sync to the phone but cannot reach loopback; a
 direct subscription on the phone would need this Mac reachable over the LAN,
 which `serve` refuses. That is the design working as intended, not a gap — for
-awareness away from the desk, use `oni brief --push`, which goes to your phone
+awareness away from the desk, use `oni brief --publish --push`, which goes to your phone
 over ntfy.
 
 Set the refresh to 5 minutes. Subscribed calendars are read-only in Calendar.app,
@@ -156,3 +156,65 @@ non-repo `DIR` still errors, telling you to `git init` it yourself or drop
 It will never be a repo Onigiri manages: exporting into a registered repo is
 refused outright. Repo to planner is a name; planner to repo is nothing
 (see [testing.md](testing.md) §6).
+
+## Release activation (after developer review)
+
+This worktree/branch is a **review candidate**, not the running copy. The
+user's installed default `oni` is a separate executable (`oni doctor --json`
+prints both `invocation.path` and `executable.path` so you can tell which one
+ran), and the live database stays at its current schema until a developer
+deliberately approves activation. Do not treat an ordinary read against the
+live store as harmless "just in case" while a schema migration is pending —
+reads against the wrong copy still report the wrong state.
+
+Steps to run only after developer sign-off, in order. Every command names the
+reviewed executable (`ONI`) and the store (`ONIGIRI_HOME`) explicitly; never
+rely on whichever `oni` is first on `PATH`. Backup and `doctor` do **not**
+migrate. The first ordinary command (any one that is not `backup`, `doctor`, or
+a read-only summary such as `context`/`history`/`exceptions`/`rollup`/unpublished
+`brief`/`digest`) runs the migration, so step 4 is the deliberate one.
+
+```bash activation
+# Set first (plain or exported): ONI=/path/to/reviewed/bin/oni
+#   ONIGIRI_HOME=/path/to/store   ARCHIVE=/new/path/pre.db
+set -euo pipefail
+for v in ONI ONIGIRI_HOME ARCHIVE; do
+  [ -n "${!v:-}" ] || { echo "$v must be set and nonempty" >&2; exit 1; }
+done
+export ONIGIRI_HOME   # every oni call below uses this store, never the default
+schema() { "$ONI" doctor --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["store"]["schema_version"])'; }
+# 1. Precondition: the store is still schema 1 (stop here if not).
+[ "$(schema)" = 1 ] || { echo "expected schema 1, found $(schema)" >&2; exit 1; }
+# 2. Back up to a NEW path (refuses to overwrite; does not migrate).
+"$ONI" backup "$ARCHIVE" --json
+# 3. (Stop any running `oni serve` / `oni serve-ics` before this point.)
+# 4. Migrate: first ordinary command upgrades the store in one transaction per step.
+"$ONI" ls --kind project --json > /dev/null
+# 5. Verify: the store must now be schema 3 (the backup is untouched, still schema 1).
+[ "$(schema)" = 3 ] || { echo "migration failed: schema is $(schema)" >&2; exit 1; }
+```
+
+| Step | Why |
+|---|---|
+| 1. Precondition | A wrong or already-upgraded store aborts before anything changes. |
+| 2. Back up | New destination only; reports validated key/link/evidence/event counts. |
+| 3. Stop old servers | A running server holds the old store open during migration. |
+| 4. Migrate | The only step that changes the schema; each upgrade step (1→2, 2→3) commits separately and rolls back on its own failure, so a failure exits non-zero leaving the store at schema 1 or 2 (never partial within a step). Do not retry blindly: see Rollback. |
+| 5. Verify | `schema_version` 3 confirms the migration; the backup stays schema 1 for rollback. |
+| 6. Serve | `ONIGIRI_HOME=... "$ONI" serve` and check the release's board/table view. Install the reviewed build consistently first (same executable in shell, launchd plists, server); `doctor` flags a mismatch via `matches_invocation`. |
+
+**Rollback**: if step 4 fails, or step 5 reports a schema other than 3, stop. Restore from the step-2 backup into a *fresh* path — never
+overwrite the original live database file in place — so the pre-activation
+original is always still on disk to fall back to.
+
+**Evidence**: measured pilot results for this workflow are in
+[docs/reports/2026-09-20-oni-32-acceptance-pilot.md](reports/2026-09-20-oni-32-acceptance-pilot.md),
+which used only an isolated preview store, never the live one. Its packet
+reads were against a **known key** (`ONI-32`), not discovery/search, and its
+byte/time figures are a **current, single-run capture** — compare against the
+**historical** (unmeasured-time) baseline in
+[docs/reports/2026-09-19-agent-workflow-baseline.md](reports/2026-09-19-agent-workflow-baseline.md)
+only as different capture states, not a controlled speed comparison. The
+pilot's fresh-model first-pass rate was **2 of 3** (one worker initially
+called present fields absent and needed a prompted correction) — report that
+count as-is, not as 2/2.

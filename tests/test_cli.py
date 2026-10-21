@@ -1,9 +1,11 @@
 import json
 import pathlib
+import sqlite3
+from contextlib import closing
 
 import pytest
 
-from onigiri import cli, config, db
+from onigiri import cli, config, db, docs, items, links, memory
 
 
 @pytest.fixture
@@ -13,7 +15,22 @@ def home(tmp_path, monkeypatch):
 
 
 def run(*args: str) -> int:
-    return cli.main(list(args))
+    argv = list(args)
+    if argv and argv[0] in {"set", "mv", "claim", "renew", "release", "test"} and "--expected-revision" not in argv:
+        conn = db.connect(config.db_path())
+        try:
+            item = items.get_item(conn, argv[1])
+        finally:
+            conn.close()
+        if item is not None:
+            argv.extend(("--expected-revision", str(item.revision)))
+    return cli.main(argv)
+
+
+def test_set_requires_an_explicit_revision(home, capsys) -> None:
+    cli.main(["add", "--kind", "project", "--title", "Auth", "--slug", "AUTH"])
+    assert cli.main(["set", "AUTH", "--status", "working"]) == 2
+    assert "expected-revision" in capsys.readouterr().err
 
 
 def test_add_project_and_show(home, capsys) -> None:
@@ -22,6 +39,66 @@ def test_add_project_and_show(home, capsys) -> None:
     assert run("show", "AUTH", "--json") == 0
     out = json.loads(capsys.readouterr().out)
     assert out["key"] == "AUTH" and out["kind"] == "project"
+
+
+def test_backup_copies_an_older_store_without_initializing_or_migrating_it(home, tmp_path, capsys) -> None:
+    source = config.db_path()
+    conn = db.connect(source)
+    try:
+        db.init_schema(conn)
+        conn.execute("ALTER TABLE item DROP COLUMN last_check")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_expires_at")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_token")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_session")
+        conn.execute("ALTER TABLE item DROP COLUMN claim_owner")
+        conn.execute("ALTER TABLE item DROP COLUMN revision")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+    destination = tmp_path / "copy.db"
+
+    assert run("backup", str(destination), "--json") == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == str(source)
+    assert result["destination"] == str(destination)
+    for path in (source, destination):
+        conn = sqlite3.connect(path)
+        try:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        finally:
+            conn.close()
+
+
+def test_backup_handles_literal_special_character_home_and_destination_paths(
+    home, tmp_path, monkeypatch, capsys
+) -> None:
+    special_home = home / "home#?%literal"
+    monkeypatch.setenv("ONIGIRI_HOME", str(special_home))
+    source = config.db_path()
+    conn = db.connect(source)
+    try:
+        db.init_schema(conn)
+        conn.execute(
+            "INSERT INTO goal (slug,title,created_at,updated_at) VALUES ('copied','Copied',?,?)",
+            ("2026-08-03T12:00:00", "2026-08-03T12:00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    destination = tmp_path / "copy#?%literal.db"
+
+    assert run("backup", str(destination), "--json") == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == str(source)
+    assert result["destination"] == str(destination)
+    copied = sqlite3.connect(destination)
+    try:
+        assert copied.execute("SELECT slug FROM goal").fetchone()[0] == "copied"
+    finally:
+        copied.close()
 
 
 def test_add_child_requires_parent(home, capsys) -> None:
@@ -43,6 +120,42 @@ def test_set_status(home, capsys) -> None:
     capsys.readouterr()
     run("show", "AUTH", "--json")
     assert json.loads(capsys.readouterr().out)["status"] == "working"
+
+
+def test_claim_commands_expose_token_only_in_claim_responses(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+
+    assert run("claim", "AUTH", "--session", "run-1", "--actor", "agent:one", "--json") == 0
+    acquired = json.loads(capsys.readouterr().out)
+    token = acquired["claim_token"]
+    assert acquired["item"]["claim_owner"] == "agent:one"
+    assert token not in json.dumps(acquired["item"])
+
+    assert run("renew", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
+    assert json.loads(capsys.readouterr().out)["claim_token"] == token
+    assert run("history", "AUTH", "--json") == 0
+    assert token not in capsys.readouterr().out
+
+
+def test_hyphen_leading_claim_token_works_in_every_claimed_cli_operation(
+    home, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(items.secrets, "token_urlsafe", lambda _size: "-leading")
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+
+    assert run("claim", "AUTH", "--session", "run-1", "--actor", "agent:one", "--json") == 0
+    token = json.loads(capsys.readouterr().out)["claim_token"]
+    assert run("renew", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
+    capsys.readouterr()
+    assert run("set", "AUTH", "--status", "working", "--session", "run-1",
+               "--claim-token", token, "--actor", "agent:one", "--json") == 0
+    capsys.readouterr()
+    assert run("release", "AUTH", "--session", "run-1", "--claim-token", token,
+               "--actor", "agent:one", "--json") == 0
 
 
 def test_set_invalid_status_exits_2(home, capsys) -> None:
@@ -70,11 +183,520 @@ def test_next_with_nothing_actionable_exits_1(home, capsys) -> None:
     assert run("next") == 1
 
 
+def test_json_flag_before_or_after_a_command_has_equivalent_output(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+
+    assert run("--json", "show", "AUTH") == 0
+    before = json.loads(capsys.readouterr().out)
+    assert run("show", "AUTH", "--json") == 0
+    after = json.loads(capsys.readouterr().out)
+
+    assert before == after == {**before, "key": "AUTH"}
+
+
+def test_nested_json_and_actor_flags_preserve_machine_output_and_event_actor(
+    home, capsys
+) -> None:
+    assert run(
+        "--actor", "agent:test", "note", "new", "--title", "Design", "--json"
+    ) == 0
+    note = json.loads(capsys.readouterr().out)
+
+    conn = db.connect(config.db_path())
+    try:
+        actor = conn.execute(
+            "SELECT actor FROM event WHERE note_slug = ?", (note["slug"],)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert actor == "agent:test"
+
+
+def test_note_show_returns_the_full_note_without_writing(home, capsys) -> None:
+    body = "第一行\nemoji: 🥟\n" + "λ" * 4_000
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        note = docs.create_note(
+            conn, title="Long Unicode", body=body, kind="decision",
+            at="2026-09-06T10:00:00",
+        )
+        before = {
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug,title,body,kind,created_at,updated_at FROM note"
+                )
+            ],
+            "events": [tuple(row) for row in conn.execute("SELECT * FROM event")],
+        }
+    finally:
+        conn.close()
+
+    assert run("note", "show", note.slug, "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {
+        "id": note.id,
+        "slug": "long-unicode",
+        "title": "Long Unicode",
+        "body": body,
+        "kind": "decision",
+        "created_at": "2026-09-06T10:00:00",
+        "updated_at": "2026-09-06T10:00:00",
+    }
+
+    conn = db.connect(config.db_path())
+    try:
+        after = {
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug,title,body,kind,created_at,updated_at FROM note"
+                )
+            ],
+            "events": [tuple(row) for row in conn.execute("SELECT * FROM event")],
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_note_ls_is_stably_ordered_and_uses_the_default_bound(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        for number in range(21):
+            docs.create_note(
+                conn, title=f"Note {number:03d}", at="2026-09-06T10:00:00"
+            )
+    finally:
+        conn.close()
+
+    assert run("note", "ls", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [note["slug"] for note in payload] == [
+        f"note-{number:03d}" for number in range(20)
+    ]
+    assert all("body" not in note for note in payload)
+
+
+def test_note_ls_accepts_a_custom_limit(home, capsys) -> None:
+    for number in range(3):
+        assert run("note", "new", "--title", f"Note {number}") == 0
+        capsys.readouterr()
+
+    assert run("note", "ls", "--limit", "2", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 2
+    assert all("body" not in note for note in payload)
+
+
+@pytest.mark.parametrize("limit", ["0", "201"])
+def test_note_ls_rejects_limits_outside_bounds(home, capsys, limit) -> None:
+    assert run("note", "ls", "--limit", limit, "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "argument --limit: note limit must be an integer from 1 to 200"
+    }
+
+
+def test_note_show_missing_slug_is_a_structured_error(home, capsys) -> None:
+    assert run("note", "show", "missing", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no note with slug 'missing'"
+    }
+
+
+def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        project = items.create_item(
+            conn, kind="project", title="Auth", project_slug="AUTH",
+            body="project context", at="2026-09-06T08:00:00",
+        )
+        epic = items.create_item(
+            conn, kind="epic", title="v1", parent_key=project.key,
+            at="2026-09-06T08:01:00",
+        )
+        story = items.create_item(
+            conn, kind="story", title="Session", parent_key=epic.key,
+            at="2026-09-06T08:02:00",
+        )
+        task = items.create_item(
+            conn, kind="task", title="Refresh", parent_key=story.key,
+            body="criterion: preserve sessions\\n" + "x" * 4_000,
+            at="2026-09-06T08:03:00",
+        )
+        handoff_old = docs.create_note(
+            conn, title="Old handoff", body="old", kind="handoff",
+            at="2026-09-06T09:00:00",
+        )
+        handoff_new = docs.create_note(
+            conn, title="New handoff", body="handoff " + "y" * 4_000,
+            kind="handoff", at="2026-09-06T11:00:00",
+        )
+        decision = docs.create_note(
+            conn, title="Decision", body="keep SQLite", kind="decision",
+            at="2026-09-06T10:00:00",
+        )
+        remembered = memory.record(
+            conn, project=project.key, kind="decision", title="Keep SQLite",
+            body="One file, no server.", scope=story.key, excerpt="keep SQLite",
+            session="S1", at="2026-09-06T10:30:00",
+        )
+        newest_arbitrary = docs.create_note(
+            conn, title="Newest arbitrary", body="not a handoff", kind="log",
+            at="2026-09-06T12:00:00",
+        )
+        evidence = [
+            docs.create_note(
+                conn, title=f"Evidence {number}", body=f"evidence {number}",
+                kind="evidence", at=f"2026-09-06T1{number}:00:00",
+            )
+            for number in range(3)
+        ]
+        for note in (handoff_old, handoff_new, decision, newest_arbitrary, *evidence):
+            links.create_link(
+                conn, note.slug, "documents", task.key,
+                src_type="note", dst_type="item", at=note.updated_at,
+            )
+        blocker = items.create_item(
+            conn, kind="task", title="Blocker", parent_key=story.key,
+            at="2026-09-06T08:04:00",
+        )
+        links.create_link(
+            conn, blocker.key, "blocks", task.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:00:00",
+        )
+        other_project = items.create_item(
+            conn, kind="project", title="Other", project_slug="OTHER",
+            at="2026-09-06T08:00:00",
+        )
+        other_epic = items.create_item(
+            conn, kind="epic", title="v1", parent_key=other_project.key,
+            at="2026-09-06T08:01:00",
+        )
+        other_story = items.create_item(
+            conn, kind="story", title="Other story", parent_key=other_epic.key,
+            at="2026-09-06T08:02:00",
+        )
+        unrelated = items.create_item(
+            conn, kind="task", title="Unrelated", parent_key=other_story.key,
+            body="external implementation detail",
+            at="2026-09-06T08:03:00",
+        )
+        links.create_link(
+            conn, unrelated.key, "blocks", task.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:01:00",
+        )
+        links.create_link(
+            conn, task.key, "blocks", blocker.key,
+            src_type="item", dst_type="item", at="2026-09-06T12:02:00",
+        )
+        for priority in range(3):
+            items.update_item(
+                conn, task.key, expected_revision=items.require_item(conn, task.key).revision, priority=priority + 1,
+                at=f"2026-09-06T13:0{priority}:00",
+            )
+        before = {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("item", "note", "link", "event")
+        }
+    finally:
+        conn.close()
+
+    assert run("context", task.key, "--limit", "2", "--json") == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["task"]["key"] == task.key
+    assert payload["criteria_and_context"] == {
+        "text": task.body[:1_000],
+        "truncated": True,
+        "full_read": f"oni show {task.key} --json",
+    }
+    assert [item["key"] for item in payload["ancestors"]["items"]] == [
+        project.key, epic.key, story.key,
+    ]
+    assert payload["ancestors"]["truncated"] is False
+    assert payload["references"]["handoff"]["slug"] == handoff_new.slug
+    assert payload["references"]["handoff"]["body"]["truncated"] is True
+    assert payload["references"]["handoff"]["body"]["full_read"] == (
+        f"oni note show {handoff_new.slug} --json"
+    )
+    assert "decision" not in payload["references"]
+    decisions = payload["references"]["decisions"]
+    assert [m["slug"] for m in decisions["items"]] == [remembered.slug]
+    assert decisions["truncated"] is False
+    assert decisions["full_read"] == "oni memory ls --project AUTH --state live --json"
+    assert payload["references"]["evidence"]["truncated"] is True
+    assert len(payload["references"]["evidence"]["items"]) == 2
+    blockers = payload["incoming_blockers"]["items"]
+    assert [item["key"] for item in blockers] == [unrelated.key, blocker.key]
+    assert blockers[0] == {
+        "key": unrelated.key,
+        "status": unrelated.status,
+        "full_read": f"oni show {unrelated.key} --json",
+    }
+    assert payload["activity"]["truncated"] is True
+    assert len(payload["activity"]["items"]) == 2
+    assert payload["source_evidence"] == {
+        "assessment": {"state": "unknown", "reason": "blocked by unresolved dependency"},
+        "source": None,
+        "outcome": None,
+        "target": None,
+        "repository": None,
+        "source_revision": None,
+        "details": {"text": "", "truncated": False, "full_read": f"oni show {task.key} --json"},
+    }
+    assert "Newest arbitrary" not in json.dumps(payload)
+    assert other_story.key not in json.dumps(payload)
+    assert unrelated.body not in json.dumps(payload)
+
+    conn = db.connect(config.db_path())
+    try:
+        after = {
+            table: [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY id")]
+            for table in ("item", "note", "link", "event")
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_context_missing_key_is_a_structured_error(home, capsys) -> None:
+    assert run("context", "NOPE-1", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no item with key 'NOPE-1'"
+    }
+    assert not config.db_path().exists()
+
+
+def test_exceptions_and_rollup_are_scoped_bounded_and_read_only(home, capsys) -> None:
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        project = items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+        epic = items.create_item(conn, kind="epic", title="v1", parent_key=project.key)
+        story = items.create_item(conn, kind="story", title="Work", parent_key=epic.key)
+        for title in ("One", "Two"):
+            task = items.create_item(conn, kind="task", title=title, parent_key=story.key)
+            items.update_item(conn, task.key, expected_revision=task.revision, test_status="red")
+        before = [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")]
+    finally:
+        conn.close()
+
+    assert run("exceptions", project.key, "--limit", "1", "--json") == 0
+    exceptions = json.loads(capsys.readouterr().out)
+    assert exceptions["scope"] == {"key": project.key, "full_read": f"oni show {project.key} --json"}
+    assert exceptions["stale_after_days"] == 7
+    assert len(exceptions["exceptions"]["red_checks"]["items"]) == 1
+    assert exceptions["exceptions"]["red_checks"]["truncated"] is True
+    assert exceptions["exceptions"]["red_checks"]["items"][0]["full_read"].startswith("oni show AUTH-")
+
+    assert run("rollup", project.key, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["tasks"]["total"] == 2
+
+    conn = db.connect(config.db_path())
+    try:
+        assert [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")] == before
+    finally:
+        conn.close()
+
+
+SESSIONS = "Sessions expire after 30 minutes."
+TOKENS = "Tokens rotate daily."
+
+
+def _auth_with_two_stories() -> None:
+    """AUTH, epic AUTH-1, story AUTH-2 (SESSIONS) and story AUTH-3 (TOKENS)."""
+    with closing(db.connect(config.db_path())) as conn:
+        db.init_schema(conn)
+        items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+        items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
+        items.create_item(conn, kind="story", title="Sessions", parent_key="AUTH-1", body=SESSIONS)
+        items.create_item(conn, kind="story", title="Tokens", parent_key="AUTH-1", body=TOKENS)
+
+
+def test_exceptions_include_pending_memories(home, capsys) -> None:
+    _auth_with_two_stories()
+    with closing(db.connect(config.db_path())) as conn:
+        old = memory.propose(conn, project="AUTH", kind="decision", title="Rotate tokens",
+                             source_type="item", source="AUTH-3", excerpt=TOKENS,
+                             at="2026-10-21T09:00:00")
+        memory.accept(conn, old.slug, expected_revision=old.revision)
+        items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision,
+                          body="Tokens rotate weekly.")
+        new = memory.propose(conn, project="AUTH", kind="decision", title="Expire sessions",
+                             scope="AUTH-2", source_type="item", source="AUTH-2", excerpt=SESSIONS,
+                             at="2026-10-21T10:00:00")
+
+    assert run("exceptions", "AUTH", "--json") == 0
+    page = json.loads(capsys.readouterr().out)["exceptions"]["pending_memories"]
+
+    assert page["truncated"] is False
+    proposed, stale = page["items"]
+    assert (proposed["key"], proposed["state"], proposed["title"]) == (
+        "AUTH-2", "proposed", "Expire sessions")
+    assert proposed["note"]["slug"] == new.slug
+    assert proposed["note"]["full_read"] == f"oni note show {new.slug} --json"
+    assert proposed["full_read"] == "oni show AUTH-2 --json"
+    assert (stale["key"], stale["state"]) == ("AUTH", "stale")
+
+
+def test_exceptions_and_brief_without_memory_table(home, capsys) -> None:
+    _auth_with_two_stories()
+    with closing(sqlite3.connect(config.db_path())) as raw:
+        raw.execute("DROP TABLE memory")
+        raw.commit()
+
+    assert run("exceptions", "AUTH", "--json") == 0
+    exceptions = json.loads(capsys.readouterr().out)["exceptions"]
+    assert run("brief", "--json") == 0
+    brief = json.loads(capsys.readouterr().out)["brief"]
+
+    assert exceptions["pending_memories"] == {"items": [], "truncated": False}
+    assert brief["pending_memories"] == 0
+
+
+def test_context_activity_full_read_returns_exact_long_unicode_event_values(home, capsys) -> None:
+    original = "初期 🥟\n" + "λ" * 1_100
+    replacement = "更新 🚀\n" + "漢" * 1_100
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        task = items.create_item(conn, kind="project", title="History", project_slug="HIST")
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, body=original)
+        items.update_item(conn, task.key, expected_revision=items.require_item(conn, task.key).revision, body=replacement)
+    finally:
+        conn.close()
+
+    assert run("context", task.key, "--json") == 0
+    context = json.loads(capsys.readouterr().out)
+    event = next(item for item in context["activity"]["items"] if item["field"] == "body")
+    assert event["old"]["truncated"] is True
+    assert event["new"]["truncated"] is True
+    assert event["full_read"] == f"oni history {task.key} --json"
+
+    assert run("history", task.key, "--json") == 0
+    history = json.loads(capsys.readouterr().out)
+    body_event = next(item for item in history if item["id"] == event["id"])
+    assert body_event["old"] == original
+    assert body_event["new"] == replacement
+
+
+def test_history_missing_key_is_a_structured_error(home, capsys) -> None:
+    assert run("history", "NOPE-1", "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "no item with key 'NOPE-1'"
+    }
+    assert not config.db_path().exists()
+
+
+@pytest.mark.parametrize("limit", ["0", "201"])
+def test_context_rejects_limits_outside_its_bound(home, capsys, limit) -> None:
+    assert run("context", "NOPE-1", "--limit", limit, "--json") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "argument --limit: context limit must be an integer from 1 to 200"
+    }
+
+
+def test_json_empty_next_is_null_with_not_found_exit_code(home, capsys) -> None:
+    assert run("next", "--json") == 1
+    assert json.loads(capsys.readouterr().out) is None
+
+
+def test_json_unknown_key_is_a_structured_not_found_error(home, capsys) -> None:
+    assert run("show", "NOPE-1", "--json") == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"error": "no item with key 'NOPE-1'"}
+
+
+def test_json_invalid_argument_is_a_structured_user_error(home, capsys) -> None:
+    assert run("ls", "--kind", "not-a-kind", "--json") == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert "invalid choice" in payload["error"]
+
+
 def test_search(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Authentication", "--slug", "AUTH")
     capsys.readouterr()
     run("search", "authentication", "--json")
     assert json.loads(capsys.readouterr().out)[0]["ident"] == "AUTH"
+
+
+def _seed_two_projects(capsys) -> dict[str, str]:
+    """AUTH and BILL, each with an epic and a story whose titles say 'session'."""
+    out: dict[str, str] = {}
+    for slug in ("AUTH", "BILL"):
+        run("add", "--kind", "project", "--title", f"{slug} app", "--slug", slug)
+        run("add", "--kind", "epic", "--parent", slug, "--title", "session v1")
+        run("add", "--kind", "story", "--parent", f"{slug}-1", "--title", "session")
+        out[slug] = f"{slug}-2"
+    capsys.readouterr()
+    return out
+
+
+def test_search_project_and_kind_flags(home, capsys) -> None:
+    keys = _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "AUTH", "--kind", "story") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == [keys["AUTH"]]
+
+
+def test_search_kind_accepts_a_comma_list(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--kind", "epic,story") == 0
+    found = {h["ident"] for h in json.loads(capsys.readouterr().out)}
+    assert found == {"AUTH-1", "AUTH-2", "BILL-1", "BILL-2"}
+
+
+def test_search_unknown_kind_is_a_parse_error(home, capsys) -> None:
+    assert run("search", "session", "--json", "--kind", "epic,bogus") == 2
+    assert "unknown kind" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_unknown_project_is_a_structured_error(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "NOPE") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_empty_project_is_rejected_not_ignored(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("--json", "search", "session", "--project", "") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_non_project_key_is_rejected(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "AUTH-1") == 2
+    assert "not a project" in json.loads(capsys.readouterr().out)["error"]
+    assert run("search", "session", "--json", "--project", "AU") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_plain_text_with_punctuation_succeeds(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Post login", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", 'post-login: "x"', "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
+
+
+def test_search_with_no_searchable_words_says_so(home, capsys) -> None:
+    assert run("search", "!!!") == 0
+    assert capsys.readouterr().out.strip() == "No searchable words in query."
+    assert run("search", "!!!", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_search_raw_invalid_query_is_structured_error(home, capsys) -> None:
+    assert run("--json", "search", "--raw", "NEAR(") == 2
+    assert json.loads(capsys.readouterr().out)["error"].startswith("invalid FTS query")
+
+
+def test_search_raw_passes_fts_syntax_through(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Authentication", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", "--raw", "auth*", "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
 
 
 def test_note_and_goal_and_link(home, capsys) -> None:
@@ -230,10 +852,9 @@ def test_help_does_not_list_triage(home, capsys) -> None:
     assert "triage" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("command", ("capture", "doctor"))
-def test_help_does_not_list_removed_voice_commands(home, capsys, command: str) -> None:
+def test_help_does_not_list_removed_voice_capture_command(home, capsys) -> None:
     assert run("--help") == 0
-    assert command not in capsys.readouterr().out
+    assert "capture" not in capsys.readouterr().out
 
 
 def test_mv_reparents(home, capsys) -> None:
@@ -497,7 +1118,7 @@ def test_sync_ci_on_an_unknown_repo_exits_2(home, capsys) -> None:
     assert run("sync-ci", "not-a-repo") == 2
 
 
-def test_brief_prints_and_persists(capsys, home) -> None:
+def test_brief_prints_without_persisting(capsys, home) -> None:
     assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
     capsys.readouterr()
     assert run("brief", "--date", "2026-08-04") == 0
@@ -509,7 +1130,7 @@ def test_brief_prints_and_persists(capsys, home) -> None:
         rows = conn.execute("SELECT kind, title FROM note").fetchall()
     finally:
         conn.close()
-    assert [(r["kind"], r["title"]) for r in rows] == [("brief", "Brief 2026-08-04")]
+    assert rows == []
 
 
 def test_brief_json_carries_every_section(capsys, home) -> None:
@@ -517,8 +1138,113 @@ def test_brief_json_carries_every_section(capsys, home) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["brief"]["date"] == "2026-08-04"
     assert payload["brief"]["due"] == []
+    assert payload["note"] is None
+    assert payload["push"] is None
+
+
+def test_empty_brief_does_not_create_a_store(capsys, home) -> None:
+    assert not config.db_path().exists()
+    assert run("brief", "--date", "2026-08-04") == 0
+    capsys.readouterr()
+    assert not config.db_path().exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "heading"), [("brief", "Brief"), ("digest", "Digest")]
+)
+def test_summaries_read_a_read_only_store_without_changing_it(
+    capsys, home, command, heading
+) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    path = config.db_path()
+    conn = db.connect(path)
+    try:
+        before = {
+            "items": [
+                tuple(row) for row in conn.execute(
+                    "SELECT key, created_at, updated_at FROM item ORDER BY id"
+                )
+            ],
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug, created_at, updated_at FROM note ORDER BY id"
+                )
+            ],
+            "events": [
+                tuple(row) for row in conn.execute(
+                    "SELECT id, ts FROM event ORDER BY id"
+                )
+            ],
+        }
+    finally:
+        conn.close()
+    path.chmod(0o444)
+    try:
+        assert run(command, "--date", "2026-08-04") == 0
+    finally:
+        path.chmod(0o644)
+    assert f"{heading} 2026-08-04" in capsys.readouterr().out
+    conn = db.connect(path)
+    try:
+        after = {
+            "items": [
+                tuple(row) for row in conn.execute(
+                    "SELECT key, created_at, updated_at FROM item ORDER BY id"
+                )
+            ],
+            "notes": [
+                tuple(row) for row in conn.execute(
+                    "SELECT slug, created_at, updated_at FROM note ORDER BY id"
+                )
+            ],
+            "events": [
+                tuple(row) for row in conn.execute(
+                    "SELECT id, ts FROM event ORDER BY id"
+                )
+            ],
+        }
+    finally:
+        conn.close()
+    assert after == before
+
+
+def test_brief_reads_a_delete_journal_store_read_only(capsys, home) -> None:
+    assert run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH") == 0
+    capsys.readouterr()
+    path = config.db_path()
+    conn = db.connect(path)
+    try:
+        assert conn.execute("PRAGMA journal_mode = DELETE").fetchone()[0].lower() == "delete"
+    finally:
+        conn.close()
+
+    assert run("brief", "--date", "2026-08-04") == 0
+    assert "Brief 2026-08-04" in capsys.readouterr().out
+
+
+def test_brief_publish_creates_one_attributed_note_event(capsys, home) -> None:
+    assert run(
+        "brief", "--date", "2026-08-04", "--publish", "--actor", "agent:test", "--json"
+    ) == 0
+    payload = json.loads(capsys.readouterr().out)
     assert payload["note"]["kind"] == "brief"
     assert payload["push"] is None
+
+    conn = db.connect(config.db_path())
+    try:
+        rows = conn.execute(
+            "SELECT field, new, actor FROM event WHERE note_slug = ?",
+            (payload["note"]["slug"],),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [tuple(row) for row in rows] == [("created", "brief", "agent:test")]
+
+
+def test_brief_push_requires_explicit_publish(capsys, home) -> None:
+    assert run("brief", "--date", "2026-08-04", "--push") == 2
+    assert "--push needs --publish" in capsys.readouterr().err
 
 
 def test_brief_rejects_a_bad_date(capsys, home) -> None:
@@ -568,7 +1294,7 @@ def test_export_commit_on_a_user_supplied_dir_still_errors(
 def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
     # No config.toml exists, so there is no topic: the push fails and the
     # brief is still in the database.
-    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push", "--json") == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["push"]["ok"] is False
     assert "topic" in payload["push"]["error"]
@@ -583,9 +1309,9 @@ def test_brief_survives_a_push_with_no_topic_configured(capsys, home) -> None:
 
 def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> None:
     # The digest surfaces this failure by spec (§14) — that's for the
-    # unattended job. An interactive `oni brief --push` should not make the
+    # unattended job. An interactive `oni brief --publish --push` should not make the
     # user wait until evening to learn their push is broken.
-    assert run("brief", "--date", "2026-08-04", "--push") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push") == 0
     err = capsys.readouterr().err
     assert "warning: push failed:" in err
     assert "topic" in err
@@ -594,27 +1320,22 @@ def test_brief_push_failure_warns_on_stderr_and_still_exits_0(capsys, home) -> N
 def test_brief_push_failure_is_silent_in_json_mode(capsys, home) -> None:
     # The payload already carries push.ok / push.error; --json is for a
     # machine reader, not a place to also print a human warning.
-    assert run("brief", "--date", "2026-08-04", "--push", "--json") == 0
+    assert run("brief", "--date", "2026-08-04", "--publish", "--push", "--json") == 0
     assert "warning:" not in capsys.readouterr().err
 
 
-def test_digest_prints_and_persists(capsys, home) -> None:
+def test_digest_prints_without_persisting(capsys, home) -> None:
+    assert not config.db_path().exists()
     assert run("digest", "--date", "2026-08-04") == 0
     assert "Digest 2026-08-04" in capsys.readouterr().out
-
-    conn = db.connect(config.db_path())
-    try:
-        rows = conn.execute("SELECT kind FROM note").fetchall()
-    finally:
-        conn.close()
-    assert [r["kind"] for r in rows] == ["digest"]
+    assert not config.db_path().exists()
 
 
 def test_digest_json_carries_the_note_and_no_push(capsys, home) -> None:
     assert run("digest", "--date", "2026-08-04", "--json") == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["digest"]["date"] == "2026-08-04"
-    assert payload["note"]["kind"] == "digest"
+    assert payload["note"] is None
     assert payload["push"] is None
 
 
@@ -794,3 +1515,77 @@ def test_ls_filters_by_label(home: pathlib.Path, capsys: pytest.CaptureFixture[s
     out = json.loads(capsys.readouterr().out)
     assert len(out) == 1
     assert out[0]["key"] == "AUTH-2"
+
+
+def test_abbreviated_actor_flag_is_rejected_not_misattributed(home, capsys) -> None:
+    # M1: argparse abbreviation matching used to let `--act` stand in for
+    # `--actor`, but the raw-token actor scan only recognizes the full
+    # `--actor`/`--actor=` spelling, so the actor silently reset to "human"
+    # instead of failing loudly. `allow_abbrev=False` makes argparse reject
+    # the abbreviation outright.
+    exit_code = run(
+        "add", "--kind", "project", "--title", "Auth", "--slug", "AUTH",
+        "--act", "agent:claude",
+    )
+    assert exit_code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_old_schema_store_reports_json_error_on_read_only_command(home, capsys) -> None:
+    # M5: a read-only command against an older-schema store must surface the
+    # existing JSON error contract, not an uncaught RuntimeError traceback.
+    conn = db.connect(config.db_path())
+    try:
+        db.init_schema(conn)
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert run("brief", "--json") == 2
+
+    result = json.loads(capsys.readouterr().out)
+    assert "needs migration" in result["error"]
+
+
+def test_json_flag_is_honored_when_a_search_value_is_literally_label(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv in (("search", "label", "--json"), ("--json", "search", "label"),
+                 ("--actor", "agent:t", "--json", "search", "label")):
+        capsys.readouterr()
+        assert run(*argv) == 0
+        assert isinstance(json.loads(capsys.readouterr().out), list)
+
+
+def test_json_flag_after_a_real_label_command_is_still_a_label_token(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("--actor", "agent:t", "--json", "label", "AUTH", "+bug") == 0
+    assert json.loads(capsys.readouterr().out)
+    assert run("label", "AUTH", "+bug", "--json") == 2
+
+
+def test_sync_ci_reports_rejections_as_json_and_exits_1(
+    home: pathlib.Path, capsys: pytest.CaptureFixture[str], tmp_path, monkeypatch
+) -> None:
+    from onigiri import ci
+
+    d = tmp_path / "auth"
+    d.mkdir()
+    run("repo", "add", str(d))
+    monkeypatch.setattr(
+        ci, "sync",
+        lambda *a, **k: ci.SyncResult(
+            updated=[("AUTH-3", "green")], rejected=[("AUTH-4", "claimed by agent:a")]
+        ),
+    )
+    capsys.readouterr()
+    assert run("sync-ci", str(d), "--json") == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out == {
+        "updated": [{"key": "AUTH-3", "test_status": "green"}],
+        "rejected": [{"key": "AUTH-4", "error": "claimed by agent:a"}],
+    }

@@ -8,10 +8,12 @@ unknown key or slug degrades to a 200 with an empty/404 state rather than a
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
@@ -19,12 +21,140 @@ from pydantic import BeforeValidator
 
 from onigiri import brief, config, docs, events, links as links_mod
 from onigiri import items as items_mod
-from onigiri import labels, query, search
+from onigiri import keys, labels, query, search
 from onigiri.models import Item, Label
 from onigiri.web import charts
 from onigiri.web.app import get_conn, templates
 
-router = APIRouter()
+
+class UnknownProject(Exception):
+    """``?project=`` names no project; rendered as an HTML 404 by the app."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Unknown project: {key}")
+        self.key = key
+
+
+def project_context(request: Request, conn: sqlite3.Connection, project: query.ProjectScope) -> dict:
+    """Visible project toggles, the history window, and bookmarkable links."""
+    selected_keys = list(dict.fromkeys([project] if isinstance(project, str) else project or []))
+    for key in selected_keys:
+        selected = items_mod.get_item(conn, key)
+        if selected is None or selected.kind != "project":
+            raise UnknownProject(key)
+    show_closed = request.query_params.get("show_closed") == "1"
+    scope_fields = [("project", key) for key in selected_keys]
+    if show_closed:
+        scope_fields.append(("show_closed", "1"))
+
+    def project_url(url: str) -> str:
+        parts = urlsplit(url)
+        params = [(name, value) for name, value in parse_qsl(parts.query, keep_blank_values=True)
+                  if name not in {"project", "show_closed"}]
+        return urlunsplit(parts._replace(query=urlencode(params + scope_fields)))
+
+    def blocker_url(item_key: str) -> str:
+        url = f"/item/{item_key}"
+        item = items_mod.require_item(conn, item_key)
+        if selected_keys and not _in_project(item, selected_keys):
+            params = [("project", item.path.split("/")[0])]
+            if show_closed:
+                params.append(("show_closed", "1"))
+            return url + "?" + urlencode(params) + "#context"
+        return project_url(url) + "#context"
+
+    path = request.url.path
+    if path.startswith("/item/"):
+        path = "/"
+    elif path.startswith("/notes/"):
+        path = "/notes"
+    elif path.startswith("/goals/"):
+        path = "/goals"
+    return {
+        "all_projects": sorted(query.list_items(conn, kind="project", limit=-1),
+                               key=lambda item: (item.title.lower(), item.key)),
+        "project_keys": selected_keys,
+        "show_closed": show_closed,
+        "scope_fields": scope_fields,
+        "project_url": project_url,
+        "blocker_url": blocker_url,
+        "project_action": path,
+        # Changing projects leaves any previous subtree behind.
+        "project_filters": [(name, value) for name, value in request.query_params.multi_items()
+                            if name not in {"project", "under"}],
+        "history_filters": [(name, value) for name, value in request.query_params.multi_items()
+                            if name != "show_closed"],
+    }
+
+
+def _project_context(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> None:
+    project = list(dict.fromkeys(key for key in request.query_params.getlist("project") if key))
+    request.state.project = project
+    request.state.closed_before = (
+        None if request.query_params.get("show_closed") == "1" else
+        (datetime.fromisoformat(keys.now()) - timedelta(days=7)).isoformat()
+    )
+    request.state.project_context = project_context(request, conn, project)
+
+
+def _page(request: Request, name: str, context: dict, **kwargs) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, name, {**request.state.project_context, **context}, **kwargs
+    )
+
+
+def _in_project(item: Item, project: query.ProjectScope) -> bool:
+    selected = [project] if isinstance(project, str) else project or []
+    return not selected or any(item.path == key or item.path.startswith(key + "/") for key in selected)
+
+
+router = APIRouter(dependencies=[Depends(_project_context)])
+
+DASHBOARD_LABELS = {
+    "total": "tasks",
+    "not_applicable": "Not applicable",
+    "completion_evidence": "Completion evidence needs review",
+    "pending_memories": "Pending decisions",
+}
+
+
+def _age(updated_at: str) -> str:
+    """A compact age from Onigiri's ISO timestamps for dashboard context."""
+    then = datetime.fromisoformat(updated_at)
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    seconds = max(0, int((now - then).total_seconds()))
+    if seconds < 60:
+        return "now"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+def _dashboard_meta(conn: sqlite3.Connection, item: Item) -> dict[str, str | None]:
+    """The claim, age, and current evidence state displayed beside an item."""
+    evidence = items_mod.assess_completion_evidence(conn, item) if item.kind == "task" else None
+    return {
+        "owner": item.claim_owner,
+        "session": item.claim_session,
+        "age": _age(item.updated_at),
+        "updated_at": item.updated_at,
+        "evidence": evidence.state if evidence else None,
+        "evidence_reason": evidence.reason if evidence else None,
+    }
+
+
+def _scope_overview(conn: sqlite3.Connection, key: str, closed_before: str | None = None) -> dict[str, object]:
+    """Shared read-only rollup and exception overview for one dashboard scope."""
+    exceptions = query.scoped_exceptions(conn, key, closed_before=closed_before)
+    return {
+        "rollup": query.progress_rollup(conn, key, closed_before=closed_before),
+        "exceptions": exceptions,
+        "has_exceptions": any(page["items"] for page in exceptions.values()),
+    }
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -35,24 +165,28 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     """
     # Gather all projects with their item counts. status_counts is not capped
     # at list_items' 200-row limit — a rollup has to answer the real total.
-    projects = query.list_items(conn, kind="project")
+    project = request.state.project
+    projects = query.list_items(conn, kind="project", project=project, limit=-1)
     project_counts: dict[str, dict[str, int]] = {
-        p.key: query.status_counts(conn, under=p.key) for p in projects
+        p.key: query.status_counts(conn, under=p.key, closed_before=request.state.closed_before) for p in projects
     }
+    project_overviews = {p.key: _scope_overview(conn, p.key, request.state.closed_before) for p in projects}
 
     # Get the brief: due, red, and working items.
-    brief_data = brief.build_brief(conn)
+    brief_data = brief.build_brief(conn, project=project, closed_before=request.state.closed_before)
 
-    return templates.TemplateResponse(
+    return _page(
         request, "summary.html",
         {
             "projects": projects,
             "project_counts": project_counts,
+            "project_overviews": project_overviews,
+            "dashboard_labels": DASHBOARD_LABELS,
             "red_items": brief_data.red,
             "due_items": brief_data.due,
             "working_items": brief_data.working,
-            "active_goals": query.list_goals(conn, status="active", limit=5),
-            "active_goal_count": query.goal_count(conn, status="active"),
+            "active_goals": query.list_goals(conn, status="active", limit=5, project=project),
+            "active_goal_count": query.goal_count(conn, status="active", project=project),
             "statuses": query.STATUSES,
         },
     )
@@ -68,11 +202,11 @@ def goals_list(
     ] = None,
 ) -> HTMLResponse:
     """Every goal, optionally narrowed to one outcome status."""
-    return templates.TemplateResponse(
+    return _page(
         request,
         "goals.html",
         {
-            "goals": query.list_goals(conn, status=status),
+            "goals": query.list_goals(conn, status=status, project=request.state.project),
             "goal_statuses": docs.GOAL_STATUSES,
             "status": status,
         },
@@ -85,8 +219,10 @@ def goal_view(
 ) -> HTMLResponse:
     """One goal, the work advancing it, and its isolated event history."""
     goal = docs.get_goal(conn, slug)
-    if goal is None:
-        return templates.TemplateResponse(
+    if goal is None or (request.state.project and not query.related_to_project(
+        conn, "goal", goal.id, request.state.project
+    )):
+        return _page(
             request, "404.html", {"key": slug}, status_code=404
         )
 
@@ -98,11 +234,12 @@ def goal_view(
         for type_, item_id in ((link.src_type, link.src_id), (link.dst_type, link.dst_id)):
             if type_ == "item" and item_id not in seen_ids:
                 item = query.item_by_id(conn, item_id)
-                if item is not None:
+                if (item is not None and _in_project(item, request.state.project)
+                        and query.item_visible(conn, item, request.state.closed_before)):
                     advancing.append(item)
                     seen_ids.add(item.id)
 
-    return templates.TemplateResponse(
+    return _page(
         request,
         "goal.html",
         {
@@ -197,7 +334,7 @@ def table(
 
     With no ``q`` this is one ``query.list_items`` call — it already does all
     the filtering, so the route does none of its own. With ``q``, results
-    come from ``search.search`` (item hits only; notes are Task 7's view) and
+    come from ``search.search_text`` (item hits only; notes are Task 7's view) and
     the other filters narrow that list in :func:`_narrow`.
 
     If an unknown item key is passed in the ``under`` filter, render the table
@@ -208,7 +345,9 @@ def table(
     search_limit: int = 20
     try:
         if q:
-            hits = search.search(conn, q, want_notes=False, limit=search_limit)
+            hits = search.search_text(conn, q, want_notes=False, limit=search_limit,
+                                      project=request.state.project,
+                                      closed_before=request.state.closed_before)
             found = (items_mod.get_item(conn, hit.ident) for hit in hits)
             candidates = [it for it in found if it is not None]
             matched = _narrow(
@@ -221,6 +360,7 @@ def table(
         else:
             matched = query.list_items(
                 conn, status=status, kind=kind, test_status=test, under=under, label=label,
+                project=request.state.project, closed_before=request.state.closed_before,
             )
     except KeyError as e:
         # If under= references a non-existent item, show empty results.
@@ -248,11 +388,12 @@ def table(
         }.items() if v
     }
     sort_links = {
-        column_id: "/table?" + urlencode({**base_params, "sort": column_id})
+        column_id: request.state.project_context["project_url"](
+            "/table?" + urlencode({**base_params, "sort": column_id}))
         for column_id, _ in COLUMNS
     }
 
-    return templates.TemplateResponse(
+    return _page(
         request, "table.html",
         {
             "rows": rows,
@@ -271,45 +412,111 @@ def table(
     )
 
 
+def _epic_lanes(conn: sqlite3.Connection, request: Request, under: str | None) -> list[dict]:
+    """Keep ancestor context even when the Board is scoped below an epic."""
+    scope = items_mod.require_item(conn, under) if under else None
+    visible = query.list_items(
+        conn, project=request.state.project, closed_before=request.state.closed_before, limit=-1,
+    )
+    by_id = {item.id: item for item in visible}
+    lanes = {}
+    for epic in sorted(visible, key=lambda item: (item.path.split("/")[0], item.position, item.id)):
+        if epic.kind != "epic":
+            continue
+        if scope and not (epic.path == scope.path or epic.path.startswith(scope.path + "/")
+                          or scope.path.startswith(epic.path + "/")):
+            continue
+        lanes[epic.id] = {
+            "epic": epic, "project": by_id[epic.parent_id], "count": 0,
+            "columns": {status: [] for status in query.STATUSES},
+        }
+    for task in sorted(visible, key=lambda item: (item.position, item.id)):
+        if task.kind != "task" or (scope and not task.path.startswith(scope.path + "/")):
+            continue
+        story = by_id[task.parent_id]
+        lane = lanes[story.parent_id]
+        meta = {**_dashboard_meta(conn, task), "story": story}
+        lane["columns"][task.status].append((task, labels.for_ident(conn, task.key, type_="item"), meta))
+        lane["count"] += 1
+    return list(lanes.values())
+
+
 @router.get("/board", response_class=HTMLResponse)
 def board(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
     under: str | None = None,
+    group: str = "flat",
 ) -> HTMLResponse:
     """The kanban board: one column per status, optionally scoped to a subtree.
 
-    Each column is `query.list_items` filtered by that status (and `under`,
+    Grouped mode uses one task-only board per epic, keeping ancestor context.
+    In flat mode each column is `query.list_items` filtered by that status (and `under`,
     when given), sorted by position — the drag order — with key as the
     tiebreak for items that share a position (new items all default to 0).
 
     An unknown `under` key renders the board with every column empty and a
     message, matching /table's degrade-don't-500 behaviour for the same case.
     """
+    group = "epic" if group == "epic" else "flat"
     unknown_under_key: str | None = None
-    columns: dict[str, list[tuple[Item, list[Label]]]] = {status: [] for status in query.STATUSES}
+    columns: dict[str, list[tuple[Item, list[Label], dict[str, str | None]]]] = {
+        status: [] for status in query.STATUSES
+    }
+    scope_overview: dict[str, object] | None = None
+    lanes = []
+    selected = request.state.project
+    scope = under or (selected[0] if len(selected) == 1 else None)
     try:
-        for status in query.STATUSES:
-            matched = sorted(
-                query.list_items(conn, status=status, under=under),
-                key=lambda it: (it.position, it.key),
-            )
-            columns[status] = [(it, labels.for_ident(conn, it.key, type_="item")) for it in matched]
+        if group == "epic":
+            lanes = _epic_lanes(conn, request, under)
+        else:
+            for status in query.STATUSES:
+                matched = sorted(
+                    query.list_items(conn, status=status, under=under, project=request.state.project,
+                                     closed_before=request.state.closed_before),
+                    key=lambda it: (it.position, it.key),
+                )
+                columns[status] = [
+                    (it, labels.for_ident(conn, it.key, type_="item"), _dashboard_meta(conn, it))
+                    for it in matched
+                ]
+        if scope and _in_project(items_mod.require_item(conn, scope), request.state.project):
+            scope_overview = _scope_overview(conn, scope, request.state.closed_before)
     except KeyError as e:
         if "no item with key" in str(e):
             unknown_under_key = under
         else:
             raise
 
-    return templates.TemplateResponse(
+    return _page(
         request, "board.html",
         {
             "statuses": query.STATUSES,
             "columns": columns,
+            "lanes": lanes,
+            "board_group": group,
             "under": under,
             "unknown_under_key": unknown_under_key,
+            "scope_overview": scope_overview,
+            "scope_key": scope,
+            "dashboard_labels": DASHBOARD_LABELS,
         },
     )
+
+
+@router.get("/hierarchy", response_class=HTMLResponse)
+def hierarchy(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
+    """A complete parent/child tree using the shared project and history filters."""
+    children: dict[int | None, list[Item]] = {}
+    for item in query.list_items(
+        conn, project=request.state.project, closed_before=request.state.closed_before, limit=-1,
+    ):
+        children.setdefault(item.parent_id, []).append(item)
+    for siblings in children.values():
+        siblings.sort(key=lambda item: (item.position, item.id))
+    projects = sorted(children.get(None, []), key=lambda item: (item.title.lower(), item.key))
+    return _page(request, "hierarchy.html", {"projects": projects, "children": children})
 
 
 @router.get("/item/{key}", response_class=HTMLResponse)
@@ -325,8 +532,8 @@ def item_view(
     bookmark or a mistyped key in the address bar should degrade, not 500.
     """
     item = items_mod.get_item(conn, key)
-    if item is None:
-        return templates.TemplateResponse(
+    if item is None or not _in_project(item, request.state.project):
+        return _page(
             request, "404.html", {"key": key}, status_code=404
         )
 
@@ -335,14 +542,20 @@ def item_view(
     ancestor_keys = item.path.split("/")[:-1]
     ancestors = [items_mod.require_item(conn, k) for k in ancestor_keys]
 
-    return templates.TemplateResponse(
+    return _page(
         request, "item.html",
         {
             "item": item,
             "ancestors": ancestors,
-            "children": items_mod.children(conn, key),
+            "children": [child for child in items_mod.children(conn, key)
+                         if query.item_visible(conn, child, request.state.closed_before)],
             "item_labels": labels.for_ident(conn, key, type_="item"),
             "history": events.for_item(conn, key),
+            "item_meta": _dashboard_meta(conn, item),
+            "scope_overview": _scope_overview(
+                conn, key, None if item.kind == "task" else request.state.closed_before,
+            ),
+            "dashboard_labels": DASHBOARD_LABELS,
         },
     )
 
@@ -355,11 +568,11 @@ def notes_list(
     label: str | None = None,
 ) -> HTMLResponse:
     """Every note, filterable by kind and label — the entry point to the editor."""
-    notes = query.list_notes(conn, kind=kind, label=label)
+    notes = query.list_notes(conn, kind=kind, label=label, project=request.state.project)
     # ponytail: one labels query per row, same tradeoff /table already makes
     # at the 200-row ceiling list_notes shares with list_items.
     rows = [(note, labels.for_ident(conn, note.slug, type_="note")) for note in notes]
-    return templates.TemplateResponse(
+    return _page(
         request, "notes.html", {"rows": rows, "kind": kind, "label": label},
     )
 
@@ -374,24 +587,25 @@ def note_view(
     ``item_view``'s degrade-don't-500 behaviour for a stale link.
     """
     note = docs.get_note(conn, slug)
-    if note is None:
-        return templates.TemplateResponse(
+    if note is None or (request.state.project and not query.related_to_project(
+        conn, "note", note.id, request.state.project
+    )):
+        return _page(
             request, "404.html", {"key": slug}, status_code=404
         )
-    return templates.TemplateResponse(
+    return _page(
         request, "note.html",
         {"note": note, "note_labels": labels.for_ident(conn, slug, type_="note")},
     )
 
 
 @router.get("/charts", response_class=HTMLResponse)
-def charts_view(request: Request) -> HTMLResponse:
+def charts_view(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
     """Every configured chart: the shipped examples, plus anything under
     ``~/.config/onigiri/charts/``.
 
-    No `Depends(get_conn)` here — `charts.render` opens (and closes) its own
-    read-only connection per chart, because each one needs its own SQLite
-    authorizer for the life of exactly one query.
+    `charts.render` opens its own read-only connection per chart for the
+    SQLite authorizer. The shared project selector uses the request connection.
 
     Each chart is rendered independently: a config that fails to parse, or
     whose query fails, or whose mark or fields are wrong, shows its error
@@ -399,16 +613,23 @@ def charts_view(request: Request) -> HTMLResponse:
     down.
     """
     db_path = config.db_path()
+    filtered = bool(request.state.project) or request.state.closed_before is not None
+    visible_keys = json.dumps([item.key for item in query.list_items(
+        conn, project=request.state.project, closed_before=request.state.closed_before, limit=-1,
+    )]) if filtered else None
     results: list[tuple[charts.ChartConfig, dict[str, object] | None, str | None]] = []
     for cfg in charts.load_all():
         if cfg.error is not None:
             results.append((cfg, None, cfg.error))
             continue
         try:
-            spec = charts.render(db_path, cfg)
+            if filtered and cfg.source.parent != charts.EXAMPLES_DIR:
+                results.append((cfg, None, "Clear project filters and show older completed tasks to view this custom chart."))
+                continue
+            spec = charts.render(db_path, cfg, {"visible_keys": visible_keys})
         except charts.ChartError as exc:
             results.append((cfg, None, str(exc)))
         else:
             results.append((cfg, spec, None))
 
-    return templates.TemplateResponse(request, "charts.html", {"charts": results})
+    return _page(request, "charts.html", {"charts": results, "chart_filters_active": filtered})

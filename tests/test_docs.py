@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import docs
+from onigiri import docs, items, memory
+from onigiri.models import Note
 
 NOW = "2026-08-03T12:00:00"
 LATER = "2026-08-04T09:00:00"
@@ -24,6 +25,14 @@ def test_create_note_writes_an_event(conn: sqlite3.Connection) -> None:
     n = docs.create_note(conn, title="Ideas", at=NOW)
     row = conn.execute("SELECT field, note_slug FROM event").fetchone()
     assert (row["field"], row["note_slug"]) == ("created", n.slug)
+
+
+def test_insert_note_does_not_commit(conn: sqlite3.Connection) -> None:
+    n = docs.insert_note(conn, title="Ideas", kind="idea", at=NOW)
+    assert (n.slug, n.kind) == ("ideas", "idea")
+    conn.rollback()
+    assert docs.get_note(conn, "ideas") is None
+    assert conn.execute("SELECT count(*) FROM event").fetchone()[0] == 0
 
 
 def test_update_note_records_the_change(conn: sqlite3.Connection) -> None:
@@ -119,6 +128,98 @@ def test_get_note_returns_none_when_missing(conn: sqlite3.Connection) -> None:
 def test_update_note_raises_when_missing(conn: sqlite3.Connection) -> None:
     with pytest.raises(KeyError):
         docs.update_note(conn, "nope", body="x", at=LATER)
+
+
+def _memory_note(conn: sqlite3.Connection, state: str) -> Note:
+    """A decision note backed by a memory row in ``state``."""
+    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=NOW)
+    note = docs.create_note(conn, title="Rotate", body="why", kind="decision", at=NOW)
+    conn.execute(
+        "INSERT INTO memory (note_id, project_id, state, capture, source_type, session,"
+        " excerpt, created_by, created_at) SELECT ?, id, ?, 'chat-approved', 'chat', 'S1',"
+        " 'ship it', 'human', ? FROM item WHERE key = 'AUTH'", (note.id, state, NOW))
+    conn.commit()
+    return note
+
+
+def test_update_note_refuses_current_memory(conn: sqlite3.Connection) -> None:
+    note = _memory_note(conn, "current")
+
+    for change in ({"body": "new"}, {"title": "Other"}, {"kind": "lesson"}):
+        with pytest.raises(ValueError, match="oni memory replace rotate"):
+            docs.update_note(conn, note.slug, at=LATER, **change)
+
+    assert docs.get_note(conn, note.slug) == note
+    assert conn.execute("SELECT count(*) FROM event WHERE field != 'created'").fetchone()[0] == 0
+
+
+def test_update_note_refusal_names_the_decision_kind(conn: sqlite3.Connection) -> None:
+    note = _memory_note(conn, "current")
+
+    with pytest.raises(ValueError, match="rotate is a current decision; correct it with"):
+        docs.update_note(conn, note.slug, body="new")
+
+
+def test_update_note_allows_a_no_op_on_current_memory(conn: sqlite3.Connection) -> None:
+    note = _memory_note(conn, "current")
+
+    assert docs.update_note(conn, note.slug, body="why", title="Rotate", kind="decision") == note
+
+
+@pytest.mark.parametrize("state", ["proposed", "rejected", "superseded"])
+def test_update_note_allows_edits_to_a_non_current_memory(
+    conn: sqlite3.Connection, state: str
+) -> None:
+    note = _memory_note(conn, state)
+
+    assert docs.update_note(conn, note.slug, body="new", at=LATER).body == "new"
+
+
+@pytest.mark.parametrize("state", ["proposed", "rejected", "superseded"])
+def test_update_note_bumps_a_non_current_memory_revision(
+    conn: sqlite3.Connection, state: str
+) -> None:
+    note = _memory_note(conn, state)
+
+    docs.update_note(conn, note.slug, body="new", at=LATER)
+
+    assert memory.require(conn, note.slug).revision == 2
+
+
+def test_update_note_leaves_the_revision_alone_when_nothing_changes(
+    conn: sqlite3.Connection,
+) -> None:
+    note = _memory_note(conn, "proposed")
+
+    docs.update_note(conn, note.slug, body="why", title="Rotate", kind="decision")
+
+    assert memory.require(conn, note.slug).revision == 1
+
+
+def test_update_note_refusal_leaves_a_current_memory_revision_alone(
+    conn: sqlite3.Connection,
+) -> None:
+    note = _memory_note(conn, "current")
+
+    with pytest.raises(ValueError):
+        docs.update_note(conn, note.slug, body="new")
+
+    assert memory.require(conn, note.slug).revision == 1
+
+
+def test_update_note_guard_survives_a_store_without_memory(conn: sqlite3.Connection) -> None:
+    note = docs.create_note(conn, title="Ideas", at=NOW)
+    conn.execute("DROP TABLE memory")
+
+    assert docs.update_note(conn, note.slug, body="new", at=LATER).body == "new"
+
+
+def test_update_note_guard_leaves_a_plain_note_editable(conn: sqlite3.Connection) -> None:
+    _memory_note(conn, "current")
+    other = docs.create_note(conn, title="Ideas", at=NOW)
+
+    assert docs.update_note(conn, other.slug, body="new", at=LATER).body == "new"
+    assert memory.get(conn, other.slug) is None
 
 
 def test_maintained_docs_show_goal_addresses_and_typed_cli_refs() -> None:

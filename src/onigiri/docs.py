@@ -8,6 +8,7 @@ need a special case for each.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 
 from onigiri import events, keys
 from onigiri.models import Goal, Note
@@ -39,6 +40,33 @@ def get_goal(conn: sqlite3.Connection, slug: str) -> Goal | None:
     return Goal.from_row(row) if row else None
 
 
+def insert_note(
+    conn: sqlite3.Connection,
+    *,
+    title: str,
+    body: str = "",
+    kind: str | None = None,
+    actor: str = "human",
+    at: str | None = None,
+) -> Note:
+    """Insert a note and its ``created`` event without committing.
+
+    For callers that must land the note in a larger transaction; everyone else
+    wants :func:`create_note`.
+    """
+    ts = at or keys.now()
+    slug = keys.unique_slug(conn, "note", title)
+    conn.execute(
+        "INSERT INTO note (slug,title,body,kind,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+        (slug, title, body, kind, ts, ts),
+    )
+    events.record(conn, field="created", new=kind or "note", note_slug=slug,
+                  actor=actor, at=ts)
+    note = get_note(conn, slug)
+    assert note is not None
+    return note
+
+
 def create_note(
     conn: sqlite3.Connection,
     *,
@@ -49,17 +77,8 @@ def create_note(
     at: str | None = None,
 ) -> Note:
     """Create a note. ``kind`` is free-form: idea, spec, decision, reference, log."""
-    ts = at or keys.now()
-    slug = keys.unique_slug(conn, "note", title)
-    conn.execute(
-        "INSERT INTO note (slug,title,body,kind,created_at,updated_at) VALUES (?,?,?,?,?,?)",
-        (slug, title, body, kind, ts, ts),
-    )
-    events.record(conn, field="created", new=kind or "note", note_slug=slug,
-                  actor=actor, at=ts)
+    note = insert_note(conn, title=title, body=body, kind=kind, actor=actor, at=at)
     conn.commit()
-    note = get_note(conn, slug)
-    assert note is not None
     return note
 
 
@@ -103,6 +122,7 @@ def _update(
     getter,
     actor: str,
     at: str | None,
+    guard: Callable[[sqlite3.Connection, Note], None] | None = None,
 ) -> object:
     current = getter(conn, slug)
     if current is None:
@@ -111,6 +131,8 @@ def _update(
     real = {f: v for f, v in changes.items() if v != getattr(current, f)}
     if not real:
         return current
+    if guard is not None:
+        guard(conn, current)
     assignments = ", ".join(f"{f} = ?" for f in real)
     conn.execute(
         f"UPDATE {table} SET {assignments}, updated_at = ? WHERE slug = ?",
@@ -132,6 +154,34 @@ def _update(
     return getter(conn, slug)
 
 
+def _guard_memory(conn: sqlite3.Connection, note: Note) -> None:
+    """Protect the memory on ``note``, if it has one, from an edit that is about to land.
+
+    A ``current`` memory refuses the edit. Any other state takes it, but its revision is
+    bumped in the same write, so a reviewer who read the old text is refused as stale.
+
+    Queries ``memory`` directly because ``memory`` imports this module. Only called
+    once a field would really change, and a store that predates the table has no
+    memories to protect.
+
+    Raises:
+        ValueError: ``note`` is the note of a ``current`` memory.
+    """
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory'"
+    ).fetchone():
+        return
+    row = conn.execute("SELECT state FROM memory WHERE note_id = ?", (note.id,)).fetchone()
+    if row is None:
+        return
+    if row["state"] == "current":
+        raise ValueError(
+            f"{note.slug} is a current {note.kind}; correct it with "
+            f"`oni memory replace {note.slug}` or propose a new one"
+        )
+    conn.execute("UPDATE memory SET revision = revision + 1 WHERE note_id = ?", (note.id,))
+
+
 def update_note(
     conn: sqlite3.Connection,
     slug: str,
@@ -142,13 +192,22 @@ def update_note(
     actor: str = "human",
     at: str | None = None,
 ) -> Note:
-    """Update a note, writing one event per changed field."""
+    """Update a note, writing one event per changed field.
+
+    A real change to the note of a proposed, rejected, or superseded memory bumps that
+    memory's revision, so a stale ``--expected-revision`` is refused.
+
+    Raises:
+        KeyError: no note has this slug.
+        ValueError: the note is a ``current`` decision memory and the update would
+            change its title, body, or kind. Use ``memory.replace`` instead.
+    """
     return _update(  # type: ignore[return-value]
         conn, "note", slug,
         {field: value for field, value in {
             "title": title, "body": body, "kind": kind
         }.items() if value is not None},
-        get_note, actor, at,
+        get_note, actor, at, guard=_guard_memory,
     )
 
 

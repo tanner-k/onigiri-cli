@@ -9,6 +9,7 @@ sql   = """
 SELECT date(done_at, 'weekday 0', '-6 days') AS week, COUNT(*) AS count
 FROM   item
 WHERE  done_at IS NOT NULL
+  AND (:visible_keys IS NULL OR item.key IN (SELECT value FROM json_each(:visible_keys)))
 GROUP BY week
 ORDER BY week
 """

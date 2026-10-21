@@ -2,8 +2,16 @@
 {% block title %}Onigiri — Board{% endblock %}
 {% block content %}
   <h1>Board</h1>
+  <form action="/board" method="get" class="filters board-mode" aria-label="Board organization">
+    {% include "scope_fields.html" %}
+    {% if under %}<input type="hidden" name="under" value="{{ under }}">{% endif %}
+    <button type="submit" name="group" value="flat" aria-pressed="{{ 'true' if board_group == 'flat' else 'false' }}">Flat board</button>
+    <button type="submit" name="group" value="epic" aria-pressed="{{ 'true' if board_group == 'epic' else 'false' }}">Group by epic</button>
+  </form>
 
   <form action="/board" method="get" class="filters">
+    {% include "scope_fields.html" %}
+    <input type="hidden" name="group" value="{{ board_group }}">
     <input type="text" name="under" placeholder="under (key)" value="{{ under or '' }}">
     <button type="submit">Filter</button>
   </form>
@@ -12,26 +20,50 @@
     <p class="notice">No item with key '{{ unknown_under_key }}'.</p>
   {% endif %}
 
-  <div class="board">
-    {% for status in statuses %}
-      <div class="column" data-status="{{ status }}">
-        <h2>{{ status }}</h2>
-        {% for item, item_labels in columns[status] %}
-          <div class="card kind kind-{{ item.kind }}" data-key="{{ item.key }}">
-            <a href="/item/{{ item.key }}">{{ item.key }}</a>
-            <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
-            {% if item.test_status == "red" %}
-              <span class="red" title="test is red">&#9679;</span>
-            {% endif %}
-            <div>{{ item.title }}</div>
-            {% for lbl in item_labels %}
-              <span class="label">{{ lbl.name }}</span>
-            {% endfor %}
-          </div>
+  {% if scope_overview %}
+    <section class="dashboard-context">
+      <h2>Scope {{ scope_key }}</h2>
+      <p>
+        {% for name, count in scope_overview["rollup"].items() %}
+          <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
         {% endfor %}
-      </div>
+        <a href="{{ project_url('/item/' ~ scope_key ~ '#context') }}">Full context</a>
+      </p>
+      {% if scope_overview["has_exceptions"] %}<h3>Needs attention</h3>{% endif %}
+      {% for name, page in scope_overview["exceptions"].items() %}
+        {% if page["items"] %}
+          <p class="dashboard-overview">
+            <span class="count">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ page["items"]|length }}</span>
+            {% for row in page["items"] %}
+              <a href="{{ project_url('/item/' ~ row["key"] ~ '#context') }}">{{ row["key"] }}</a>
+            {% endfor %}
+          </p>
+        {% endif %}
+      {% endfor %}
+    </section>
+  {% endif %}
+
+  {% if board_group == "epic" %}
+    <p class="fg-muted">Tasks grouped by epic, with their stories on each card. Collapse a lane to hide it.</p>
+    {% for lane in lanes %}
+      <details class="epic-lane" data-epic="{{ lane.epic.key }}" open>
+        <summary>
+          <span class="label kind-badge kind-epic">epic</span>
+          <a href="{{ project_url('/item/' ~ lane.epic.key) }}">{{ lane.epic.key }}</a>
+          <strong>{{ lane.epic.title }}</strong>
+          <span class="project-hint">{{ lane.project.title }} · {{ lane.count }} task{% if lane.count != 1 %}s{% endif %}</span>
+        </summary>
+        {% if not lane.count %}<p class="empty-state">No visible tasks in this epic.</p>{% endif %}
+        {% with columns=lane.columns, drag_group=lane.epic.key %}
+          {% include "board_columns.html" %}
+        {% endwith %}
+      </details>
+    {% else %}
+      <p class="empty-state">No epics match these filters.</p>
     {% endfor %}
-  </div>
+  {% else %}
+    {% with drag_group="board" %}{% include "board_columns.html" %}{% endwith %}
+  {% endif %}
 {% endblock %}
 {% block scripts %}
   <script src="/static/vendor/sortable.min.js"></script>

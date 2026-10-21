@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Onigiri — {{ goal.title }}{% endblock %}
 {% block content %}
-  <p class="ancestry"><a href="/goals">Goals</a> / {{ goal.slug }}</p>
+  <p class="ancestry"><a href="{{ project_url('/goals') }}">Goals</a> / {{ goal.slug }}</p>
   <h1>{{ goal.title }}</h1>
   <form class="goal-editor" data-slug="{{ goal.slug }}">
     <div class="goal-field">
@@ -41,7 +41,7 @@
   <h2>Advancing work</h2>
   <ul class="item-children">
     {% for item in advancing %}
-      <li><a href="/item/{{ item.key }}">{{ item.key }}</a> {{ item.title }}</li>
+      <li><a href="{{ project_url('/item/' ~ item.key) }}">{{ item.key }}</a> {{ item.title }}</li>
     {% else %}
       <li class="empty-state">No linked work.</li>
     {% endfor %}

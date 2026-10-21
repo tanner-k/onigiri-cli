@@ -1,0 +1,24 @@
+{
+  "item": {
+    "id": 166,
+    "key": "ONI-19",
+    "kind": "task",
+    "parent_id": 165,
+    "path": "ONI/ONI-11/ONI-18/ONI-19",
+    "repo_id": null,
+    "title": "Record the current resume and oversight baseline",
+    "body": "PLAN ONLY \u2014 do not begin until the developer authorizes execution.\n\nDeliverable: Capture the release subtree, manual resume steps, commands/bytes read, missing evidence and current ownership rules. Store a short attributed baseline note.\n\nAcceptance: Another reviewer can reproduce the counts and the exact resume procedure; no item status, historical evidence or production data is changed by measurement.\n\nUse this backlog: Use this release epic and its new task bodies; preserve the original review notes as the long-note examples.\n\nSuggested model: Luna\nPrerequisites: Execution authorization only\nCandidate files (confirm during implementation):\n- /Users/tannerkunz/coding/onigiri/docs/testing.md\n- /Users/tannerkunz/coding/onigiri/docs/routines.md\n\nExecution checklist (later):\n- Reproduce the acceptance failure in an isolated store.\n- Implement the smallest change using existing code and SQLite.\n- Run focused checks, then the existing full suite for the milestone.\n- Record actual command/results, revision, remaining blockers and next step; request review before completion.\nNo test target is assigned yet: acceptance tests have not been written.\n\nExecution authorized by the developer. Worktree: /Users/tannerkunz/coding/onigiri/.worktrees/agent-workflow-reliability; branch: codex/agent-workflow-reliability. Orchestrator coordinates ownership until atomic claims are implemented. Earlier planning-only instruction is superseded.",
+    "type": null,
+    "status": "working",
+    "test_target": null,
+    "test_status": "none",
+    "test_ran_at": null,
+    "priority": 10,
+    "position": 0.0,
+    "due": null,
+    "created_at": "2026-09-19T06:20:43",
+    "updated_at": "2026-09-20T04:04:06",
+    "done_at": null
+  },
+  "children": []
+}

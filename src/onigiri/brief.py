@@ -1,8 +1,8 @@
-"""The morning brief: what is due, what is moving, and what is red.
+"""Read-only summaries and their optional published notes.
 
-A brief is a ``note`` row before it is a notification. ``publish`` commits the
-row first and pushes second, so a dead ntfy server costs you a phone alert and
-never a record — a notification service is never the system of record.
+``publish`` commits a note first and pushes second, so a dead ntfy server costs
+you a phone alert and never a record — a notification service is never the
+system of record.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from onigiri import config, docs, events, keys, notify, query
+from onigiri import config, docs, events, keys, memory, notify, query
 from onigiri.models import Event, Item, Note
 
 #: Statuses that keep an item out of the brief. Its work is over.
@@ -35,13 +35,17 @@ class Brief:
     due: tuple[Item, ...]
     working: tuple[Item, ...]
     red: tuple[Item, ...]
+    pending_memories: int
 
 
 def _open(rows: list[Item]) -> tuple[Item, ...]:
     return tuple(i for i in rows if i.status not in CLOSED)
 
 
-def build_brief(conn: sqlite3.Connection, *, at: str | None = None) -> Brief:
+def build_brief(
+    conn: sqlite3.Connection, *, at: str | None = None, project: query.ProjectScope = None,
+    closed_before: str | None = None,
+) -> Brief:
     """Assemble the brief for the day containing ``at``.
 
     ``due`` is everything due on that day **or earlier** and not closed —
@@ -56,9 +60,12 @@ def build_brief(conn: sqlite3.Connection, *, at: str | None = None) -> Brief:
     return Brief(
         date=day,
         at=ts,
-        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT)),
-        working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT)),
-        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT)),
+        due=_open(query.list_items(conn, due_before=day, limit=SCAN_LIMIT, project=project,
+                                   closed_before=closed_before)),
+        working=tuple(query.list_items(conn, status="working", limit=SCAN_LIMIT, project=project)),
+        red=_open(query.list_items(conn, test_status="red", limit=SCAN_LIMIT, project=project,
+                                   closed_before=closed_before)),
+        pending_memories=memory.count(conn, project=project, state="pending"),
     )
 
 
@@ -78,6 +85,10 @@ def render_brief(brief: Brief) -> str:
     lines += _section("Due", brief.due)
     lines += _section("In progress", brief.working)
     lines += _section("Red tests", brief.red)
+    pending = f"Pending decisions: {brief.pending_memories}"
+    if brief.pending_memories:
+        pending += " — oni memory ls --state pending"
+    lines.append(pending)
     return "\n".join(lines)
 
 

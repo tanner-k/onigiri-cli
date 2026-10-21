@@ -53,21 +53,19 @@ def since(conn: sqlite3.Connection, ts: str) -> list[Event]:
 
 
 def for_item(
-    conn: sqlite3.Connection, key: str, *, limit: int = 200
+    conn: sqlite3.Connection, key: str, *, limit: int | None = 200
 ) -> list[Event]:
     """One item's history, newest first.
 
     ``(item_key, ts)`` is already indexed, because this is the query the
     history view and the digest both want.
     """
-    return [
-        Event.from_row(r)
-        for r in conn.execute(
-            "SELECT * FROM event WHERE item_key = ? ORDER BY ts DESC, id DESC"
-            " LIMIT ?",
-            (key, limit),
-        )
-    ]
+    sql = "SELECT * FROM event WHERE item_key = ? ORDER BY ts DESC, id DESC"
+    params: tuple[object, ...] = (key,)
+    if limit is not None:
+        sql += " LIMIT ?"
+        params += (limit,)
+    return [Event.from_row(r) for r in conn.execute(sql, params)]
 
 
 def for_goal(

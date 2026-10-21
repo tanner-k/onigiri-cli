@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS repo (
 
 CREATE TABLE IF NOT EXISTS item (
   id          INTEGER PRIMARY KEY,
+  revision    INTEGER NOT NULL DEFAULT 1,
   key         TEXT UNIQUE NOT NULL,
   kind        TEXT NOT NULL CHECK (kind IN ('project','epic','story','task')),
   parent_id   INTEGER REFERENCES item(id) ON DELETE CASCADE,
@@ -23,12 +24,17 @@ CREATE TABLE IF NOT EXISTS item (
   test_status TEXT NOT NULL DEFAULT 'none'
               CHECK (test_status IN ('none','red','green')),
   test_ran_at TEXT,
+  last_check  TEXT,
   priority    INTEGER NOT NULL DEFAULT 0,
   position    REAL NOT NULL DEFAULT 0,
   due         TEXT,
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
-  done_at     TEXT
+  done_at     TEXT,
+  claim_owner      TEXT,
+  claim_session    TEXT,
+  claim_token      TEXT,
+  claim_expires_at TEXT
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS item_parent ON item(parent_id);
@@ -200,3 +206,41 @@ CREATE TRIGGER IF NOT EXISTS note_fts_upd AFTER UPDATE ON note BEGIN
   VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.slug);
   INSERT INTO note_fts (rowid, title, body, slug) VALUES (NEW.id, NEW.title, NEW.body, NEW.slug);
 END;
+
+-- No SCHEMA_VERSION bump: a v3 store re-runs this file on every write open, so the table appears without one.
+CREATE TABLE IF NOT EXISTS recall_log (
+  id       INTEGER PRIMARY KEY,
+  ts       TEXT NOT NULL,
+  actor    TEXT NOT NULL,
+  mode     TEXT NOT NULL CHECK (mode IN ('recall','expand')),
+  project  TEXT,
+  anchor   TEXT,
+  query    TEXT,
+  returned TEXT NOT NULL,
+  chars    INTEGER NOT NULL
+) STRICT;
+
+-- A memory is metadata over one note (statement = title, rationale = body).
+-- Staleness is never stored; memory.STALE_SQL computes it at read time.
+-- No SCHEMA_VERSION bump, for the same reason as recall_log above.
+CREATE TABLE IF NOT EXISTS memory (
+  note_id     INTEGER PRIMARY KEY REFERENCES note(id) ON DELETE CASCADE,
+  revision    INTEGER NOT NULL DEFAULT 1,
+  -- project_id is the project at write time; readers use memory.PROJECT_SQL, which
+  -- follows scope_id's current path so moving a scope item moves its memory.
+  project_id  INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  scope_id    INTEGER REFERENCES item(id) ON DELETE CASCADE,  -- NULL = project-wide
+  state       TEXT NOT NULL CHECK (state IN ('proposed','current','rejected','superseded')),
+  capture     TEXT NOT NULL CHECK (capture IN ('chat-approved','proposed')),
+  source_type TEXT NOT NULL CHECK (source_type IN ('chat','item','note')),
+  source_id   INTEGER,
+  session     TEXT,
+  excerpt     TEXT NOT NULL CHECK (length(excerpt) > 0),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  CHECK ((source_type = 'chat') = (source_id IS NULL)),
+  CHECK (source_type != 'chat' OR session IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_project ON memory(project_id, state);

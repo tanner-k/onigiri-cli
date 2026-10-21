@@ -583,8 +583,8 @@ oni show KEY [--children]              one item, its body, labels, parent chain
 oni tree KEY [--depth N]               indented subtree
 oni ls [--status S] [--kind K] [--label L] [--repo R] [--test red] [--due today]
 oni search QUERY [--notes] [--items]   FTS5, ranked, with snippets
-oni brief [--date D]                   morning brief text
-oni digest [--date D]                  end-of-day change summary
+oni brief [--date D] [--publish] [--push]    morning brief text
+oni digest [--date D] [--publish] [--push]   end-of-day change summary
 
 # writing
 oni add --kind K --parent KEY --title T [--test TARGET] [--type feature] [--due D]
@@ -676,8 +676,8 @@ cron skips the job **forever**; launchd `StartCalendarInterval` fires on wake. F
 
 | Agent | Schedule | Command |
 |---|---|---|
-| `morning-brief` | weekdays 07:00 | `oni brief --push` → ntfy |
-| `evening-digest` | weekdays 18:00 | `oni digest --push` → ntfy |
+| `morning-brief` | weekdays 07:00 | `oni brief --publish --push` → ntfy |
+| `evening-digest` | weekdays 18:00 | `oni digest --publish --push` → ntfy |
 | `calendar` | always up (`KeepAlive`) | `oni serve-ics` |
 | `markdown-export` | nightly 23:30 | `oni export --md --commit` |
 

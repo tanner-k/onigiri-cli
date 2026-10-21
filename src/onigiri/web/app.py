@@ -122,6 +122,20 @@ def create_app() -> FastAPI:
     application.add_middleware(HostGuard)
     application.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
     application.include_router(views.router)
+
+    @application.exception_handler(views.UnknownProject)
+    async def unknown_project(request: Request, exc: views.UnknownProject):  # type: ignore[no-untyped-def]
+        # A stale bookmark must land on a page that can leave the bad scope.
+        conn = db.connect(config.db_path(), read_only=True)
+        try:
+            context = views.project_context(request, conn, None)
+        finally:
+            conn.close()
+        return templates.TemplateResponse(
+            request, "404.html", {**context, "key": None, "missing_project": exc.key},
+            status_code=404,
+        )
+
     application.include_router(api.router)
     return application
 

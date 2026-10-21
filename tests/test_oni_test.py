@@ -1,5 +1,7 @@
 import json
 import shlex
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -29,7 +31,18 @@ def home(tmp_path, monkeypatch):
 
 
 def run(*args: str) -> int:
-    return cli.main(list(args))
+    argv = list(args)
+    command = next((arg for arg in argv if arg in {"set", "mv", "claim", "renew", "release", "test"}), None)
+    if command is not None and "--expected-revision" not in argv:
+        key = argv[argv.index(command) + 1]
+        conn = db.connect(config.db_path())
+        try:
+            item = items.get_item(conn, key)
+        finally:
+            conn.close()
+        if item is not None:
+            argv.extend(("--expected-revision", str(item.revision)))
+    return cli.main(argv)
 
 
 def _task(conn, *, slug: str = "AUTH"):
@@ -46,6 +59,12 @@ def managed(home, tmp_path):
     (d / "tests").mkdir(parents=True)
     (d / "tests" / "test_auth.py").write_text("def test_login(): pass\n")
     (d / ".onigiri.toml").write_text(CONFIG_GREEN, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(d)], check=True)
+    subprocess.run(["git", "-C", str(d), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(d), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"], check=True,
+    )
 
     run("repo", "add", str(d))
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH",
@@ -64,7 +83,7 @@ def test_repo_for_item_walks_up_to_an_ancestor(conn, tmp_path: Path) -> None:
     d.mkdir()
     repo = repos.add_repo(conn, d)
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    items.update_item(conn, "AUTH", repo_id=repo.id)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=repo.id)
     items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
     items.create_item(conn, kind="story", title="Login", parent_key="AUTH-1")
     items.create_item(conn, kind="task", title="Log in", parent_key="AUTH-2")
@@ -85,7 +104,7 @@ def test_record_test_result_stamps_status_and_time(conn) -> None:
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    after = items.record_test_result(conn, it.key, run_result, actor="agent:claude")
+    after = items.record_test_result(conn, it.key, run_result, expected_revision=items.require_item(conn, it.key).revision, actor="agent:claude")
     assert after.test_status == "green"
     assert after.test_ran_at is not None
     row = conn.execute(
@@ -96,14 +115,35 @@ def test_record_test_result_stamps_status_and_time(conn) -> None:
     assert row["actor"] == "agent:claude"
 
 
+def test_record_test_result_keeps_one_structured_check_event(conn) -> None:
+    it = _task(conn)
+    run_result = runner.TestRun(
+        status="green", argv=("pytest", "x"), returncode=0,
+        stdout="", stderr="", timed_out=False, duration_s=0.4,
+    )
+    after = items.record_test_result(
+        conn, it.key, run_result, expected_revision=it.revision,
+    )
+    assert after.last_check is not None
+    evidence = json.loads(after.last_check)
+    assert evidence["source"] == "local"
+    assert evidence["outcome"] == "green"
+    assert evidence["observed_item_revision"] == it.revision
+    assert evidence["recorded_item_revision"] == after.revision
+    event = conn.execute(
+        "SELECT new FROM event WHERE item_key = ? AND field = 'check_result'", (it.key,)
+    ).fetchone()
+    assert event is not None and json.loads(event["new"]) == evidence
+
+
 def test_record_test_result_appends_an_event_even_when_unchanged(conn) -> None:
     it = _task(conn)
     red = runner.TestRun(
         status="red", argv=("pytest", "x"), returncode=1,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    items.record_test_result(conn, it.key, red)
-    items.record_test_result(conn, it.key, red)
+    items.record_test_result(conn, it.key, red, expected_revision=items.require_item(conn, it.key).revision)
+    items.record_test_result(conn, it.key, red, expected_revision=items.require_item(conn, it.key).revision)
     count = conn.execute(
         "SELECT count(*) c FROM event WHERE item_key = ? AND field = 'test_status'",
         (it.key,),
@@ -120,7 +160,7 @@ def test_record_test_result_records_the_reason_a_verdict_defied_the_exit_code(
         stdout="", stderr="", timed_out=False, duration_s=0.4,
         reason="'tests/test_auth.py::test_typo' matched no executed test",
     )
-    items.record_test_result(conn, it.key, no_evidence)
+    items.record_test_result(conn, it.key, no_evidence, expected_revision=items.require_item(conn, it.key).revision)
     row = conn.execute(
         "SELECT new FROM event WHERE item_key = ? AND field = 'test_reason'", (it.key,)
     ).fetchone()
@@ -133,7 +173,7 @@ def test_record_test_result_records_no_reason_event_for_an_ordinary_result(conn)
         status="green", argv=("pytest", "x"), returncode=0,
         stdout="", stderr="", timed_out=False, duration_s=0.4,
     )
-    items.record_test_result(conn, it.key, plain)
+    items.record_test_result(conn, it.key, plain, expected_revision=items.require_item(conn, it.key).revision)
     count = conn.execute(
         "SELECT count(*) c FROM event WHERE item_key = ? AND field = 'test_reason'",
         (it.key,),
@@ -148,7 +188,7 @@ def test_record_test_result_records_a_timeout_event(conn) -> None:
         stdout="", stderr="timed out after 1s and was killed",
         timed_out=True, duration_s=1.0,
     )
-    items.record_test_result(conn, it.key, timed_out)
+    items.record_test_result(conn, it.key, timed_out, expected_revision=items.require_item(conn, it.key).revision)
     row = conn.execute(
         "SELECT new FROM event WHERE item_key = ? AND field = 'test_timeout'", (it.key,)
     ).fetchone()
@@ -217,6 +257,93 @@ def test_oni_test_json_reports_the_argv_that_ran(managed, capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert out["run"]["argv"][-1] == TARGET
     assert out["item"]["test_status"] == "green"
+
+
+def test_oni_test_records_local_source_identity(managed, capsys) -> None:
+    capsys.readouterr()
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source"] == "local"
+    assert evidence["target"] == TARGET
+    assert evidence["repository"]
+    assert evidence["worktree"] == str(managed.resolve())
+    assert evidence["source_fingerprint_before"] == evidence["source_fingerprint_after"]
+
+
+def test_source_fingerprint_distinguishes_dirty_content(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tracked.py").write_text("value = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.py"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+    clean = runner.capture_source_identity(repo)
+    (repo / "tracked.py").write_text("value = 2\n", encoding="utf-8")
+    dirty = runner.capture_source_identity(repo)
+    assert clean["dirty"] is False
+    assert dirty["dirty"] is True
+    assert clean["fingerprint"] != dirty["fingerprint"]
+
+
+def test_oni_test_marks_a_tracked_mode_change_during_the_run_unsuitable(managed, capsys) -> None:
+    command = (
+        "import os, pathlib, sys; os.chmod('tests/test_auth.py', 0o755); "
+        f"pathlib.Path(sys.argv[1]).write_text({stubs.one_case(TARGET)!r})"
+    )
+    (managed / ".onigiri.toml").write_text(
+        stubs.config(test=f"{PY} -c {shlex.quote(command)} {{report}} {{target}}"),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q", str(managed)], check=True)
+    subprocess.run(["git", "-C", str(managed), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(managed), "-c", "user.email=test@example.com",
+         "-c", "user.name=Test", "commit", "-qm", "initial"],
+        check=True,
+    )
+
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source_fingerprint_before"] != evidence["source_fingerprint_after"]
+    assert evidence["provenance_suitable"] is False
+
+
+def test_oni_test_marks_an_initialized_repository_without_head_unsuitable(managed, capsys) -> None:
+    shutil.rmtree(managed / ".git")
+    subprocess.run(["git", "init", "-q", str(managed)], check=True)
+    subprocess.run(["git", "-C", str(managed), "add", "."], check=True)
+
+    assert run("test", "AUTH-3") == 0
+    capsys.readouterr()
+    run("show", "AUTH-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["commit"] is None
+    assert evidence["source_fingerprint_before"] is None
+    assert evidence["source_fingerprint_after"] is None
+    assert evidence["provenance_suitable"] is False
+
+
+def test_oni_test_records_explicit_not_applicable_reason(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Loose", "--slug", "INBOX")
+    run("add", "--kind", "epic", "--title", "v1", "--parent", "INBOX")
+    run("add", "--kind", "story", "--title", "Loose", "--parent", "INBOX-1")
+    run("add", "--kind", "task", "--title", "Docs", "--parent", "INBOX-2")
+    capsys.readouterr()
+    assert run("test", "INBOX-3", "--not-applicable", "--reason", "documentation only") == 0
+    capsys.readouterr()
+    run("show", "INBOX-3", "--json")
+    evidence = json.loads(json.loads(capsys.readouterr().out)["last_check"])
+    assert evidence["source"] == "not_applicable"
+    assert evidence["outcome"] == "not_applicable"
+    assert evidence["reason"] == "documentation only"
 
 
 # --- exit 0 having run nothing --------------------------------------------

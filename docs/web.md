@@ -13,10 +13,58 @@ calendar feed. Both may run at once; they share the database, not a process.
 | Summary | `/` | Project rollups, red and due work, and a compact list of active goals. |
 | Table | `/table` | Filterable grid over project items only — the primary surface. |
 | Board | `/board` | Kanban of project items by status. Drag a card to change status. |
+| Hierarchy | `/hierarchy` | Expandable project → epic → story → task tree. |
 | Item | `/item/{key}` | One item: body, children, labels, test status, event history. |
 | Notes | `/notes`, `/notes/{slug}` | List notes, then edit one in a textarea with a live preview. |
 | Goals | `/goals`, `/goals/{slug}` | List and edit outcome goals, with status, measure, target, accountability, cadence, links, and history. |
 | Charts | `/charts` | Every configured chart, each running its own SQL over the database. |
+
+Projects are listed as clickable buttons across the top of Summary, Table,
+Board, and the other views. Click a project to select it, click more to view
+several together, and click a selected project to remove it. With none selected,
+all projects are visible. **Clear filters** resets the current view, including
+project, search, subtree, and history filters.
+
+**Hide filters** collapses this area to a compact line that still shows the
+selected project keys. **Show filters** expands it again. The browser remembers
+this preference across views and reloads; hiding the controls keeps selections
+active.
+
+The **Hierarchy** view groups every visible item under its actual parent.
+Projects start expanded; expand epics and stories to reveal their children, or
+use **Expand all** and **Collapse all**. Each row shows its kind, key, title,
+and status; item keys link to the existing detail pages. Branch counts include
+only visible direct children. Project selections and the seven-day history
+filter apply here too, while empty parents stay visible. Individual branches
+work without JavaScript. The complete tree is loaded so large projects are
+not truncated by the list views' row limits.
+
+Selections stay in the URL (`?project=ONI&project=OTHER`) and follow navigation,
+forms, search, and sorting. Tabs can therefore keep independent selections,
+and existing single-project bookmarks still work. Project membership follows
+the current hierarchy, including work moved from another project. Notes and
+goals appear when directly linked to any selected project or one of its items;
+unlinked records remain in the unfiltered view. Changing projects clears the
+previous `under` subtree. On detail pages, changing filters opens the list (or
+Summary for an item). Without JavaScript, use the Apply buttons.
+
+By default, tasks marked **done** or **dropped** more than seven days ago are
+hidden from lists, search, summary counts and exceptions, child/goal task lists,
+and built-in charts. Tasks closed exactly seven days ago or more recently stay
+visible, as does unfinished work of any age. The clock starts at completion
+(`done_at`) or the latest dropped status event; a later edit does not make a
+closed task reappear. Legacy records without a closure timestamp use
+`updated_at`. Projects, epics, and stories are not aged out.
+
+Check **Show older completed and dropped tasks** (`show_closed=1`) to include
+history. This setting also follows navigation and filters. Direct task links
+and their event history remain accessible. These are display filters: no rows
+are deleted, and CLI queries retain their existing full-history behavior.
+
+Built-in charts filter source rows before aggregation. Custom charts, including
+overrides of built-in examples, are available when all projects and older
+completed tasks are shown, because their arbitrary SQL cannot guarantee these
+filters.
 
 The Summary includes the active-goal count and up to five recently updated
 active goals, each linking to its detail page. Table and Board are item-only:
@@ -36,6 +84,14 @@ other filters narrow that; without it, they compose directly onto
 table library.
 
 `/board` takes `under=KEY` to scope the board to one epic or story.
+**Group by epic** (`group=epic`) gives each epic a collapsible lane with status
+columns containing its tasks. Cards link to their parent story; lane headers
+show the project, epic, and visible task count. Collapsed lanes are remembered
+in this browser. **Flat board** returns to the original mixed-item columns.
+Project, history, and subtree filters apply to both modes. Clear filters keeps
+the selected layout. Grouped mode includes all matching tasks without a row cap.
+Dragging changes status/order within an epic; it never changes parentage or
+moves a card to another epic. Empty epics remain visible with an empty state.
 
 ## Security model
 

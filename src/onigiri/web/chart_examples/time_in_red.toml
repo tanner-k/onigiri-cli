@@ -11,6 +11,7 @@ WITH transitions AS (
          LEAD(ts) OVER (PARTITION BY item_key ORDER BY ts) AS next_ts
   FROM   event
   WHERE  field = 'test_status'
+    AND (:visible_keys IS NULL OR item_key IN (SELECT value FROM json_each(:visible_keys)))
 )
 SELECT item_key, (julianday(next_ts) - julianday(ts)) * 24 AS hours_red
 FROM   transitions

@@ -45,8 +45,8 @@ def _weekdays_at(hour: int, minute: int = 0) -> tuple[dict[str, int], ...]:
 
 
 AGENTS: tuple[Agent, ...] = (
-    Agent("morning-brief", ("brief", "--push"), _weekdays_at(7)),
-    Agent("evening-digest", ("digest", "--push"), _weekdays_at(18)),
+    Agent("morning-brief", ("brief", "--publish", "--push"), _weekdays_at(7)),
+    Agent("evening-digest", ("digest", "--publish", "--push"), _weekdays_at(18)),
     Agent("markdown-export", ("export", "--md", "--commit"),
           ({"Hour": 23, "Minute": 30},)),
     # The calendar is a server, not a schedule: Calendar.app polls it every five

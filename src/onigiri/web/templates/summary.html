@@ -19,6 +19,27 @@
                 {% endif %}
               {% endfor %}
             </span>
+            {% set overview = project_overviews[project.key] %}
+            <p class="fg-muted dashboard-overview">
+              {% for name, count in overview["rollup"].items() %}
+                <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
+              {% endfor %}
+            </p>
+            {% if overview["has_exceptions"] %}<p class="dashboard-overview"><strong>Needs attention</strong></p>{% endif %}
+            <p class="dashboard-overview">
+              {% for name, page in overview["exceptions"].items() %}
+                {% if page["items"] %}
+                  <span class="count">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ page["items"]|length }}</span>
+                {% endif %}
+              {% endfor %}
+              <a href="{{ project_url('/item/' ~ project.key ~ '#context') }}">Context</a>
+              <a href="{{ project_url('/board?under=' ~ project.key) }}">Board</a>
+            </p>
+            {% for name, page in overview["exceptions"].items() %}
+              {% for row in page["items"] %}
+                <a class="dashboard-exception" href="{{ project_url('/item/' ~ row["key"] ~ '#context') }}">{{ row["key"] }}</a>
+              {% endfor %}
+            {% endfor %}
           </li>
         {% endfor %}
       </ul>
@@ -31,7 +52,7 @@
       <ul class="item-list">
         {% for item in red_items %}
           <li class="kind kind-{{ item.kind }}">
-            <a href="/item/{{ item.key }}">
+            <a href="{{ project_url('/item/' ~ item.key) }}">
               <span class="label">{{ item.key }}</span>
               <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
               {{ item.title }}
@@ -48,7 +69,7 @@
       <ul class="item-list">
         {% for item in due_items %}
           <li class="kind kind-{{ item.kind }}">
-            <a href="/item/{{ item.key }}">
+            <a href="{{ project_url('/item/' ~ item.key) }}">
               <span class="label">{{ item.key }}</span>
               <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
               {{ item.title }}
@@ -68,7 +89,7 @@
       <ul class="item-list">
         {% for item in working_items %}
           <li class="kind kind-{{ item.kind }}">
-            <a href="/item/{{ item.key }}">
+            <a href="{{ project_url('/item/' ~ item.key) }}">
               <span class="label">{{ item.key }}</span>
               <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
               {{ item.title }}
@@ -85,18 +106,18 @@
       <ul class="goal-list">
         {% for goal in active_goals %}
           <li>
-            <a href="/goals/{{ goal.slug }}">{{ goal.title }}</a>
+            <a href="{{ project_url('/goals/' ~ goal.slug) }}">{{ goal.title }}</a>
           </li>
         {% endfor %}
       </ul>
-      <a href="/goals">View all goals</a>
+      <a href="{{ project_url('/goals') }}">View all goals</a>
     </section>
   {% endif %}
 
   {% if not projects and not red_items and not due_items and active_goal_count == 0 and not working_items %}
     <p class="empty-state">
       Welcome to Onigiri. Create a project to get started, or explore the
-      <a href="/table">table</a> view to see everything.
+      <a href="{{ project_url('/table') }}">table</a> view to see everything.
     </p>
   {% endif %}
 

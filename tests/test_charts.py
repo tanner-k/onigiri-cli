@@ -69,7 +69,7 @@ def db_path(tmp_path: Path) -> Path:
     story = items.create_item(conn, kind="story", title="Login", parent_key=epic.key, at=NOW)
     task = items.create_item(conn, kind="task", title="t", parent_key=story.key, at=NOW)
     items.update_item(
-        conn, task.key, status="done", force=True, reason="chart fixture",
+        conn, task.key, expected_revision=items.require_item(conn, task.key).revision, status="done", force=True, reason="chart fixture",
         at="2026-08-02T00:00:00",
     )
     conn.close()
@@ -198,6 +198,37 @@ def test_a_readable_select_still_works_through_the_same_guard(db_path: Path, tmp
     )
     spec = charts.render(db_path, cfg)
     assert spec["data"]["values"] == [{"x": "AUTH-3"}]
+
+
+@pytest.mark.parametrize(
+    ("sql", "field"),
+    (
+        ("SELECT claim_token AS x FROM item WHERE key = 'AUTH-3'", "x"),
+        ("SELECT * FROM item WHERE key = 'AUTH-3'", "key"),
+        ("SELECT i.claim_token AS x FROM item AS i WHERE key = 'AUTH-3'", "x"),
+        ("SELECT claim_token || '' AS x FROM item WHERE key = 'AUTH-3'", "x"),
+    ),
+)
+def test_chart_sql_cannot_read_claim_tokens(
+    db_path: Path, tmp_path: Path, sql: str, field: str
+) -> None:
+    conn = db.connect(db_path)
+    token = items.claim(
+        conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, owner="agent:chart", session="chart-test", at=NOW
+    ).claim_token
+    conn.close()
+
+    with pytest.raises(charts.ChartError) as exc_info:
+        charts.render(
+            db_path,
+            _cfg(
+                source=tmp_path / "private.toml",
+                sql=sql,
+                encoding={"x": {"field": field, "type": "nominal"}},
+            ),
+        )
+
+    assert token not in str(exc_info.value)
 
 
 # --------------------------------------------------------------------------

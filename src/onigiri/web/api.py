@@ -29,8 +29,13 @@ class Move(BaseModel):
     """
 
     status: Literal[STATUSES]
+    expected_revision: int
     after: str | None = None
     before: str | None = None
+    session: str | None = None
+    claim_token: str | None = None
+    override_claim: bool = False
+    reason: str | None = None
 
 
 def _resolve_neighbor(
@@ -94,10 +99,13 @@ def move_card(
     try:
         item = items_mod.update_item(
             conn, key, status=move.status, position=position, actor="human",
+            expected_revision=move.expected_revision, session=move.session,
+            claim_token=move.claim_token, override_claim=move.override_claim,
+            reason=move.reason,
         )
     except KeyError:
         return JSONResponse({"error": f"no item with key {key!r}"}, status_code=404)
-    except items_mod.DoneGateError as e:
+    except (items_mod.DoneGateError, items_mod.ClaimError, items_mod.RevisionConflict) as e:
         return JSONResponse({"error": str(e)}, status_code=409)
     return JSONResponse(asdict(item))
 
@@ -147,12 +155,15 @@ def save_note(
     """Save a note's body through ``docs.update_note`` — markdown in, markdown out.
 
     Returns:
-        200 with the updated note; 404 for an unknown slug.
+        200 with the updated note; 404 for an unknown slug; 409 when the note is a
+        current decision memory, which only ``oni memory replace`` may change.
     """
     try:
         note = docs.update_note(conn, slug, body=edit.body, actor="human")
     except KeyError:
         return JSONResponse({"error": f"no note with slug {slug!r}"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(asdict(note))
 
 

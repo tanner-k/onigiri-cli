@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -37,7 +38,7 @@ def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
     _check_sqlite_version()
     path = Path(path)
     if read_only:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
     else:
         conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
@@ -57,8 +58,109 @@ def _has_schema(conn: sqlite3.Connection) -> bool:
     ).fetchone() is not None
 
 
-def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+def validate_schema_version(conn: sqlite3.Connection) -> None:
+    """Reject a store that a read-only caller cannot safely interpret."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != SCHEMA_VERSION:
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"database schema version {version} is newer than supported version "
+                f"{SCHEMA_VERSION}"
+            )
+        raise RuntimeError(
+            f"database schema version {version} needs migration to {SCHEMA_VERSION}"
+        )
+
+
+def _backup_snapshot(conn: sqlite3.Connection) -> dict[str, list[Any]]:
+    """The authoritative rows whose committed identity proves a restore."""
+    item_columns = {row[1] for row in conn.execute("PRAGMA table_info(item)")}
+    return {
+        "keys": [row[0] for row in conn.execute("SELECT key FROM item ORDER BY key")],
+        "links": [tuple(row) for row in conn.execute(
+            "SELECT src_type,src_id,dst_type,dst_id,predicate FROM link ORDER BY id"
+        )],
+        "evidence": [tuple(row) for row in conn.execute(
+            "SELECT key,last_check FROM item WHERE last_check IS NOT NULL ORDER BY key"
+        )] if "last_check" in item_columns else [],
+        "events": [tuple(row) for row in conn.execute("SELECT * FROM event ORDER BY id")],
+    }
+
+
+def backup(source: Path | str, destination: Path | str) -> dict[str, object]:
+    """Copy ``source`` with SQLite's backup API and validate the new restore.
+
+    The source is opened read-only and never initialized or migrated, so this
+    also works for a supported pre-upgrade store.  ``destination`` must not
+    exist: a backup never replaces a store selected by the caller.
+    """
+    source_path = Path(source)
+    destination_path = Path(destination)
+    if not source_path.is_file():
+        raise ValueError(f"source database does not exist: {source_path}")
+    try:
+        with destination_path.open("xb"):
+            pass
+    except FileExistsError as exc:
+        raise ValueError(f"backup destination already exists: {destination_path}") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot create backup destination {destination_path}: {exc}") from exc
+
+    source_conn: sqlite3.Connection | None = None
+    destination_conn: sqlite3.Connection | None = None
+    try:
+        source_conn = connect(source_path, read_only=True)
+        source_conn.execute("BEGIN")
+        snapshot = _backup_snapshot(source_conn)
+        destination_conn = sqlite3.connect(destination_path)
+        source_conn.backup(destination_conn)
+        destination_conn.close()
+        destination_conn = None
+
+        restored = connect(destination_path, read_only=True)
+        try:
+            integrity = [row[0] for row in restored.execute("PRAGMA integrity_check")]
+            if integrity != ["ok"]:
+                raise ValueError("backup validation failed: integrity_check did not return ok")
+            if _backup_snapshot(restored) != snapshot:
+                raise ValueError("backup validation failed: restored rows differ from source snapshot")
+        finally:
+            restored.close()
+    except sqlite3.Error as exc:
+        raise ValueError(f"backup failed: {exc}") from exc
+    finally:
+        if destination_conn is not None:
+            destination_conn.close()
+        if source_conn is not None:
+            source_conn.close()
+
+    return {
+        "source": str(source_path),
+        "destination": str(destination_path),
+        **{name: len(rows) for name, rows in snapshot.items()},
+    }
+
+
+def _user_version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _begin_at(conn: sqlite3.Connection, expected: int) -> bool:
+    """Take the write lock, then confirm nobody migrated while we waited.
+
+    Returns False (lock released) when another opener already moved the store
+    past ``expected``; the caller must then re-read the version, not migrate.
+    """
     conn.execute("BEGIN IMMEDIATE")
+    if _user_version(conn) != expected:
+        conn.rollback()
+        return False
+    return True
+
+
+def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
+    if not _begin_at(conn, 0):
+        return
     try:
         from onigiri import keys
 
@@ -156,7 +258,37 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
               ), 0);
             END"""
         )
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version = 1")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add optimistic revision and private claim generation fields."""
+    if not _begin_at(conn, 1):
+        return
+    try:
+        conn.execute("ALTER TABLE item ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_owner TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_session TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_token TEXT")
+        conn.execute("ALTER TABLE item ADD COLUMN claim_expires_at TEXT")
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add nullable structured check evidence without rewriting history."""
+    if not _begin_at(conn, 2):
+        return
+    try:
+        conn.execute("ALTER TABLE item ADD COLUMN last_check TEXT")
+        conn.execute("PRAGMA user_version = 3")
         conn.commit()
     except Exception:
         conn.rollback()
@@ -165,7 +297,7 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     """Initialize or migrate the database to the current schema version."""
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    version = _user_version(conn)
     if version > SCHEMA_VERSION:
         raise RuntimeError(
             f"database schema version {version} is newer than supported version "
@@ -173,7 +305,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         )
     if version == 0 and _has_schema(conn):
         _migrate_v0_to_v1(conn)
-        return
+        version = _user_version(conn)
     if version == 0:
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
         try:
@@ -185,5 +317,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
             conn.rollback()
             raise
         return
+    if version == 1:
+        _migrate_v1_to_v2(conn)
+        version = _user_version(conn)
+    if version == 2:
+        _migrate_v2_to_v3(conn)
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

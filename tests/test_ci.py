@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -122,7 +123,7 @@ def test_an_artifact_with_no_xml_is_a_clear_error(repo, monkeypatch, tmp_path) -
 @pytest.fixture
 def board(conn, repo):
     items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
-    items.update_item(conn, "AUTH", repo_id=repo.id)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, repo_id=repo.id)
     items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
     items.create_item(conn, kind="story", title="Login", parent_key="AUTH-1")
     items.create_item(conn, kind="task", title="Log in", parent_key="AUTH-2",
@@ -136,6 +137,13 @@ def board(conn, repo):
 def _stub_gh(monkeypatch, tmp_path: Path, body: str) -> None:
     monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
     monkeypatch.setattr(
+        ci, "run_metadata",
+        lambda repo, run_id: ci.CIRun(
+            id=run_id, head_sha="abc123", started_at="2026-09-19T12:00:00Z",
+            finished_at="2026-09-19T12:01:00Z", url="https://example.test/runs/987",
+        ),
+    )
+    monkeypatch.setattr(
         ci, "download_artifact",
         lambda repo, run_id, dest, name=ci.ARTIFACT_NAME: [
             _xml(tmp_path, "junit.xml", body)
@@ -145,8 +153,9 @@ def _stub_gh(monkeypatch, tmp_path: Path, body: str) -> None:
 
 def test_sync_updates_matching_targets(board, repo, monkeypatch, tmp_path) -> None:
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
-    updated = ci.sync(board, repo)
-    assert dict(updated) == {"AUTH-3": "green", "AUTH-4": "red"}
+    result = ci.sync(board, repo)
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-4": "red"}
+    assert result.rejected == []
     assert items.require_item(board, "AUTH-3").test_status == "green"
     assert items.require_item(board, "AUTH-4").test_status == "red"
 
@@ -165,11 +174,22 @@ def test_sync_records_one_event_per_item_with_a_ci_actor(
     ]
 
 
+def test_sync_records_ci_run_provenance(board, repo, monkeypatch, tmp_path) -> None:
+    _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
+    ci.sync(board, repo)
+    evidence = json.loads(items.require_item(board, "AUTH-3").last_check)
+    assert evidence["source"] == "ci"
+    assert evidence["commit"] == "abc123"
+    assert evidence["ci_run_id"] == "987"
+    assert evidence["ci_run_url"] == "https://example.test/runs/987"
+
+
 def test_sync_leaves_unmatched_and_untargeted_items_alone(
     board, repo, monkeypatch, tmp_path
 ) -> None:
     _stub_gh(monkeypatch, tmp_path, VITEST_XML)
-    assert ci.sync(board, repo) == []
+    result = ci.sync(board, repo)
+    assert result.updated == [] and result.rejected == []
     assert items.require_item(board, "AUTH-5").test_status == "none"
 
 
@@ -186,19 +206,78 @@ def test_sync_does_not_touch_items_from_another_repo(
         board, kind="task", title="Elsewhere", parent_key=story.key,
         test_target="tests/test_auth.py::test_login",
     )
-    items.update_item(board, task.key, repo_id=other.id)
+    items.update_item(board, task.key, expected_revision=items.require_item(board, task.key).revision, repo_id=other.id)
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
     ci.sync(board, repo)
     assert items.require_item(board, task.key).test_status == "none"
 
 
-def test_sync_never_opens_the_done_gate_by_itself(
+def test_sync_rejects_ci_evidence_when_its_sha_is_not_delivered(
     board, repo, monkeypatch, tmp_path
 ) -> None:
     _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
     ci.sync(board, repo)
     # AUTH-4 came back red, so it is still refused.
     with pytest.raises(items.DoneGateError):
-        items.update_item(board, "AUTH-4", status="done")
-    # AUTH-3 came back green, so it is now allowed.
-    assert items.update_item(board, "AUTH-3", status="done").status == "done"
+        items.update_item(board, "AUTH-4", expected_revision=items.require_item(board, "AUTH-4").revision, status="done")
+    # AUTH-3 is green, but the synthetic CI SHA cannot describe this checkout.
+    with pytest.raises(items.DoneGateError, match="delivered commit"):
+        items.update_item(board, "AUTH-3", expected_revision=items.require_item(board, "AUTH-3").revision, status="done")
+
+
+def _add_third_target(board) -> None:
+    items.create_item(board, kind="task", title="Boom", parent_key="AUTH-2",
+                      test_target="tests/test_auth.py::test_boom")
+
+
+def test_sync_reports_a_claimed_middle_target_and_still_runs_later_ones(
+    board, repo, monkeypatch, tmp_path
+) -> None:
+    _add_third_target(board)  # AUTH-6, after the claimed AUTH-4
+    items.claim(board, "AUTH-4", owner="agent:a", session="s1",
+                expected_revision=items.require_item(board, "AUTH-4").revision)
+    _stub_gh(monkeypatch, tmp_path, PYTEST_XML)
+
+    result = ci.sync(board, repo)
+
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-6": "red"}
+    assert [k for k, _ in result.rejected] == ["AUTH-4"]
+    assert "claim" in result.rejected[0][1].lower()
+    assert items.require_item(board, "AUTH-4").test_status == "none"
+    assert items.require_item(board, "AUTH-6").test_status == "red"
+
+
+def test_sync_reports_a_target_edited_during_download_and_runs_the_rest(
+    board, repo, monkeypatch, tmp_path
+) -> None:
+    _add_third_target(board)
+    monkeypatch.setattr(ci, "latest_run_id", lambda repo, branch=None: "987")
+    monkeypatch.setattr(
+        ci, "run_metadata",
+        lambda repo, run_id: ci.CIRun(
+            id=run_id, head_sha="abc123", started_at=None, finished_at=None, url=None,
+        ),
+    )
+
+    def download(repo, run_id, dest, name=ci.ARTIFACT_NAME):
+        items.update_item(
+            board, "AUTH-4", title="Changed while CI downloaded",
+            expected_revision=items.require_item(board, "AUTH-4").revision,
+        )
+        return [_xml(tmp_path, "junit.xml", PYTEST_XML)]
+
+    monkeypatch.setattr(ci, "download_artifact", download)
+    before = board.execute(
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-4' AND field = 'test_status'"
+    ).fetchone()[0]
+
+    result = ci.sync(board, repo)
+
+    assert dict(result.updated) == {"AUTH-3": "green", "AUTH-6": "red"}
+    assert [k for k, _ in result.rejected] == ["AUTH-4"]
+    assert "stale" in result.rejected[0][1]
+    assert items.require_item(board, "AUTH-4").test_status == "none"
+    after = board.execute(
+        "SELECT count(*) FROM event WHERE item_key = 'AUTH-4' AND field = 'test_status'"
+    ).fetchone()[0]
+    assert after == before

@@ -55,7 +55,7 @@ def test_index_lists_every_project(conn: sqlite3.Connection) -> None:
 
 def test_index_counts_open_and_red_work(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH-3", test_status="red", at="2026-08-04T10:00:00")
+    items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision, test_status="red", at="2026-08-04T10:00:00")
     text = export.render_index(conn, at="2026-08-04T18:00:00")
     # epic + story + task are open, one of them is red
     assert "| 3 | 1 |" in text

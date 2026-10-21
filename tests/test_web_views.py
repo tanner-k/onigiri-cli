@@ -3,6 +3,7 @@ board over any item selection."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db, docs, items, labels
+from onigiri import db, docs, items, labels, memory
 from onigiri import links as links_mod
 from onigiri.web import app as web_app
 
@@ -96,7 +97,7 @@ def test_status_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", at=NOW)
     body = client.get("/table", params={"status": "working"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -125,7 +126,7 @@ def test_test_status_filter_narrows_results(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_status="red", at=NOW)
     body = client.get("/table", params={"test": "red"}).text
     assert k["t1"] in body and k["t2"] not in body
 
@@ -142,8 +143,8 @@ def test_under_filter_narrows_results(
 
 def test_filters_compose(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", at=NOW)
-    items.update_item(store, k["t2"], status="working", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="working", at=NOW)
     labels.attach(store, k["t1"], "urgent", type_="item")
     body = client.get("/table", params={"status": "working", "label": "urgent"}).text
     assert k["t1"] in body and k["t2"] not in body
@@ -155,12 +156,20 @@ def test_q_searches_by_title(client: TestClient, store: sqlite3.Connection) -> N
     assert k["t2"] in body and k["t1"] not in body
 
 
+@pytest.mark.parametrize("q", ["post-login", "what's", "x:y"])
+def test_q_with_fts_syntax_characters_is_plain_text(
+    client: TestClient, store: sqlite3.Connection, q: str
+) -> None:
+    _tree(store)
+    assert client.get("/table", params={"q": q}).status_code == 200
+
+
 def test_q_combines_with_a_filter(client: TestClient, store: sqlite3.Connection) -> None:
     # This exercises the Python-side narrowing path — search first, then
     # filter — rather than list_items' SQL WHERE clauses.
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", at=NOW)
-    items.update_item(store, k["t2"], status="working", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="working", at=NOW)
     body = client.get("/table", params={"q": "implement", "status": "backlog"}).text
     assert k["t2"] not in body and k["t1"] not in body
     assert "No items match" in body
@@ -249,7 +258,7 @@ def test_the_item_view_renders_title_and_body(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], body="the plan", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, body="the plan", at=NOW)
     body = client.get(f"/item/{k['t1']}").text
     assert "Write tests" in body
     assert "the plan" in body
@@ -299,13 +308,31 @@ def test_the_item_view_shows_labels(
     assert "urgent" in body
 
 
+def test_item_view_exposes_context_metadata_and_task_counts(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at=NOW,
+    )
+
+    body = client.get(f"/item/{keys['t1']}").text
+
+    assert 'id="context"' in body
+    assert "Owner: agent:release" in body and "Session: preview" in body
+    assert "Updated " in body and "Evidence: unknown" in body
+    assert "tasks: 1" in body and "unknown: 1" in body
+
+
 def test_the_item_view_shows_event_history_newest_first_with_actors(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", actor="human", at="2026-08-03T12:00:00")
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", actor="human", at="2026-08-03T12:00:00")
     items.update_item(
-        store, k["t1"], priority=5, actor="agent:claude", at="2026-08-03T13:00:00",
+        store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, priority=5, actor="agent:claude", at="2026-08-03T13:00:00",
     )
     body = client.get(f"/item/{k['t1']}").text
     assert "agent:claude" in body
@@ -365,7 +392,7 @@ def test_the_board_places_cards_in_their_status_column(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", at=NOW)
     body = client.get("/board").text
     working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
     backlog_column = body.split('data-status="backlog"')[1].split('data-status="working"')[0]
@@ -377,8 +404,8 @@ def test_the_board_orders_cards_within_a_column_by_position(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", position=2.0, at=NOW)
-    items.update_item(store, k["t2"], status="working", position=1.0, at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", position=2.0, at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="working", position=1.0, at=NOW)
     body = client.get("/board").text
     working_column = body.split('data-status="working"')[1].split('data-status="waiting"')[0]
     assert working_column.index(k["t2"]) < working_column.index(k["t1"])
@@ -386,11 +413,62 @@ def test_the_board_orders_cards_within_a_column_by_position(
 
 def test_the_board_marks_a_red_test(client: TestClient, store: sqlite3.Connection) -> None:
     k = _tree(store)
-    items.update_item(store, k["t1"], test_target="tests/t.py::x", at=NOW)
-    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_target="tests/t.py::x", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_status="red", at=NOW)
     body = client.get("/board").text
     card = body.split(f'data-key="{k["t1"]}"')[1].split("</div>")[0]
     assert 'class="red"' in card
+
+
+def test_board_distinguishes_owner_age_and_completion_evidence(
+    client: TestClient, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("onigiri.keys.now", lambda: NOW)
+    keys = _tree(store)
+    failed = items.create_item(store, kind="task", title="Failed", parent_key=keys["s"], at=NOW)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at=NOW,
+    )
+    items.update_item(
+        store, keys["t2"], expected_revision=items.require_item(store, keys["t2"]).revision,
+        status="done", force=True, reason="manual acceptance fixture", at=NOW,
+    )
+    store.execute(
+        "UPDATE item SET last_check = ? WHERE key = ?",
+        ('{"source":"local","outcome":"red","provenance_suitable":true}', failed.key),
+    )
+    store.commit()
+
+    body = client.get("/board", params={"under": keys["p"]}).text
+
+    unknown_card = body.split(f'data-key="{keys["t1"]}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    failed_card = body.split(f'data-key="{failed.key}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    overridden_card = body.split(f'data-key="{keys["t2"]}"', maxsplit=1)[1].split("</div>", maxsplit=1)[0]
+    assert "Owner: agent:release" in unknown_card and "Session: preview" in unknown_card
+    assert "Updated " in unknown_card and "Evidence: unknown" in unknown_card
+    assert "Not applicable: 0" in body
+    assert "Evidence: failed" in failed_card
+    assert "Evidence: overridden" in overridden_card
+    assert f'href="/item/{keys["t1"]}#context"' in unknown_card
+
+
+@pytest.mark.parametrize(
+    "updated_at",
+    ["2026-08-03T12:00:00Z", "2026-08-03T14:00:00+02:00"],
+)
+def test_dashboard_routes_render_timezone_aware_updated_at(
+    client: TestClient, store: sqlite3.Connection, updated_at: str
+) -> None:
+    keys = _tree(store)
+    store.execute("UPDATE item SET updated_at = ? WHERE key = ?", (updated_at, keys["t1"]))
+    store.commit()
+
+    for path in (f"/board?under={keys['p']}", f"/item/{keys['t1']}"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "Updated " in response.text
 
 
 def test_the_board_under_filter_scopes_to_a_subtree(
@@ -513,9 +591,9 @@ def test_summary_exposes_project_and_mixed_item_kinds(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     keys = _tree(store)
-    items.update_item(store, keys["e"], test_target="tests/t.py::x", test_status="red", at=NOW)
-    items.update_item(store, keys["s"], due="2026-08-03", at=NOW)
-    items.update_item(store, keys["t1"], status="working", at=NOW)
+    items.update_item(store, keys["e"], expected_revision=items.require_item(store, keys["e"]).revision, test_target="tests/t.py::x", test_status="red", at=NOW)
+    items.update_item(store, keys["s"], expected_revision=items.require_item(store, keys["s"]).revision, due="2026-08-03", at=NOW)
+    items.update_item(store, keys["t1"], expected_revision=items.require_item(store, keys["t1"]).revision, status="working", at=NOW)
     body = client.get("/").text
 
     projects = body.split('class="projects-section"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
@@ -532,17 +610,70 @@ def test_summary_exposes_project_and_mixed_item_kinds(
         assert f'class="label kind-badge kind-{kind}">{kind}</span>' in section
 
 
+def test_dashboard_shows_pending_decisions(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    memory.propose(store, project=k["p"], kind="decision", title="Keep logins short",
+                   source_type="item", source=k["s"], excerpt="Login", at=NOW)
+
+    assert "Pending decisions: 1" in client.get("/").text
+
+
 def test_the_summary_shows_project_rollup_counts_by_status(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     """Each project shows a specific count for a specific status."""
     k = _tree(store)
-    items.update_item(store, k["t1"], status="working", at=NOW)
-    items.update_item(store, k["t2"], status="waiting", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, status="working", at=NOW)
+    items.update_item(store, k["t2"], expected_revision=items.require_item(store, k["t2"]).revision, status="waiting", at=NOW)
     body = client.get("/").text
     assert k["p"] in body
     assert "working: 1" in body
     assert "waiting: 1" in body
+
+
+def test_summary_shows_scoped_rollup_and_exception_oversight(
+    client: TestClient, store: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("onigiri.keys.now", lambda: NOW)
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at="2026-08-01T12:00:00", lease_seconds=1,
+    )
+    items.update_item(
+        store, keys["t2"], expected_revision=items.require_item(store, keys["t2"]).revision,
+        status="done", force=True, reason="manual acceptance fixture", at=NOW,
+    )
+
+    body = client.get("/").text
+    project = body.split('class="kind kind-project"', maxsplit=1)[1].split("</li>", maxsplit=1)[0]
+
+    for count in (
+        "tasks: 2", "done: 1", "overridden: 1", "unknown: 1", "Needs attention",
+        "expired claims: 1", "Completion evidence needs review: 1",
+    ):
+        assert count in project
+    assert f'href="/item/{keys["p"]}#context"' in project
+    assert f'href="/item/{keys["t1"]}#context"' in body
+
+
+def test_dashboard_detail_and_context_links_resolve(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    keys = _tree(store)
+    items.claim(
+        store, keys["t1"], owner="agent:release", session="preview",
+        expected_revision=items.require_item(store, keys["t1"]).revision,
+        at="2026-08-01T12:00:00", lease_seconds=1,
+    )
+
+    for page in (client.get("/").text, client.get("/board", params={"under": keys["p"]}).text):
+        paths = re.findall(r'href="(/item/[^\"]+)"', page)
+        assert paths
+        assert all(client.get(path).status_code == 200 for path in paths)
 
 
 def test_the_summary_rollup_count_is_not_capped_at_200(
@@ -569,7 +700,7 @@ def test_the_summary_shows_red_items(
     """A red item's key appears inside the red section specifically, not just
     somewhere on the page (the heading itself contains "Red")."""
     k = _tree(store)
-    items.update_item(store, k["t1"], test_status="red", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_status="red", at=NOW)
     body = client.get("/").text
     red_section = body.split('class="red-section"')[1].split("</section>")[0]
     assert k["t1"] in red_section
@@ -581,7 +712,7 @@ def test_the_summary_shows_due_items(
 ) -> None:
     """A due item's key and date appear inside the due section specifically."""
     k = _tree(store)
-    items.update_item(store, k["t1"], due="2026-08-03", at=NOW)
+    items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, due="2026-08-03", at=NOW)
     body = client.get("/").text
     due_section = body.split('class="due-section"')[1].split("</section>")[0]
     assert k["t1"] in due_section

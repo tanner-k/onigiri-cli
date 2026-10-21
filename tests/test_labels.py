@@ -129,7 +129,7 @@ def test_the_label_filter_composes_with_the_others(conn: sqlite3.Connection) -> 
     two = items.create_item(conn, kind="task", title="b", parent_key=story.key)
     labels.attach(conn, one.key, "bug", type_="item")
     labels.attach(conn, two.key, "bug", type_="item")
-    items.update_item(conn, two.key, status="working")
+    items.update_item(conn, two.key, expected_revision=items.require_item(conn, two.key).revision, status="working")
     assert [i.key for i in query.list_items(conn, label="bug", status="working")] == [
         two.key
     ]

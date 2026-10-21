@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from onigiri import docs, items, search
 
 NOW = "2026-08-03T12:00:00"
@@ -52,7 +54,7 @@ def test_search_snippets_a_title_only_note_match(conn: sqlite3.Connection) -> No
 
 def test_update_is_reflected(conn: sqlite3.Connection) -> None:
     _seed(conn)
-    items.update_item(conn, "AUTH", body="now about SAML", at=NOW)
+    items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, body="now about SAML", at=NOW)
     assert search.search(conn, "oauth") == []
     assert search.search(conn, "saml")
 
@@ -70,3 +72,81 @@ def test_rebuild_produces_identical_results(conn: sqlite3.Connection) -> None:
     before = search.search(conn, "session")
     search.rebuild(conn)
     assert search.search(conn, "session") == before
+
+
+def _project(conn: sqlite3.Connection, slug: str) -> str:
+    return items.create_item(conn, kind="project", title=f"{slug} project",
+                             project_slug=slug, at=NOW).key
+
+
+def _epic(conn: sqlite3.Connection, project: str) -> str:
+    return items.create_item(conn, kind="epic", title="v1", parent_key=project, at=NOW).key
+
+
+def test_kind_filter_applies_before_limit(conn: sqlite3.Connection) -> None:
+    epic = _epic(conn, _project(conn, "AUTH"))
+    # One 'session' in a long title ranks the story below every short, repetitive
+    # task, so a kind filter applied after LIMIT would lose it.
+    story = items.create_item(
+        conn, kind="story", title="session lifecycle for the long running billing and "
+        "authentication flows described in the release plan", parent_key=epic, at=NOW,
+    ).key
+    for n in range(25):
+        items.create_item(conn, kind="task", title=f"session session {n}",
+                          parent_key=story, at=NOW)
+    unfiltered = search.search(conn, "session", limit=5, want_notes=False)
+    assert story not in [h.ident for h in unfiltered]
+    hits = search.search(conn, "session", kinds=("story",), limit=5, want_notes=False)
+    assert [h.ident for h in hits] == [story]
+
+
+def test_kind_filter_combines_with_project_scope(conn: sqlite3.Connection) -> None:
+    keys = {}
+    for slug in ("AUTH", "BILL"):
+        epic = _epic(conn, _project(conn, slug))
+        keys[slug] = items.create_item(conn, kind="story", title="session",
+                                       parent_key=epic, at=NOW).key
+    hits = search.search(conn, "session", project="AUTH", kinds=("story",),
+                         want_notes=False)
+    assert [h.ident for h in hits] == [keys["AUTH"]]
+
+
+def test_unknown_kind_is_rejected(conn: sqlite3.Connection) -> None:
+    with pytest.raises(ValueError, match="unknown kind 'x'; expected one of project, epic"):
+        search.search(conn, "session", kinds=("x",))
+
+
+def test_fts_query_quotes_every_term() -> None:
+    assert search.fts_query('fix "auth" (v1): post-login*') == '"fix" "auth" "v1" "post" "login"'
+
+
+def test_fts_query_or_mode() -> None:
+    assert search.fts_query("a b", any_term=True) == '"a" OR "b"'
+
+
+def test_fts_query_returns_none_without_words() -> None:
+    assert search.fts_query("") is None
+    assert search.fts_query("!!! -- ::") is None
+
+
+def test_fts_query_caps_terms() -> None:
+    query = search.fts_query(" ".join(f"w{n}" for n in range(20)))
+    assert query is not None and query.count('"') == 2 * search.MAX_TERMS
+
+
+def test_terms_splits_on_non_word_characters_and_caps() -> None:
+    assert search.terms("post-login: v1") == ("post", "login", "v1")
+    assert len(search.terms(" ".join("w" * 3 for _ in range(20)))) == search.MAX_TERMS
+
+
+def test_search_text_never_raises_on_fts_syntax(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    for q in ['"', "a AND", "NEAR(", "x:y", "-z", "(", "*", "OR"]:
+        assert isinstance(search.search_text(conn, q), list)
+
+
+def test_search_text_falls_back_to_any_term(conn: sqlite3.Connection) -> None:
+    items.create_item(conn, kind="project", title="session refresh", project_slug="SES", at=NOW)
+    assert search.search(conn, search.fts_query("session payroll")) == []
+    assert [h.ident for h in search.search_text(conn, "session payroll")] == ["SES"]
+    assert [h.ident for h in search.search_text(conn, "session refresh")] == ["SES"]
