@@ -207,24 +207,35 @@ event history.
 ## Evaluating recall
 
     oni backup snap.db                                    # freeze the store
-    oni eval candidates --project AUTH                    # what agents asked recall
+    oni eval candidates --project AUTH                    # what was asked of recall
     oni eval run questions.toml --snapshot snap.db        # score A, D, and recall
 
 Questions are a TOML file, one `[[question]]` per question; see
 `docs/eval/questions.example.toml` for the keys. Only the developer writes them.
-`eval candidates` lists the queries agents logged with `oni recall`, grouped by
-project and query (whitespace collapsed, case kept), most asked first, each with
-what its latest call returned (`--project`, `--limit` 1–200). It reads the live
-store and writes nothing, and a missing store or empty log prints
-`No logged recall queries.` Use it to start from real questions.
+Every `expect`, `latest` and `decision` label must be in the question's project,
+and a `decision` must be a current memory. `latest` may be a task: `recall` lists
+none, so it reaches one by expansion. An optional `source` says where a label came
+from and is shown beside a miss.
+
+`eval candidates` lists the queries logged by `oni recall` calls, from humans and
+agents alike, grouped by project and query (whitespace collapsed, case kept),
+most asked first, each with what its latest call returned (`--project`,
+`--limit` 1–200). It reads the live store and writes nothing, and a missing
+store or empty log prints `No logged recall queries.` Use it to start from real
+questions.
 
 `eval run` answers every question three ways on a throwaway copy of the
 snapshot, which is never written: A (`search`, then `next` and `context`), D
-(the whole `tree` plus the project's notes, the ceiling), and `recall`, with up
-to 5 `--expand` calls. It scores hit@5, unrelated-row rate, output size,
-expansions, and decision currency, then writes
-`docs/reports/<date>-recall-eval.md` (`--report` to choose; an existing file is
-refused) listing every miss.
+(the whole `tree` plus the project's notes, the ceiling), and `recall`, which
+also runs `oni memory ls` when it reports live memories and then up to 5
+`--expand` calls, until an expected record (and the `latest` one, if labeled)
+shows. It scores hit@5 (on the rows before any `--expand`), unrelated-row rate,
+output size, expansions, and decision currency, then writes
+`docs/reports/<date>-recall-eval.md` (`--report` to choose; both paths are
+relative to the working directory, and an existing file is refused before the
+run starts). The report names the questions file and the snapshot's path and
+sha256, explains each method, and lists every miss with its cause (rank found at,
+or never returned).
 
 The report grades nothing: the pass bar is ONI-54's, and the outcome is
 recorded as a decision memory from the developer's own words, never by the
