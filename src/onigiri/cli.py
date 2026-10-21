@@ -661,6 +661,11 @@ def _build_parser() -> argparse.ArgumentParser:
     er.add_argument("--snapshot", required=True, help="store file made with `oni backup`")
     er.add_argument("--report", help="Markdown report to write; default:"
                     " docs/reports/<date>-recall-eval.md in the working directory")
+    ec = ev.add_parser("candidates", parents=[common],
+                       help="suggest questions from logged `recall` queries")
+    ec.add_argument("--project", help="only this project's queries")
+    ec.add_argument("--limit", type=_list_limit, default=50,
+                    help="most candidates to return (1-200; default: 50)")
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -1341,8 +1346,32 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     return 0
 
 
+def _eval_candidates(args: argparse.Namespace) -> int:
+    """``oni eval candidates``: read the live store's recall log, never create or migrate it."""
+    from onigiri import evaluation
+
+    path = config.home() / "onigiri.db"  # unlike db_path(), creates nothing
+    found: list[evaluation.Candidate] = []
+    if path.is_file():
+        conn = db.connect(path, read_only=True)
+        try:
+            found = evaluation.candidates(conn, project=args.project, limit=args.limit)
+        except (KeyError, ValueError, sqlite3.Error) as exc:
+            _emit_error(exc, args.json)
+            return 2
+        finally:
+            conn.close()
+    lines = [
+        f"{c.project:<6} {c.calls:>3}×  {c.query}  → {', '.join(c.returned[:5])}" for c in found
+    ]
+    _emit(_d(found), args.json, "\n".join(lines) or "No logged recall queries.")
+    return 0
+
+
 def _eval(args: argparse.Namespace) -> int:
-    """``oni eval run``: all work happens on a throwaway copy of the snapshot."""
+    """``oni eval``: ``run`` works on a throwaway copy of a snapshot, ``candidates`` reads only."""
+    if args.sub == "candidates":
+        return _eval_candidates(args)
     # Lazy: evaluation imports this module at the top.
     from onigiri import evaluation
 

@@ -7,7 +7,8 @@ A run answers each question the way an agent would, by running ``oni ... --json`
 commands against a throwaway copy of a frozen snapshot store: baseline ``A``
 (search, then ``next`` and ``context``), baseline ``D`` (the whole project tree
 and its notes) and ``recall``. Each answer is scored on the candidate metrics and
-the scores are written up as a Markdown report that lists every miss.
+the scores are written up as a Markdown report that lists every miss. Questions
+worth asking can be suggested from what agents logged when they ran ``oni recall``.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from onigiri import cli, db, docs, items, keys, memory, query
+from onigiri import cli, db, docs, items, keys, memory, query, recall
 
 METHODS = ("A", "D", "recall")
 #: Row kinds a recall answer is worth following with ``recall --expand``.
@@ -613,3 +614,69 @@ def write_report(result: Run, path: Path | None = None) -> Path:
     except OSError as exc:
         raise ValueError(f"{path}: {exc.strerror or exc}") from exc
     return path
+
+
+#: Most candidate questions ``candidates`` may be asked for.
+CANDIDATE_LIMIT = 200
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A recall query agents asked, as a starting point for a labeled question.
+
+    ``calls`` is how many logged calls asked it, ``last`` the time of the latest
+    one and ``returned`` the idents that latest call returned.
+    """
+
+    project: str
+    query: str
+    calls: int
+    last: str
+    returned: tuple[str, ...]
+
+
+def candidates(
+    conn: sqlite3.Connection, *, project: str | None = None, limit: int = 50
+) -> list[Candidate]:
+    """Recall queries from the log, most asked first, as question candidates.
+
+    Calls group by project and query, with the query's whitespace collapsed and
+    its case kept. ``expand`` calls and blank queries are left out.
+
+    Args:
+        conn: A connection to the store whose ``recall_log`` to read.
+        project: Only this project's queries.
+        limit: Most candidates to return, 1 to 200.
+
+    Returns:
+        The candidates by ``calls``, then ``last``, both descending. Empty when
+        the store has no ``recall_log`` table.
+
+    Raises:
+        KeyError: ``project`` does not exist.
+        ValueError: ``limit`` is out of range, or ``project`` is not a project.
+    """
+    if not 1 <= limit <= CANDIDATE_LIMIT:
+        raise ValueError(f"limit must be an integer from 1 to {CANDIDATE_LIMIT}")
+    if project is not None:
+        query.require_project(conn, project)
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recall_log'"
+    ).fetchone() is None:
+        return []
+    calls: Counter[tuple[str, str]] = Counter()
+    latest: dict[tuple[str, str], recall.RecallLogEntry] = {}
+    for entry in recall.read_log(conn):  # newest first, so the first sighting is the latest
+        text = " ".join((entry.query or "").split())
+        if entry.mode != "recall" or entry.project is None or not text:
+            continue
+        if project is not None and entry.project != project:
+            continue
+        group = (entry.project, text)
+        calls[group] += 1
+        latest.setdefault(group, entry)
+    found = [
+        Candidate(p, text, calls[(p, text)], entry.ts, tuple(entry.returned))
+        for (p, text), entry in latest.items()
+    ]
+    return sorted(found, key=lambda c: (c.calls, c.last), reverse=True)[:limit]

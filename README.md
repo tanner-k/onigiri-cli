@@ -204,6 +204,32 @@ Each recall and expand call is logged (query, project, returned keys, output
 size) to the local `recall_log` table for later evaluation, and never to the
 event history.
 
+## Evaluating recall
+
+    oni backup snap.db                                    # freeze the store
+    oni eval candidates --project AUTH                    # what agents asked recall
+    oni eval run questions.toml --snapshot snap.db        # score A, D, and recall
+
+Questions are a TOML file, one `[[question]]` per question; see
+`docs/eval/questions.example.toml` for the keys. Only the developer writes them.
+`eval candidates` lists the queries agents logged with `oni recall`, grouped by
+project and query (whitespace collapsed, case kept), most asked first, each with
+what its latest call returned (`--project`, `--limit` 1–200). It reads the live
+store and writes nothing, and a missing store or empty log prints
+`No logged recall queries.` Use it to start from real questions.
+
+`eval run` answers every question three ways on a throwaway copy of the
+snapshot, which is never written: A (`search`, then `next` and `context`), D
+(the whole `tree` plus the project's notes, the ceiling), and `recall`, with up
+to 5 `--expand` calls. It scores hit@5, unrelated-row rate, output size,
+expansions, and decision currency, then writes
+`docs/reports/<date>-recall-eval.md` (`--report` to choose; an existing file is
+refused) listing every miss.
+
+The report grades nothing: the pass bar is ONI-54's, and the outcome is
+recorded as a decision memory from the developer's own words, never by the
+harness.
+
 ## Task context
 
     oni context AUTH-3 --json           # bounded task, handoff, blockers, and activity

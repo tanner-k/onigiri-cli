@@ -28,4 +28,5 @@ text = "Where did password reset land?"
 expect = ["AUTH-5"]
 
 # ONI-53's questions go in a file you write yourself, not here. `oni eval
-# candidates` suggests questions from your project's history to start from.
+# candidates` suggests questions from what agents asked `oni recall` to start
+# from; `oni eval run questions.toml --snapshot snap.db` scores them.

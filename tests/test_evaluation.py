@@ -9,15 +9,17 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import cli, config, db
+from onigiri import cli, config, db, items, recall
 from onigiri.evaluation import (
     METHODS,
     Answer,
+    Candidate,
     Question,
     Row,
     Run,
     Score,
     answer,
+    candidates,
     check_labels,
     load_questions,
     render_report,
@@ -582,3 +584,65 @@ def test_write_report_names_the_path_it_cannot_write(tmp_path: Path) -> None:
     blocker.write_text("", encoding="utf-8")
     with pytest.raises(ValueError, match=re.escape(f"{blocker / 'r.md'}: ")):
         write_report(Run("s.db", 0, (), AT, ()), blocker / "r.md")
+
+
+def _log(conn: sqlite3.Connection, query: str | None, *, project: str = "AUTH",
+         mode: str = "recall", returned: tuple[str, ...] = (), at: str = AT) -> None:
+    recall.log_call(conn, mode=mode, actor="human", project=project, anchor=None,
+                    query=query, returned=list(returned), chars=1, at=at)
+
+
+def test_candidates_group_and_order(conn: sqlite3.Connection) -> None:
+    _log(conn, "session expiry", returned=("AUTH-1",), at="2026-10-21T01:00:00")
+    _log(conn, "billing", returned=("BILL-1",), at="2026-10-21T02:00:00")
+    _log(conn, "  session   expiry ", returned=("AUTH-2", "AUTH-3"), at="2026-10-21T03:00:00")
+    _log(conn, "session expiry", returned=("AUTH-4",), at="2026-10-21T04:00:00")
+    _log(conn, None, mode="expand", at="2026-10-21T05:00:00")
+    _log(conn, "   ", at="2026-10-21T06:00:00")
+    _log(conn, None, at="2026-10-21T07:00:00")
+    assert candidates(conn) == [
+        Candidate("AUTH", "session expiry", 3, "2026-10-21T04:00:00", ("AUTH-4",)),
+        Candidate("AUTH", "billing", 1, "2026-10-21T02:00:00", ("BILL-1",)),
+    ]
+
+
+def test_candidates_keep_case_and_split_by_project(conn: sqlite3.Connection) -> None:
+    _log(conn, "Session", project="AUTH", at="2026-10-21T01:00:00")
+    _log(conn, "session", project="AUTH", at="2026-10-21T02:00:00")
+    _log(conn, "session", project="BILL", at="2026-10-21T03:00:00")
+    assert [(c.project, c.query, c.calls) for c in candidates(conn)] == [
+        ("BILL", "session", 1), ("AUTH", "session", 1), ("AUTH", "Session", 1),
+    ]
+
+
+def test_candidates_filter_by_project(conn: sqlite3.Connection) -> None:
+    items.create_item(conn, kind="project", title="Auth", project_slug="AUTH", at=AT)
+    items.create_item(conn, kind="project", title="Billing", project_slug="BILL", at=AT)
+    items.create_item(conn, kind="project", title="Empty", project_slug="EMPTY", at=AT)
+    epic = items.create_item(conn, kind="epic", title="v1", parent_key="AUTH", at=AT).key
+    _log(conn, "tokens", project="AUTH")
+    _log(conn, "invoices", project="BILL")
+    assert [c.query for c in candidates(conn, project="AUTH")] == ["tokens"]
+    assert candidates(conn, project="EMPTY") == []
+    with pytest.raises(KeyError, match="no project 'NOPE'"):
+        candidates(conn, project="NOPE")
+    with pytest.raises(ValueError, match=f"{epic} is an epic, not a project"):
+        candidates(conn, project=epic)
+
+
+@pytest.mark.parametrize("limit", [0, -1, 201])
+def test_candidates_limit_validated(conn: sqlite3.Connection, limit: int) -> None:
+    with pytest.raises(ValueError, match="limit must be an integer from 1 to 200"):
+        candidates(conn, limit=limit)
+
+
+def test_candidates_limit_caps_the_list(conn: sqlite3.Connection) -> None:
+    for n in range(4):
+        _log(conn, f"q{n}", at=f"2026-10-21T0{n}:00:00")
+    assert [c.query for c in candidates(conn, limit=2)] == ["q3", "q2"]
+    assert len(candidates(conn, limit=200)) == 4
+
+
+def test_candidates_tolerate_a_store_without_recall_log(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE recall_log")
+    assert candidates(conn) == []
