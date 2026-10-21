@@ -112,13 +112,14 @@ def _in_project(path: str, project: str) -> bool:
     return path == project or path.startswith(f"{project}/")
 
 
-def _scope_item(conn: sqlite3.Connection, project: str, scope: str | None) -> Item | None:
+def _scope_item(conn: sqlite3.Connection, project: Item, scope: str | None) -> Item | None:
+    """The item a memory applies to; None when project-wide (no scope, or the project itself)."""
     if scope is None:
         return None
     found = items.require_item(conn, scope)
-    if not _in_project(found.path, project):
-        raise ValueError(f"{scope} is not in project {project}")
-    return found
+    if not _in_project(found.path, project.key):
+        raise ValueError(f"{scope} is not in project {project.key}")
+    return None if found.id == project.id else found
 
 
 def _source_id(
@@ -143,6 +144,90 @@ def _source_id(
     return found.id
 
 
+@dataclass(frozen=True, slots=True)
+class _Checked:
+    """What :func:`_validate` resolved, for :func:`_insert`. ``scope`` None is project-wide."""
+
+    project: Item
+    scope: Item | None
+    source_id: int | None
+
+
+def _validate(
+    conn: sqlite3.Connection,
+    *,
+    project: str,
+    kind: str,
+    title: str,
+    scope: str | None,
+    capture: str,
+    source_type: str,
+    source: str | None,
+    session: str | None,
+    excerpt: str,
+) -> _Checked:
+    """Check a new memory against the store, in the order users should hear about problems.
+
+    It reads the database, so run it inside the transaction that will :func:`_insert`.
+    A ``chat-approved`` capture needs the developer's words and a session; any other
+    capture needs an item or note ``source`` in the project that quotes ``excerpt``.
+
+    Raises:
+        KeyError: the project, scope, or source does not exist.
+        ValueError: any other validation in the message fails.
+    """
+    project_item = query.require_project(conn, project)
+    if kind not in KINDS:
+        raise ValueError(f"unknown memory kind {kind!r}; expected one of {', '.join(KINDS)}")
+    if not title.strip():
+        raise ValueError("a memory needs a statement (--title)")
+    chat = capture == "chat-approved"
+    if chat and (not excerpt.strip() or not (session or "").strip()):
+        raise ValueError(
+            "record needs the developer's words (--excerpt) and a session reference "
+            "(--session); without approval evidence, use `oni memory propose`"
+        )
+    scope_item = _scope_item(conn, project_item, scope)
+    source_id = None if chat else _source_id(conn, project, source_type, source or "", excerpt)
+    return _Checked(project_item, scope_item, source_id)
+
+
+def _insert(
+    conn: sqlite3.Connection,
+    checked: _Checked,
+    *,
+    kind: str,
+    title: str,
+    body: str,
+    state: str,
+    capture: str,
+    source_type: str,
+    session: str | None,
+    excerpt: str,
+    actor: str,
+    ts: str,
+) -> str:
+    """Write the note, its ``documents`` link, the memory row, and one ``memory_state``
+    event; return the note slug.
+
+    Never begins or commits: the caller owns the transaction, so ``replace`` and
+    import can run this inside theirs.
+    """
+    note = docs.insert_note(conn, title=title, body=body, kind=kind, actor=actor, at=ts)
+    target = (checked.scope or checked.project).key
+    links.insert_link(conn, note.slug, "documents", target,
+                      src_type="note", dst_type="item", at=ts)
+    conn.execute(
+        "INSERT INTO memory (note_id, project_id, scope_id, state, capture, source_type,"
+        " source_id, session, excerpt, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (note.id, checked.project.id, checked.scope.id if checked.scope else None, state,
+         capture, source_type, checked.source_id, session, excerpt, actor, ts),
+    )
+    events.record(conn, field="memory_state", old=None, new=state, note_slug=note.slug,
+                  actor=actor, at=ts)
+    return note.slug
+
+
 def _create(
     conn: sqlite3.Connection,
     *,
@@ -160,49 +245,27 @@ def _create(
     actor: str,
     at: str | None,
 ) -> Memory:
-    """Validate, then write the note, its ``documents`` link, the memory row, and one
-    ``memory_state`` event in a single transaction.
+    """:func:`_validate` and :func:`_insert` in one ``BEGIN IMMEDIATE`` of their own.
 
-    A ``chat-approved`` capture needs the developer's words and a session; any other
-    capture needs an item or note ``source`` in the project that quotes ``excerpt``.
-
-    Raises:
-        KeyError: the project, scope, or source does not exist.
-        ValueError: any validation in the message fails; nothing is written.
+    Nothing is written on any failure. Callers that must share a transaction with
+    other writes call the two halves themselves.
     """
-    project_item = query.require_project(conn, project)
-    if kind not in KINDS:
-        raise ValueError(f"unknown memory kind {kind!r}; expected one of {', '.join(KINDS)}")
-    if not title.strip():
-        raise ValueError("a memory needs a statement (--title)")
-    chat = capture == "chat-approved"
-    if chat and (not excerpt.strip() or not (session or "").strip()):
-        raise ValueError(
-            "record needs the developer's words (--excerpt) and a session reference "
-            "(--session); without approval evidence, use `oni memory propose`"
-        )
-    scope_item = _scope_item(conn, project, scope)
-    source_id = None if chat else _source_id(conn, project, source_type, source or "", excerpt)
-
-    ts = at or keys.now()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        note = docs.insert_note(conn, title=title, body=body, kind=kind, actor=actor, at=ts)
-        links.insert_link(conn, note.slug, "documents", (scope_item or project_item).key,
-                          src_type="note", dst_type="item", at=ts)
-        conn.execute(
-            "INSERT INTO memory (note_id, project_id, scope_id, state, capture, source_type,"
-            " source_id, session, excerpt, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (note.id, project_item.id, scope_item.id if scope_item else None, state, capture,
-             source_type, source_id, session, excerpt, actor, ts),
+        checked = _validate(
+            conn, project=project, kind=kind, title=title, scope=scope, capture=capture,
+            source_type=source_type, source=source, session=session, excerpt=excerpt,
         )
-        events.record(conn, field="memory_state", old=None, new=state, note_slug=note.slug,
-                      actor=actor, at=ts)
+        slug = _insert(
+            conn, checked, kind=kind, title=title, body=body, state=state, capture=capture,
+            source_type=source_type, session=session, excerpt=excerpt, actor=actor,
+            ts=at or keys.now(),
+        )
         conn.commit()
     except Exception:
         conn.rollback()
         raise
-    return require(conn, note.slug)
+    return require(conn, slug)
 
 
 def record(

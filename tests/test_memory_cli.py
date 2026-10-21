@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from onigiri import cli
+from onigiri import cli, config, db
 
 BODY = "Sessions expire after 30 minutes."
 RECORD = ["memory", "record", "--project", "AUTH", "--kind", "decision",
@@ -128,3 +128,46 @@ def test_show_unknown_slug_is_exit_2(home, capsys) -> None:
     code, out = _run(capsys, "memory", "show", "nope", "--json")
 
     assert code == 2 and "no memory" in out["error"]
+
+
+def test_record_applies_to_project_key_is_project_wide(home, capsys) -> None:
+    _seed()
+
+    code, out = _run(capsys, *RECORD, "--applies-to", "AUTH", "--json")
+    _, text = _run(capsys, "memory", "show", out["slug"])
+
+    assert code == 0 and out["scope"] is None
+    assert "applies to: project-wide" in text
+
+
+def _delete(table: str, column: str, value: str) -> None:
+    conn = db.connect(config.db_path())
+    conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (value,))
+    conn.commit()
+    conn.close()
+
+
+def test_show_deleted_item_source(home, capsys) -> None:
+    _seed()
+    _, made = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                   "--title", "Sessions are short", "--source", "item:AUTH-2",
+                   "--excerpt", BODY, "--json")
+    _delete("item", "key", "AUTH-2")
+
+    code, text = _run(capsys, "memory", "show", made["slug"])
+
+    assert code == 0 and "source: item (deleted) (stale)" in text
+
+
+def test_show_deleted_note_source(home, capsys) -> None:
+    _seed()
+    _, spec = _run(capsys, "note", "new", "--title", "Spec", "--body", BODY, "--json")
+    cli.main(["link", f"note:{spec['slug']}", "documents", "item:AUTH"])
+    _, made = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                   "--title", "Sessions are short", "--source", f"note:{spec['slug']}",
+                   "--excerpt", BODY, "--json")
+    _delete("note", "slug", spec["slug"])
+
+    code, text = _run(capsys, "memory", "show", made["slug"])
+
+    assert code == 0 and "source: note (deleted) (stale)" in text

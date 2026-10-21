@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from onigiri import docs, items, links, memory, search
+from onigiri import docs, events, items, links, memory, search
 from onigiri.models import Note
 
 NOW = "2026-10-21T12:00:00"
@@ -389,20 +389,67 @@ def test_propose_from_note_in_project(conn: sqlite3.Connection) -> None:
     assert (found.source_type, found.source, found.state) == ("note", spec.slug, "proposed")
 
 
-def test_record_is_atomic(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(conn)
-    before = _counts(conn)
-
+def _fail_link(monkeypatch: pytest.MonkeyPatch) -> None:
     def boom(*args: object, **kwargs: object) -> None:
-        raise RuntimeError("link failed")
+        raise RuntimeError("write failed")
 
     monkeypatch.setattr(links, "insert_link", boom)
-    with pytest.raises(RuntimeError, match="link failed"):
-        _record(conn, title="Atomic title")
+
+
+def _fail_memory_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the ``memory_state`` event, after the note, link, and memory row are written."""
+    real = events.record
+
+    def flaky(conn: sqlite3.Connection, *, field: str, **kwargs: object) -> None:
+        if field == "memory_state":
+            raise RuntimeError("write failed")
+        real(conn, field=field, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(events, "record", flaky)
+
+
+@pytest.mark.parametrize("fail", [_fail_link, _fail_memory_event])
+@pytest.mark.parametrize("write", ["record", "propose"])
+def test_write_is_atomic(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, fail, write: str
+) -> None:
+    _world(conn)
+    before = _counts(conn)
+    fail(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        (_record if write == "record" else _propose)(conn, title="Atomic title")
 
     assert _counts(conn) == before
     assert conn.execute("SELECT 1 FROM note WHERE title = 'Atomic title'").fetchone() is None
     assert not conn.in_transaction
+
+
+def test_record_applies_to_project_key_is_project_wide(conn: sqlite3.Connection) -> None:
+    _world(conn)
+
+    found = _record(conn, scope="AUTH")
+
+    assert found.scope is None
+    assert _documents(conn, found.slug) == [(found.slug, "AUTH")]
+
+
+def test_halves_run_inside_a_callers_transaction(conn: sqlite3.Connection) -> None:
+    """``_validate`` + ``_insert`` never begin or commit, so a caller's rollback undoes them."""
+    _world(conn)
+    before = _counts(conn)
+    fields = {"kind": "decision", "title": "Shared txn", "capture": "chat-approved",
+              "source_type": "chat", "session": "S1", "excerpt": "ship it"}
+
+    conn.execute("BEGIN IMMEDIATE")
+    checked = memory._validate(conn, project="AUTH", scope="AUTH-2", source=None, **fields)
+    slug = memory._insert(conn, checked, body="", state="current", actor="human", ts=NOW,
+                          **fields)
+    assert memory.get(conn, slug) is not None
+    assert conn.in_transaction
+    conn.rollback()
+
+    assert _counts(conn) == before
 
 
 def test_memory_note_found_by_project_search(conn: sqlite3.Connection) -> None:
