@@ -442,7 +442,6 @@ def task_context(
         ]
 
     handoffs = notes("handoff", 1)
-    decisions = notes("decision", 1)
     evidence_rows = notes("evidence", limit + 1)
     evidence, evidence_truncated = _bounded(evidence_rows, limit)
 
@@ -473,7 +472,6 @@ def task_context(
         "assessment": items_mod.assess_completion_evidence(conn, task),
         "ancestors": ancestors,
         "handoff": handoffs[0] if handoffs else None,
-        "decision": decisions[0] if decisions else None,
         "evidence": evidence,
         "evidence_truncated": evidence_truncated,
         "blockers": blockers,

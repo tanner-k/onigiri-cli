@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from contextlib import closing
 from typing import Any
 
 import pytest
@@ -326,3 +328,156 @@ def test_ls_rejects_unknown_state(home, capsys) -> None:
     code, out = _run(capsys, "memory", "ls", "--state", "maybe", "--json")
 
     assert code == 2 and "maybe" in out["error"]
+
+
+TASK = "AUTH-3"
+
+
+def _seed_task() -> None:
+    """:func:`_seed` plus task AUTH-3 under story AUTH-2, and a sibling story AUTH-4."""
+    _seed()
+    cli.main(["add", "--kind", "task", "--title", "Refresh", "--parent", "AUTH-2"])
+    cli.main(["add", "--kind", "story", "--title", "Hooks", "--parent", "AUTH-1"])
+
+
+def _record(capsys, title: str, *extra: str, excerpt: str = "ship it") -> dict[str, Any]:
+    code, out = _run(capsys, "memory", "record", "--project", "AUTH", "--kind", "decision",
+                     "--title", title, "--excerpt", excerpt, "--session", "S1", *extra,
+                     "--json")
+    assert code == 0
+    return out
+
+
+def _decisions(capsys, *argv: str) -> dict[str, Any]:
+    code, out = _run(capsys, "context", TASK, *argv, "--json")
+    assert code == 0
+    return out["references"]["decisions"]
+
+
+def test_context_decisions_follow_applicability(home, capsys) -> None:
+    _seed_task()
+    _record(capsys, "Project rule")
+    _record(capsys, "Story rule", "--applies-to", "AUTH-2")
+    _record(capsys, "Sibling rule", "--applies-to", "AUTH-4")
+
+    decisions = _decisions(capsys)
+
+    assert {m["title"] for m in decisions["items"]} == {"Project rule", "Story rule"}
+    assert decisions["truncated"] is False
+    assert decisions["full_read"] == "oni memory ls --project AUTH --state live --json"
+
+
+def test_context_decisions_truncate_and_count_in_human_output(home, capsys) -> None:
+    _seed_task()
+    _record(capsys, "First rule")
+    _record(capsys, "Second rule")
+
+    decisions = _decisions(capsys, "--limit", "1")
+    code, text = _run(capsys, "context", TASK, "--limit", "1")
+    _, full = _run(capsys, "context", TASK)
+
+    assert len(decisions["items"]) == 1 and decisions["truncated"] is True
+    assert code == 0 and "decisions: 1+" in text.splitlines()
+    assert "decisions: 2" in full.splitlines()
+
+
+def test_context_hides_superseded_and_stale(home, capsys) -> None:
+    _seed_task()
+    old = _record(capsys, "Old rule")
+    _run(capsys, "memory", "replace", old["slug"], "--expected-revision", "1",
+         "--title", "New rule", "--excerpt", "actually, this", "--session", "S2")
+    proposed = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                    "--title", "Sessions are short", "--source", "item:AUTH-2",
+                    "--excerpt", BODY, "--json")[1]
+    _run(capsys, "memory", "accept", proposed["slug"], "--expected-revision", "1")
+
+    assert {m["title"] for m in _decisions(capsys)["items"]} == {"New rule", "Sessions are short"}
+
+    _, story = _run(capsys, "show", "AUTH-2", "--json")
+    cli.main(["set", "AUTH-2", "--body", "changed", "--expected-revision",
+              str(story["revision"])])
+
+    assert [m["title"] for m in _decisions(capsys)["items"]] == ["New rule"]
+
+
+def test_recorded_decision_recalled_in_later_session(home, capsys) -> None:
+    _seed_task()
+    made = _record(capsys, "Use SQLite", "--body", "One file, no server.",
+                   "--applies-to", "AUTH-2", excerpt="Use SQLite only")
+
+    [entry] = _decisions(capsys)["items"]
+
+    assert entry["excerpt"]["text"] == "Use SQLite only"
+    assert entry["session"] == "S1" and entry["capture"] == "chat-approved"
+    assert (entry["slug"], entry["kind"], entry["state"], entry["revision"]) == (
+        made["slug"], "decision", "current", 1)
+    assert (entry["scope"], entry["source_type"], entry["source"]) == ("AUTH-2", "chat", None)
+    assert entry["body"] == {"text": "One file, no server.", "truncated": False,
+                             "full_read": f"oni memory show {made['slug']} --json"}
+    assert entry["full_read"] == f"oni memory show {made['slug']} --json"
+
+
+def test_context_bounds_a_long_decision(home, capsys) -> None:
+    _seed_task()
+    _record(capsys, "T" * 300, "--body", "b" * 2_000)
+
+    [entry] = _decisions(capsys)["items"]
+
+    assert entry["title"] == "T" * 240 and entry["title_truncated"] is True
+    assert len(entry["body"]["text"]) == 1_000 and entry["body"]["truncated"] is True
+
+
+def test_context_without_memory_table(home, capsys) -> None:
+    _seed_task()
+    with closing(sqlite3.connect(config.db_path())) as raw:
+        raw.execute("DROP TABLE memory")
+        raw.commit()
+
+    code, out = _run(capsys, "context", TASK, "--json")
+
+    assert code == 0
+    assert out["references"]["decisions"] == {
+        "items": [], "truncated": False,
+        "full_read": "oni memory ls --project AUTH --state live --json",
+    }
+    with closing(sqlite3.connect(config.db_path())) as raw:
+        assert raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'memory'").fetchone() is None
+
+
+def test_import_json_shape(home, capsys) -> None:
+    _seed()
+    cli.main(["note", "new", "--title", "Keep SQLite", "--kind", "decision"])
+    cli.main(["note", "new", "--title", "Loose lesson", "--kind", "lesson"])
+    cli.main(["link", "note:keep-sqlite", "documents", "item:AUTH-2"])
+
+    code, out = _run(capsys, "memory", "import", "--actor", "agent:claude", "--json")
+    _, again = _run(capsys, "memory", "import", "--json")
+    _, shown = _run(capsys, "memory", "show", "keep-sqlite", "--json")
+
+    assert code == 0
+    assert out == {"imported": ["keep-sqlite"],
+                   "skipped": [{"slug": "loose-lesson", "reason": "not linked to a project"}]}
+    assert again["imported"] == []
+    assert (shown["state"], shown["scope"], shown["created_by"]) == (
+        "proposed", "AUTH-2", "agent:claude")
+
+
+def test_import_human_output(home, capsys) -> None:
+    _seed()
+    cli.main(["note", "new", "--title", "Keep SQLite", "--kind", "decision"])
+    cli.main(["note", "new", "--title", "Loose lesson", "--kind", "lesson"])
+    cli.main(["link", "note:keep-sqlite", "documents", "item:AUTH-2"])
+
+    code, text = _run(capsys, "memory", "import")
+
+    assert code == 0
+    assert text.splitlines() == ["imported 1", "keep-sqlite",
+                                 "skipped loose-lesson: not linked to a project"]
+
+
+def test_import_nothing_says_so(home, capsys) -> None:
+    _seed()
+
+    code, text = _run(capsys, "memory", "import")
+
+    assert code == 0 and text.splitlines() == ["imported 0"]

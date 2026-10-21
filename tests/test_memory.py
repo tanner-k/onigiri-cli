@@ -811,3 +811,146 @@ def test_unknown_state_filter_rejected(conn: sqlite3.Connection) -> None:
 
     assert str(listed.value) == str(counted.value) == expected
     assert memory.LIST_FILTERS == ("live", "pending", *memory.STATES)
+
+
+def _linked_note(
+    conn: sqlite3.Connection, title: str, kind: str, *keys: str, reverse: bool = False
+) -> Note:
+    """A note of ``kind`` linked to each item in ``keys``; ``reverse`` links item -> note."""
+    note = docs.create_note(conn, title=title, kind=kind, at=NOW)
+    for key in keys:
+        if reverse:
+            links.create_link(conn, key, "relates_to", note.slug,
+                              src_type="item", dst_type="note", at=NOW)
+        else:
+            links.create_link(conn, note.slug, "documents", key,
+                              src_type="note", dst_type="item", at=NOW)
+    return note
+
+
+def _import_world(conn: sqlite3.Connection) -> dict[str, Note]:
+    """AUTH and BILL with one note per import case."""
+    _bill(conn)
+    scoped = _world(conn)
+    links.create_link(conn, scoped.slug, "documents", "AUTH-2",
+                      src_type="note", dst_type="item", at=NOW)
+    return {
+        "scoped": scoped,
+        "wide": _linked_note(conn, "Tokens rotate", "constraint", "AUTH-1", "AUTH-2"),
+        "project": _linked_note(conn, "Auth is internal", "lesson", "AUTH"),
+        "reverse": _linked_note(conn, "Login is slow", "lesson", "AUTH-1", reverse=True),
+        "loose": _linked_note(conn, "Loose lesson", "lesson"),
+        "crossing": _linked_note(conn, "Shared rule", "decision", "AUTH", "BILL"),
+        "reference": _linked_note(conn, "A reference", "reference", "AUTH-2"),
+    }
+
+
+def test_import_notes_creates_proposals(conn: sqlite3.Connection) -> None:
+    notes = _import_world(conn)
+    before = conn.execute("SELECT count(*) FROM link").fetchone()[0]
+
+    result = memory.import_notes(conn, at=LATER)
+
+    assert result.imported == sorted(
+        notes[name].slug for name in ("scoped", "wide", "project", "reverse"))
+    assert dict(result.skipped) == {
+        notes["loose"].slug: "not linked to a project",
+        notes["crossing"].slug: "linked to several projects: AUTH, BILL",
+    }
+    scopes = {name: memory.require(conn, notes[name].slug).scope
+              for name in ("scoped", "wide", "project", "reverse")}
+    assert scopes == {"scoped": "AUTH-2", "wide": None, "project": None, "reverse": "AUTH-1"}
+    for slug in result.imported:
+        m = memory.require(conn, slug)
+        assert (m.project, m.state, m.capture, m.revision) == ("AUTH", "proposed", "proposed", 1)
+        assert (m.source_type, m.source, m.excerpt) == ("note", slug, m.title)
+        assert (m.session, m.created_by, m.created_at, m.stale) == (None, "human", LATER, False)
+    assert memory.get(conn, notes["reference"].slug) is None
+    assert conn.execute("SELECT count(*) FROM link").fetchone()[0] == before
+    assert memory.count(conn, state="pending") == 4 and memory.count(conn, state="live") == 0
+
+
+def test_import_notes_records_one_event_per_memory(conn: sqlite3.Connection) -> None:
+    notes = _import_world(conn)
+
+    memory.import_notes(conn, actor="agent:claude", at=LATER)
+
+    rows = conn.execute(
+        "SELECT note_slug, old, new, actor, ts FROM event WHERE field = 'memory_state'"
+        " ORDER BY note_slug"
+    ).fetchall()
+    imported = sorted(notes[name].slug for name in ("scoped", "wide", "project", "reverse"))
+    assert [tuple(row) for row in rows] == [
+        (slug, None, "proposed", "agent:claude", LATER) for slug in imported]
+
+
+def test_import_notes_twice_imports_nothing(conn: sqlite3.Connection) -> None:
+    notes = _import_world(conn)
+    first = memory.import_notes(conn)
+    events_after_first = conn.execute("SELECT count(*) FROM event").fetchone()[0]
+
+    second = memory.import_notes(conn)
+
+    assert first.imported and second.imported == []
+    assert [slug for slug, _ in second.skipped] == [slug for slug, _ in first.skipped]
+    assert conn.execute("SELECT count(*) FROM event").fetchone()[0] == events_after_first
+    assert memory.get(conn, notes["loose"].slug) is None
+
+
+def test_import_notes_is_all_or_nothing(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _import_world(conn)
+    real = events.record
+    written: list[str] = []
+
+    def fail_on_second(conn: sqlite3.Connection, **kwargs: object) -> None:
+        if kwargs.get("field") == "memory_state":
+            if written:
+                raise RuntimeError("disk full")
+            written.append(str(kwargs["note_slug"]))
+        real(conn, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(events, "record", fail_on_second)
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        memory.import_notes(conn)
+
+    assert written and memory.count(conn, state="pending") == 0
+    assert conn.execute(
+        "SELECT count(*) FROM event WHERE field = 'memory_state'").fetchone()[0] == 0
+
+
+def test_imported_proposal_can_be_accepted(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    note = _linked_note(conn, "Keep SQLite", "decision", "AUTH-2")
+    memory.import_notes(conn)
+
+    accepted = memory.accept(conn, note.slug, expected_revision=1)
+
+    assert (accepted.state, accepted.stale) == ("current", False)
+    assert [m.slug for m in memory.applicable(conn, "AUTH-2", limit=5)[0]] == [note.slug]
+
+
+def test_import_notes_skips_untitled_notes(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    untitled = _linked_note(conn, "  ", "decision", "AUTH-2")
+
+    result = memory.import_notes(conn)
+
+    assert (untitled.slug, "has no title") in result.skipped
+    assert untitled.slug not in result.imported
+
+
+def test_import_notes_ignores_memory_notes_and_other_kinds(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    recorded = _record(conn)
+    _linked_note(conn, "Mood", "log", "AUTH-2")
+
+    result = memory.import_notes(conn)
+
+    assert result.imported == [] and recorded.slug not in dict(result.skipped)
+
+
+def test_import_notes_without_candidates(conn: sqlite3.Connection) -> None:
+    assert memory.import_notes(conn) == memory.ImportResult(imported=[], skipped=[])

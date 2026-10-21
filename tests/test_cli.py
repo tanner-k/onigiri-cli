@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from onigiri import cli, config, db, docs, items, links
+from onigiri import cli, config, db, docs, items, links, memory
 
 
 @pytest.fixture
@@ -337,6 +337,11 @@ def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
             conn, title="Decision", body="keep SQLite", kind="decision",
             at="2026-09-06T10:00:00",
         )
+        remembered = memory.record(
+            conn, project=project.key, kind="decision", title="Keep SQLite",
+            body="One file, no server.", scope=story.key, excerpt="keep SQLite",
+            session="S1", at="2026-09-06T10:30:00",
+        )
         newest_arbitrary = docs.create_note(
             conn, title="Newest arbitrary", body="not a handoff", kind="log",
             at="2026-09-06T12:00:00",
@@ -416,7 +421,11 @@ def test_context_is_bounded_scoped_and_read_only(home, capsys) -> None:
     assert payload["references"]["handoff"]["body"]["full_read"] == (
         f"oni note show {handoff_new.slug} --json"
     )
-    assert payload["references"]["decision"]["slug"] == decision.slug
+    assert "decision" not in payload["references"]
+    decisions = payload["references"]["decisions"]
+    assert [m["slug"] for m in decisions["items"]] == [remembered.slug]
+    assert decisions["truncated"] is False
+    assert decisions["full_read"] == "oni memory ls --project AUTH --state live --json"
     assert payload["references"]["evidence"]["truncated"] is True
     assert len(payload["references"]["evidence"]["items"]) == 2
     blockers = payload["incoming_blockers"]["items"]

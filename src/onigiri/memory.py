@@ -472,6 +472,86 @@ def replace(
     return require(conn, new_slug)
 
 
+@dataclass(frozen=True, slots=True)
+class ImportResult:
+    """What :func:`import_notes` did: slugs it proposed, and ``(slug, reason)`` it left alone."""
+
+    imported: list[str]
+    skipped: list[tuple[str, str]]
+
+
+#: Items a note is directly linked to, in either direction (the note-to-project rule of
+#: ``query._linked_project``), with the note's id as ``:n``.
+_LINKED_ITEMS = """SELECT DISTINCT i.id, i.path FROM item i JOIN link l ON
+  ((l.src_type = 'note' AND l.src_id = :n AND l.dst_type = 'item' AND l.dst_id = i.id)
+   OR (l.dst_type = 'note' AND l.dst_id = :n AND l.src_type = 'item' AND l.src_id = i.id))"""
+
+
+def _propose_note(
+    conn: sqlite3.Connection, note: sqlite3.Row, *, actor: str, ts: str
+) -> str | None:
+    """Propose ``note`` itself as a memory of the one project it is linked to.
+
+    Returns why it was left alone, or None once its ``memory`` row and event are written.
+    The memory applies to the single item the note is linked to, unless that is the
+    project (or the note is linked to several items): then it is project-wide.
+    """
+    if not note["title"].strip():
+        return "has no title"
+    linked = conn.execute(_LINKED_ITEMS, {"n": note["id"]}).fetchall()
+    projects = sorted({row["path"].split("/")[0] for row in linked})
+    if not projects:
+        return "not linked to a project"
+    if len(projects) > 1:
+        return f"linked to several projects: {', '.join(projects)}"
+    project = projects[0]
+    scope = linked[0] if len(linked) == 1 and linked[0]["path"] != project else None
+    project_id = conn.execute("SELECT id FROM item WHERE key = ?", (project,)).fetchone()["id"]
+    conn.execute(
+        "INSERT INTO memory (note_id, project_id, scope_id, state, capture, source_type,"
+        " source_id, excerpt, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (note["id"], project_id, scope["id"] if scope else None, "proposed", "proposed",
+         "note", note["id"], note["title"], actor, ts),
+    )
+    events.record(conn, field="memory_state", old=None, new="proposed",
+                  note_slug=note["slug"], actor=actor, at=ts)
+    return None
+
+
+def import_notes(
+    conn: sqlite3.Connection, *, actor: str = "human", at: str | None = None
+) -> ImportResult:
+    """Propose every decision, constraint, and lesson note that is not yet a memory.
+
+    Each note is its own source and its title its excerpt, so nothing is stale until
+    someone edits the title. A note must be linked to items of exactly one project; the
+    rest are skipped with a reason. No note or link is created, and everything runs in one
+    ``BEGIN IMMEDIATE``, so a second run imports nothing new.
+    """
+    ts = at or keys.now()
+    imported: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        candidates = conn.execute(
+            "SELECT n.id, n.slug, n.title FROM note n"
+            f" WHERE n.kind IN ({', '.join('?' * len(KINDS))})"
+            " AND NOT EXISTS (SELECT 1 FROM memory m WHERE m.note_id = n.id) ORDER BY n.slug",
+            KINDS,
+        ).fetchall()
+        for note in candidates:
+            reason = _propose_note(conn, note, actor=actor, ts=ts)
+            if reason is None:
+                imported.append(note["slug"])
+            else:
+                skipped.append((note["slug"], reason))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return ImportResult(imported, skipped)
+
+
 #: What ``oni memory ls --state`` and :func:`count` accept: the two derived views, then each state.
 LIST_FILTERS = ("live", "pending", *STATES)
 _VIEWS = {"live": LIVE_SQL, "pending": PENDING_SQL}

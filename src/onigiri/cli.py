@@ -163,6 +163,27 @@ def _context_note(note: Note) -> dict[str, object]:
     }
 
 
+def _context_memory(m: memory.Memory) -> dict[str, object]:
+    """Small memory projection: the decision, its evidence, and a command for all of it."""
+    full_read = f"oni memory show {m.slug} --json"
+    return {
+        "slug": m.slug,
+        "kind": m.kind,
+        "title": m.title[:_CONTEXT_TITLE_LIMIT],
+        "title_truncated": len(m.title) > _CONTEXT_TITLE_LIMIT,
+        "state": m.state,
+        "revision": m.revision,
+        "scope": m.scope,
+        "capture": m.capture,
+        "source_type": m.source_type,
+        "source": m.source,
+        "session": m.session,
+        "excerpt": _context_text(m.excerpt, full_read),
+        "body": _context_text(m.body, full_read),
+        "full_read": full_read,
+    }
+
+
 def _context_event(event: Event, full_read: str) -> dict[str, object]:
     return {
         "id": event.id,
@@ -605,6 +626,8 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="the record the decision was inferred from")
             mc.add_argument("--excerpt", required=True,
                             help="text quoted verbatim from the source")
+    mem.add_parser("import", parents=[common],
+                   help="propose existing decision, constraint, and lesson notes as memories")
     mshow = mem.add_parser("show", parents=[common], help="one memory by note slug")
     mshow.add_argument("slug")
     mls = mem.add_parser("ls", parents=[common], help="list memories, newest first")
@@ -831,7 +854,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             assert all(isinstance(item, Item) for item in ancestors)
             assert all(isinstance(item, Item) for item in blockers)
             handoff = packet["handoff"]
-            decision = packet["decision"]
+            decisions, decisions_truncated = memory.applicable(conn, task.key, limit=args.limit)
             assessment = packet["assessment"]
             assert isinstance(assessment, items.EvidenceAssessment)
             payload = {
@@ -844,7 +867,12 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 ),
                 "references": {
                     "handoff": _context_note(handoff) if handoff is not None else None,
-                    "decision": _context_note(decision) if decision is not None else None,
+                    "decisions": _context_collection(
+                        [_context_memory(m) for m in decisions],
+                        truncated=decisions_truncated,
+                        full_read=("oni memory ls --project "
+                                   f"{task.path.split('/')[0]} --state live --json"),
+                    ),
                     "evidence": _context_collection(
                         [_context_note(note) for note in evidence],
                         truncated=bool(packet["evidence_truncated"]),
@@ -869,7 +897,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 "\n".join([
                     f"{task.key}  {task.title[:_CONTEXT_TITLE_LIMIT]}",
                     f"handoff: {getattr(handoff, 'slug', 'none')}",
-                    f"decision: {getattr(decision, 'slug', 'none')}",
+                    f"decisions: {len(decisions)}{'+' if decisions_truncated else ''}",
                     f"blockers: {len(blockers)}",
                 ]),
             )
@@ -975,6 +1003,18 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 if truncated:
                     lines.append(f"Truncated: showing the first {len(rows)}.")
                 _emit({"memories": _d(rows), "truncated": truncated}, j, "\n".join(lines))
+            elif args.sub == "import":
+                result = memory.import_notes(conn, actor=args.actor)
+                _emit(
+                    {"imported": result.imported,
+                     "skipped": [{"slug": slug, "reason": reason}
+                                 for slug, reason in result.skipped]},
+                    j,
+                    "\n".join([
+                        f"imported {len(result.imported)}", *result.imported,
+                        *(f"skipped {slug}: {reason}" for slug, reason in result.skipped),
+                    ]),
+                )
             elif args.sub in ("accept", "reject", "replace"):
                 review = {"expected_revision": args.expected_revision, "actor": args.actor}
                 if args.sub == "replace":
