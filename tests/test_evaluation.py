@@ -1,4 +1,5 @@
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -54,7 +55,7 @@ def test_load_questions_parses_all_fields(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        ("[[question", "PATH: "),
+        (None, "PATH: No such file or directory"),
         ("# nothing here\n", "PATH: no \\[\\[question\\]\\] tables"),
         (
             _table(id=None),
@@ -112,11 +113,33 @@ def test_load_questions_parses_all_fields(tmp_path: Path) -> None:
     ],
 )
 def test_load_questions_rejects_each_problem(
-    tmp_path: Path, body: str, message: str
+    tmp_path: Path, body: str | None, message: str
 ) -> None:
-    path = _write(tmp_path, body)
+    path = tmp_path / "questions.toml" if body is None else _write(tmp_path, body)
     with pytest.raises(ValueError, match=message.replace("PATH", re.escape(str(path)))):
         load_questions(path)
+
+
+def test_load_questions_rejects_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=re.escape(f"{tmp_path}: Is a directory")):
+        load_questions(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("raw", "cause"),
+    [
+        (b"[[question", tomllib.TOMLDecodeError),
+        (b'[[question]]\nid = "\xff\xfe"\n', UnicodeDecodeError),
+    ],
+)
+def test_load_questions_names_the_file_on_a_decode_error(
+    tmp_path: Path, raw: bytes, cause: type[Exception]
+) -> None:
+    path = tmp_path / "questions.toml"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match=re.escape(f"{path}: ")) as caught:
+        load_questions(path)
+    assert isinstance(caught.value.__cause__, cause)
 
 
 def test_example_file_loads() -> None:

@@ -64,15 +64,18 @@ def load_questions(path: Path) -> list[Question]:
         The questions, in file order.
 
     Raises:
-        ValueError: the file is not valid TOML, has no ``[[question]]`` table,
-            or a question is malformed or repeats an ``id``. A question's
-            message starts with its id.
+        ValueError: the file cannot be read, is not valid UTF-8 TOML, has no
+            ``[[question]]`` table, or a question is malformed or repeats an
+            ``id``. A file problem names the path; a question problem starts
+            with its id.
     """
     try:
         with path.open("rb") as handle:
             raw = tomllib.load(handle)
-    except tomllib.TOMLDecodeError as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
+    except OSError as exc:
+        raise ValueError(f"{path}: {exc.strerror or exc}") from exc
 
     tables = raw.get("question")
     if (
