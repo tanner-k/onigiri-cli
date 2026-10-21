@@ -1,0 +1,31 @@
+# Labeled questions for measuring `oni recall`.
+#
+# One [[question]] table per question. The two below are fake: they show the
+# format and ask about a made-up AUTH project. Copy this file, delete them,
+# and write your own.
+#
+#   id       required  unique name for the question
+#   project  required  project key the question is asked in
+#   text     required  the question, as an agent would put it
+#   expect   required  item keys or note slugs; any one counts as the relevant
+#                      epic, story or note
+#   latest   optional  key of the latest relevant work
+#   decision optional  slug of the current decision (superseded ones must not
+#                      come back)
+
+[[question]]
+id = "example-sessions"
+project = "AUTH"
+text = "How long do login sessions last, and why?"
+expect = ["AUTH-2", "session-lifetime"]
+latest = "AUTH-9"
+decision = "sessions-expire-after-24h"
+
+[[question]]
+id = "example-reset"
+project = "AUTH"
+text = "Where did password reset land?"
+expect = ["AUTH-5"]
+
+# ONI-53's questions go in a file you write yourself, not here. `oni eval
+# candidates` suggests questions from your project's history to start from.
