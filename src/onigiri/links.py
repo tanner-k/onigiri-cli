@@ -43,7 +43,7 @@ def resolve(
     return type_, int(row["id"])
 
 
-def create_link(
+def insert_link(
     conn: sqlite3.Connection,
     src_ident: str,
     predicate: str,
@@ -53,7 +53,7 @@ def create_link(
     dst_type: str,
     at: str | None = None,
 ) -> Link:
-    """Link two records. Re-linking the same triple is a no-op.
+    """Link two records without committing. Re-linking the same triple is a no-op.
 
     Raises:
         ValueError: ``predicate`` is not in :data:`PREDICATES`.
@@ -72,13 +72,36 @@ def create_link(
         " (src_type,src_id,dst_type,dst_id,predicate,created_at) VALUES (?,?,?,?,?,?)",
         (src_type, src_id, dst_type, dst_id, predicate, at or keys.now()),
     )
-    conn.commit()
     row = conn.execute(
         "SELECT * FROM link WHERE src_type=? AND src_id=? AND dst_type=?"
         " AND dst_id=? AND predicate=?",
         (src_type, src_id, dst_type, dst_id, predicate),
     ).fetchone()
     return Link.from_row(row)
+
+
+def create_link(
+    conn: sqlite3.Connection,
+    src_ident: str,
+    predicate: str,
+    dst_ident: str,
+    *,
+    src_type: str,
+    dst_type: str,
+    at: str | None = None,
+) -> Link:
+    """Link two records. Re-linking the same triple is a no-op.
+
+    Raises:
+        ValueError: ``predicate`` is not in :data:`PREDICATES`.
+        KeyError: either identifier does not resolve.
+    """
+    link = insert_link(
+        conn, src_ident, predicate, dst_ident,
+        src_type=src_type, dst_type=dst_type, at=at,
+    )
+    conn.commit()
+    return link
 
 
 def links_for(

@@ -207,7 +207,7 @@ CREATE TRIGGER IF NOT EXISTS note_fts_upd AFTER UPDATE ON note BEGIN
   INSERT INTO note_fts (rowid, title, body, slug) VALUES (NEW.id, NEW.title, NEW.body, NEW.slug);
 END;
 
--- No SCHEMA_VERSION bump: a v3 store re-runs this file on every write open, so the table appears without one (the first open that migrates an older store creates it on the next open).
+-- No SCHEMA_VERSION bump: a v3 store re-runs this file on every write open, so the table appears without one.
 CREATE TABLE IF NOT EXISTS recall_log (
   id       INTEGER PRIMARY KEY,
   ts       TEXT NOT NULL,
@@ -219,3 +219,26 @@ CREATE TABLE IF NOT EXISTS recall_log (
   returned TEXT NOT NULL,
   chars    INTEGER NOT NULL
 ) STRICT;
+
+-- A memory is metadata over one note (statement = title, rationale = body).
+-- Staleness is never stored; memory.STALE_SQL computes it at read time.
+-- No SCHEMA_VERSION bump, for the same reason as recall_log above.
+CREATE TABLE IF NOT EXISTS memory (
+  note_id     INTEGER PRIMARY KEY REFERENCES note(id) ON DELETE CASCADE,
+  revision    INTEGER NOT NULL DEFAULT 1,
+  project_id  INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+  scope_id    INTEGER REFERENCES item(id) ON DELETE CASCADE,  -- NULL = project-wide
+  state       TEXT NOT NULL CHECK (state IN ('proposed','current','rejected','superseded')),
+  capture     TEXT NOT NULL CHECK (capture IN ('chat-approved','proposed')),
+  source_type TEXT NOT NULL CHECK (source_type IN ('chat','item','note')),
+  source_id   INTEGER,
+  session     TEXT,
+  excerpt     TEXT NOT NULL CHECK (length(excerpt) > 0),
+  created_by  TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  CHECK ((source_type = 'chat') = (source_id IS NULL)),
+  CHECK (source_type != 'chat' OR session IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_project ON memory(project_id, state);

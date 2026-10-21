@@ -365,6 +365,20 @@ def test_migrates_v2_items_to_nullable_check_evidence(conn: sqlite3.Connection) 
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
+def test_v2_store_gets_current_tables_on_first_open(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP TABLE memory")
+    conn.execute("DROP TABLE recall_log")
+    conn.execute("ALTER TABLE item DROP COLUMN last_check")
+    conn.execute("PRAGMA user_version = 2")
+    conn.commit()
+
+    db.init_schema(conn)
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"memory", "recall_log"} <= tables
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
 def _make_old_store(path, version: int) -> None:
     """Build a store at schema 1 or 2 by stripping newer columns off a v3 one."""
     conn = db.connect(path)

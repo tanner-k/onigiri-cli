@@ -26,6 +26,14 @@ def test_create_note_writes_an_event(conn: sqlite3.Connection) -> None:
     assert (row["field"], row["note_slug"]) == ("created", n.slug)
 
 
+def test_insert_note_does_not_commit(conn: sqlite3.Connection) -> None:
+    n = docs.insert_note(conn, title="Ideas", kind="idea", at=NOW)
+    assert (n.slug, n.kind) == ("ideas", "idea")
+    conn.rollback()
+    assert docs.get_note(conn, "ideas") is None
+    assert conn.execute("SELECT count(*) FROM event").fetchone()[0] == 0
+
+
 def test_update_note_records_the_change(conn: sqlite3.Connection) -> None:
     n = docs.create_note(conn, title="Ideas", at=NOW)
     out = docs.update_note(conn, n.slug, body="new body", at=LATER)

@@ -322,8 +322,5 @@ def init_schema(conn: sqlite3.Connection) -> None:
         version = _user_version(conn)
     if version == 2:
         _migrate_v2_to_v3(conn)
-        version = _user_version(conn)
-        if version == SCHEMA_VERSION:
-            return
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     conn.commit()

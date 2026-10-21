@@ -39,6 +39,33 @@ def get_goal(conn: sqlite3.Connection, slug: str) -> Goal | None:
     return Goal.from_row(row) if row else None
 
 
+def insert_note(
+    conn: sqlite3.Connection,
+    *,
+    title: str,
+    body: str = "",
+    kind: str | None = None,
+    actor: str = "human",
+    at: str | None = None,
+) -> Note:
+    """Insert a note and its ``created`` event without committing.
+
+    For callers that must land the note in a larger transaction; everyone else
+    wants :func:`create_note`.
+    """
+    ts = at or keys.now()
+    slug = keys.unique_slug(conn, "note", title)
+    conn.execute(
+        "INSERT INTO note (slug,title,body,kind,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+        (slug, title, body, kind, ts, ts),
+    )
+    events.record(conn, field="created", new=kind or "note", note_slug=slug,
+                  actor=actor, at=ts)
+    note = get_note(conn, slug)
+    assert note is not None
+    return note
+
+
 def create_note(
     conn: sqlite3.Connection,
     *,
@@ -49,17 +76,8 @@ def create_note(
     at: str | None = None,
 ) -> Note:
     """Create a note. ``kind`` is free-form: idea, spec, decision, reference, log."""
-    ts = at or keys.now()
-    slug = keys.unique_slug(conn, "note", title)
-    conn.execute(
-        "INSERT INTO note (slug,title,body,kind,created_at,updated_at) VALUES (?,?,?,?,?,?)",
-        (slug, title, body, kind, ts, ts),
-    )
-    events.record(conn, field="created", new=kind or "note", note_slug=slug,
-                  actor=actor, at=ts)
+    note = insert_note(conn, title=title, body=body, kind=kind, actor=actor, at=at)
     conn.commit()
-    note = get_note(conn, slug)
-    assert note is not None
     return note
 
 

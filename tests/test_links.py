@@ -34,6 +34,14 @@ def test_create_link(conn: sqlite3.Connection) -> None:
     assert (link.src_type, link.dst_type, link.predicate) == ("item", "goal", "advances")
 
 
+def test_insert_link_does_not_commit(conn: sqlite3.Connection) -> None:
+    p, _, n = _fixture(conn)
+    link = links.insert_link(conn, n, "documents", p, src_type="note", dst_type="item", at=NOW)
+    assert (link.src_type, link.dst_type, link.predicate) == ("note", "item", "documents")
+    conn.rollback()
+    assert links.links_for(conn, n, type_="note") == []
+
+
 def test_create_link_rejects_unknown_predicate(conn: sqlite3.Connection) -> None:
     p, g, _ = _fixture(conn)
     with pytest.raises(ValueError, match="predicate"):
