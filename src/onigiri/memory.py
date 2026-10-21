@@ -470,3 +470,127 @@ def replace(
         conn.rollback()
         raise
     return require(conn, new_slug)
+
+
+#: What ``oni memory ls --state`` and :func:`count` accept: the two derived views, then each state.
+LIST_FILTERS = ("live", "pending", *STATES)
+_VIEWS = {"live": LIVE_SQL, "pending": PENDING_SQL}
+
+
+def _where(project: query.ProjectScope, state: str | None) -> tuple[str, list[object]]:
+    """A WHERE body over the aliases ``m`` and ``p`` for a project scope and a state filter.
+
+    Raises:
+        ValueError: ``state`` is neither None nor one of :data:`LIST_FILTERS`.
+    """
+    scope, params = query.project_predicate(project, "p.path")  # a project's path is its key
+    if state is None:
+        return scope, params
+    if state in _VIEWS:
+        return f"{scope} AND {_VIEWS[state]}", params
+    if state not in STATES:
+        raise ValueError(
+            f"unknown memory state {state!r}; expected one of {', '.join(LIST_FILTERS)}"
+        )
+    return f"{scope} AND m.state = ?", [*params, state]
+
+
+def _page(
+    conn: sqlite3.Connection, where: str, params: list[object], limit: int
+) -> tuple[list[Memory], bool]:
+    """The newest ``limit`` memories matching ``where``, and whether more matched."""
+    rows = conn.execute(
+        f"{_SELECT} WHERE {where} ORDER BY n.created_at DESC, n.slug LIMIT ?",
+        [*params, limit + 1],
+    ).fetchall()
+    return [_memory(row) for row in rows[:limit]], len(rows) > limit
+
+
+def list_memories(
+    conn: sqlite3.Connection,
+    project: str | None = None,
+    *,
+    state: str | None = None,
+    limit: int = 50,
+) -> tuple[list[Memory], bool]:
+    """Memories newest first, then by slug, as ``(rows, truncated)``.
+
+    ``project`` None means every project. ``state`` None means every state; otherwise
+    it is one of :data:`LIST_FILTERS`. Without the ``memory`` table, nothing.
+
+    Raises:
+        KeyError: ``project`` does not exist.
+        ValueError: ``project`` is not a project, or ``state`` is unknown.
+    """
+    if not available(conn):
+        return [], False
+    if project is not None:
+        query.require_project(conn, project)
+    where, params = _where(project, state)
+    return _page(conn, where, params, limit)
+
+
+def count(
+    conn: sqlite3.Connection, *, project: query.ProjectScope = None, state: str
+) -> int:
+    """How many memories match, with no limit; ``state`` is one of :data:`LIST_FILTERS`.
+
+    ``project`` is a key, a sequence of keys, or None for every project. Without the
+    ``memory`` table, 0.
+
+    Raises:
+        ValueError: ``state`` is unknown.
+    """
+    if not available(conn):
+        return 0
+    where, params = _where(project, state)
+    return conn.execute(
+        f"SELECT count(*) FROM memory m JOIN item p ON p.id = m.project_id WHERE {where}",
+        params,
+    ).fetchone()[0]
+
+
+def applicable(
+    conn: sqlite3.Connection, key: str, *, limit: int
+) -> tuple[list[Memory], bool]:
+    """Live memories that govern ``key``, newest first, as ``(rows, truncated)``.
+
+    They are in ``key``'s project and are project-wide, or apply to ``key`` itself or
+    to one of its ancestors. Without the ``memory`` table, nothing.
+
+    Raises:
+        KeyError: ``key`` does not exist.
+    """
+    if not available(conn):
+        return [], False
+    path = items.require_item(conn, key).path
+    return _page(
+        conn,
+        f"p.path = ? AND {LIVE_SQL}"
+        " AND (m.scope_id IS NULL OR sc.path = ? OR instr(?, sc.path || '/') = 1)",
+        [path.split("/")[0], path, path],
+        limit,
+    )
+
+
+def pending_under(
+    conn: sqlite3.Connection, key: str, *, limit: int
+) -> tuple[list[Memory], bool]:
+    """Pending memories at ``key`` or below it, newest first, as ``(rows, truncated)``.
+
+    A memory sits where it applies: at its scope item, or at the project when it is
+    project-wide. Without the ``memory`` table, nothing.
+
+    Raises:
+        KeyError: ``key`` does not exist.
+    """
+    if not available(conn):
+        return [], False
+    path = items.require_item(conn, key).path
+    return _page(
+        conn,
+        f"{PENDING_SQL} AND (COALESCE(sc.path, p.path) = ?"
+        " OR instr(COALESCE(sc.path, p.path), ? || '/') = 1)",
+        [path, path],
+        limit,
+    )

@@ -247,3 +247,82 @@ def test_replace_requires_excerpt_and_session(home, capsys) -> None:
 
     assert code == 2
 
+
+
+def _ls_seed(capsys) -> dict[str, dict[str, Any]]:
+    """AUTH with one proposed and one current memory, and BILL with one current memory."""
+    _seed()
+    cli.main(["add", "--kind", "project", "--title", "Billing", "--slug", "BILL"])
+    made = {"proposed": _propose(capsys), "current": _run(capsys, *RECORD, "--json")[1]}
+    _, made["billing"] = _run(capsys, *RECORD[:3], "BILL", *RECORD[4:], "--json")
+    return made
+
+
+def test_ls_state_filter_json(home, capsys) -> None:
+    made = _ls_seed(capsys)
+
+    code, out = _run(capsys, "memory", "ls", "--project", "AUTH", "--state", "proposed", "--json")
+    _, live = _run(capsys, "memory", "ls", "--project", "AUTH", "--state", "live", "--json")
+
+    assert code == 0 and out["truncated"] is False
+    assert [m["slug"] for m in out["memories"]] == [made["proposed"]["slug"]]
+    assert out["memories"][0]["state"] == "proposed"
+    assert [m["slug"] for m in live["memories"]] == [made["current"]["slug"]]
+
+
+def test_ls_without_project_lists_all_projects(home, capsys) -> None:
+    made = _ls_seed(capsys)
+
+    code, out = _run(capsys, "memory", "ls", "--json")
+
+    assert code == 0
+    assert {m["slug"] for m in out["memories"]} == {m["slug"] for m in made.values()}
+    assert {m["project"] for m in out["memories"]} == {"AUTH", "BILL"}
+
+
+def test_ls_unknown_project_exit_2(home, capsys) -> None:
+    _seed()
+
+    code, out = _run(capsys, "memory", "ls", "--project", "NOPE", "--json")
+
+    assert code == 2 and "NOPE" in out["error"]
+
+
+def test_ls_human_lines_and_truncation(home, capsys) -> None:
+    made = _ls_seed(capsys)
+
+    code, text = _run(capsys, "memory", "ls", "--limit", "2")
+    _, json_out = _run(capsys, "memory", "ls", "--limit", "2", "--json")
+
+    lines = text.splitlines()
+    assert code == 0 and len(lines) == 3
+    assert all(line.startswith(tuple(m["slug"] for m in made.values())) for line in lines[:2])
+    assert lines[2] == "Truncated: showing the first 2."
+    assert json_out["truncated"] is True and len(json_out["memories"]) == 2
+
+
+def test_ls_empty_says_no_memories(home, capsys) -> None:
+    _seed()
+
+    code, text = _run(capsys, "memory", "ls")
+    _, out = _run(capsys, "memory", "ls", "--json")
+
+    assert code == 0 and text.strip() == "No memories."
+    assert out == {"memories": [], "truncated": False}
+
+
+@pytest.mark.parametrize("argv", [["--limit", "0"], ["--limit", "201"], ["--limit", "many"]])
+def test_ls_limit_must_be_1_to_200(home, capsys, argv) -> None:
+    _seed()
+
+    code, out = _run(capsys, "memory", "ls", *argv, "--json")
+
+    assert code == 2 and out["error"].endswith("limit must be an integer from 1 to 200")
+
+
+def test_ls_rejects_unknown_state(home, capsys) -> None:
+    _seed()
+
+    code, out = _run(capsys, "memory", "ls", "--state", "maybe", "--json")
+
+    assert code == 2 and "maybe" in out["error"]

@@ -65,6 +65,16 @@ def _context_limit(value: str) -> int:
     return limit
 
 
+def _list_limit(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 200") from exc
+    if not 1 <= limit <= 200:
+        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 200")
+    return limit
+
+
 def _kinds(value: str) -> tuple[str, ...]:
     kinds = tuple(value.split(","))
     for kind in kinds:
@@ -597,6 +607,12 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="text quoted verbatim from the source")
     mshow = mem.add_parser("show", parents=[common], help="one memory by note slug")
     mshow.add_argument("slug")
+    mls = mem.add_parser("ls", parents=[common], help="list memories, newest first")
+    mls.add_argument("--project", help="project key; default: every project")
+    mls.add_argument("--state", choices=memory.LIST_FILTERS,
+                     help="live = current and not stale; pending = proposed or stale")
+    mls.add_argument("--limit", type=_list_limit, default=50,
+                     help="most memories to return (1-200; default: 50)")
     for verb, summary in (("accept", "accept a proposed memory"),
                           ("reject", "reject a proposed or current memory"),
                           ("replace", "supersede a current memory with a corrected one")):
@@ -952,6 +968,13 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             if args.sub == "show":
                 m = memory.require(conn, args.slug)
                 _emit(_d(m), j, _memory_text(m))
+            elif args.sub == "ls":
+                rows, truncated = memory.list_memories(
+                    conn, args.project, state=args.state, limit=args.limit)
+                lines = [_memory_line(m) for m in rows] or ["No memories."]
+                if truncated:
+                    lines.append(f"Truncated: showing the first {len(rows)}.")
+                _emit({"memories": _d(rows), "truncated": truncated}, j, "\n".join(lines))
             elif args.sub in ("accept", "reject", "replace"):
                 review = {"expected_revision": args.expected_revision, "actor": args.actor}
                 if args.sub == "replace":

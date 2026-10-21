@@ -647,3 +647,167 @@ def test_concurrent_replace_one_wins_no_orphans(
     assert conn.execute("SELECT count(*) FROM link WHERE predicate = 'supersedes'"
                         ).fetchone()[0] == 1
     assert conn.execute("SELECT 1 FROM note WHERE title = 'B loses'").fetchone() is None
+
+
+def test_stale_current_memory_leaves_live_and_enters_pending(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    made = memory.accept(conn, _propose(conn).slug, expected_revision=1)
+    assert memory.count(conn, state="live") == 1
+    assert memory.count(conn, state="pending") == 0
+
+    items.update_item(conn, "AUTH-2", body="Sessions never expire.", expected_revision=1)
+
+    assert memory.count(conn, state="live") == 0
+    assert memory.count(conn, state="pending") == 1
+    pending, truncated = memory.list_memories(conn, state="pending")
+    assert [(m.slug, m.state, m.stale) for m in pending] == [(made.slug, "current", True)]
+    assert truncated is False
+    assert memory.list_memories(conn, state="live") == ([], False)
+
+
+def test_superseded_and_rejected_are_not_live(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    rejected = memory.reject(conn, _record(conn, title="Dropped").slug, expected_revision=1)
+    old = _record(conn, title="Old rule")
+    new = _replace(conn, old.slug)
+
+    def slugs(state: str) -> list[str]:
+        return [m.slug for m in memory.list_memories(conn, state=state)[0]]
+
+    assert slugs("rejected") == [rejected.slug]
+    assert slugs("superseded") == [old.slug]
+    assert slugs("live") == [new.slug]
+    assert slugs("pending") == []
+    assert memory.count(conn, state="live") == 1
+    assert memory.count(conn, state="superseded") == 1
+
+
+def _tree(conn: sqlite3.Connection) -> str:
+    """AUTH-1 > AUTH-2 > AUTH-3 (task), a sibling story AUTH-4 under AUTH-1, and BILL."""
+    _world(conn)
+    items.create_item(conn, kind="task", title="Expiry", parent_key="AUTH-2", at=NOW)
+    items.create_item(conn, kind="story", title="Logout", parent_key="AUTH-1", at=NOW)
+    _bill(conn)
+    return "AUTH-3"
+
+
+def test_applicable_follows_scope_ancestry(conn: sqlite3.Connection) -> None:
+    task = _tree(conn)
+    wide = _record(conn, title="Project-wide", scope="AUTH", at="2026-10-21T01:00:00")
+    epic = _record(conn, title="Epic rule", scope="AUTH-1", at="2026-10-21T02:00:00")
+    story = _record(conn, title="Story rule", scope="AUTH-2", at="2026-10-21T03:00:00")
+    _record(conn, title="Sibling story", scope="AUTH-4")
+    _record(conn, title="Billing", project="BILL")
+    _propose(conn, title="Not reviewed", scope="AUTH-2")
+
+    found, truncated = memory.applicable(conn, task, limit=10)
+
+    assert [m.slug for m in found] == [story.slug, epic.slug, wide.slug]  # newest first
+    assert truncated is False
+    own = _record(conn, title="Task rule", scope=task)
+    assert [m.slug for m in memory.applicable(conn, task, limit=10)[0]][0] == own.slug
+    assert [m.slug for m in memory.applicable(conn, "AUTH-1", limit=10)[0]] == [
+        epic.slug, wide.slug]
+    assert [m.slug for m in memory.applicable(conn, "AUTH", limit=10)[0]] == [wide.slug]
+
+
+def test_applicable_truncates_and_rejects_unknown_key(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    for n in range(3):
+        _record(conn, title=f"Rule {n}", at=f"2026-10-21T0{n}:00:00")
+
+    found, truncated = memory.applicable(conn, "AUTH-2", limit=2)
+
+    assert [m.title for m in found] == ["Rule 2", "Rule 1"] and truncated is True
+    with pytest.raises(KeyError):
+        memory.applicable(conn, "AUTH-99", limit=2)
+
+
+def test_pending_under_subtree(conn: sqlite3.Connection) -> None:
+    _tree(conn)
+    scoped = _propose(conn, scope="AUTH-2")
+    wide = _propose(conn, title="Project-wide proposal", at=LATER)
+    _record(conn, title="Live, not pending", scope="AUTH-2")
+
+    def under(key: str) -> list[str]:
+        return [m.slug for m in memory.pending_under(conn, key, limit=10)[0]]
+
+    assert under("AUTH") == [wide.slug, scoped.slug]
+    assert under("AUTH-1") == [scoped.slug]
+    assert under("AUTH-2") == [scoped.slug]
+    assert under("AUTH-3") == []
+    assert under("AUTH-4") == []
+    assert under("BILL") == []
+    with pytest.raises(KeyError):
+        memory.pending_under(conn, "AUTH-99", limit=10)
+
+
+def test_pending_under_includes_stale_current_and_truncates(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    stale = memory.accept(conn, _propose(conn, scope="AUTH-2").slug, expected_revision=1)
+    _propose(conn, title="Second", scope="AUTH-2", at=LATER)
+    items.update_item(conn, "AUTH-2", body="Gone.", expected_revision=1)
+
+    found, truncated = memory.pending_under(conn, "AUTH-1", limit=1)
+    everything, _ = memory.pending_under(conn, "AUTH-1", limit=5)
+
+    assert len(found) == 1 and truncated is True
+    assert {m.slug for m in everything} >= {stale.slug} and len(everything) == 2
+
+
+def test_list_limit_truncates(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    for n in range(3):
+        _record(conn, title=f"Rule {n}", at=f"2026-10-21T0{n}:00:00")
+
+    rows, truncated = memory.list_memories(conn, limit=2)
+    everything, not_truncated = memory.list_memories(conn, limit=3)
+
+    assert [m.title for m in rows] == ["Rule 2", "Rule 1"] and truncated is True
+    assert len(everything) == 3 and not_truncated is False
+
+
+def test_list_orders_by_time_then_slug_and_filters_by_project(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    _bill(conn)
+    first = _record(conn, title="Bravo")
+    second = _record(conn, title="Alpha")
+    billing = _record(conn, project="BILL", title="Billing rule", at=LATER)
+
+    everyone, _ = memory.list_memories(conn)
+    auth, _ = memory.list_memories(conn, "AUTH")
+
+    assert [m.slug for m in everyone][0] == billing.slug
+    assert [m.slug for m in auth] == sorted([first.slug, second.slug])
+    assert memory.count(conn, state="live") == 3
+    assert memory.count(conn, project="AUTH", state="live") == 2
+    assert memory.count(conn, project=["AUTH", "BILL"], state="live") == 3
+    assert memory.count(conn, project="NOPE", state="live") == 0
+    with pytest.raises(KeyError):
+        memory.list_memories(conn, "NOPE")
+    with pytest.raises(ValueError, match="not a project"):
+        memory.list_memories(conn, "AUTH-2")
+
+
+def test_reads_without_memory_table_return_nothing(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    conn.execute("DROP TABLE memory")
+
+    assert memory.list_memories(conn, "NOPE", state="live") == ([], False)
+    assert memory.count(conn, state="pending") == 0
+    assert memory.applicable(conn, "AUTH-99", limit=5) == ([], False)
+    assert memory.pending_under(conn, "AUTH-99", limit=5) == ([], False)
+
+
+def test_unknown_state_filter_rejected(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    expected = ("unknown memory state 'maybe'; expected one of "
+                "live, pending, proposed, current, rejected, superseded")
+
+    with pytest.raises(ValueError) as listed:
+        memory.list_memories(conn, state="maybe")
+    with pytest.raises(ValueError) as counted:
+        memory.count(conn, state="maybe")
+
+    assert str(listed.value) == str(counted.value) == expected
+    assert memory.LIST_FILTERS == ("live", "pending", *memory.STATES)
