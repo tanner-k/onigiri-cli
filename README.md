@@ -149,8 +149,8 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
 
 ## Decision memory
 
-    oni memory record --project AUTH --kind decision --title "..." --excerpt "<their words>" --session <id>
-    oni memory propose --project AUTH --kind lesson --title "..." --source item:AUTH-3 --excerpt "<verbatim>"
+    oni memory record --project AUTH --kind decision --title "..." [--applies-to KEY] --excerpt "<their words>" --session <id>
+    oni memory propose --project AUTH --kind lesson --title "..." [--applies-to KEY] --source item:AUTH-3 --excerpt "<verbatim>"
     oni memory accept SLUG --expected-revision 1      # proposed -> current
     oni memory reject SLUG --expected-revision 1      # proposed or current -> rejected
     oni memory replace SLUG --expected-revision 2 --title "..." --excerpt "<their words>" --session <id>
@@ -159,21 +159,23 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
     oni memory import                                 # propose existing decision, constraint, and lesson notes
 
 A memory is metadata over one note: the title is the statement, the body the
-rationale, the note kind (`decision`, `constraint`, `lesson`) the type. It
-applies project-wide or to one item and its descendants.
+rationale, the note kind (`decision`, `constraint`, `lesson`) the type. With
+`--applies-to KEY` it applies to that item and its descendants; by default it
+applies to the whole project.
 
 Trust rule: `record` only what the developer said or approved in chat, with
 their words and the session; anything an agent inferred is a `propose`, which
 waits for a human to `accept` it. `accept`, `reject`, and `replace` take
 `--expected-revision`, and replacing is atomic. A current memory's note cannot be
-edited; `replace` it.
+edited; `replace` it. Editing a proposed memory's note bumps its revision, so a
+reviewer who read the old text must re-read before `accept`.
 
 A memory is *live* while it is current and its source still contains the
 excerpt; it goes *pending* when it is proposed, or when that source changes.
-`recall` and `context` show only live memories, and `recall` leaves retired notes
-(proposed, stale, rejected, superseded) out of its matches. The pending count
-appears in `recall` (a `Memory:` line), `exceptions` (`pending_memories`),
-`brief`, and the dashboard.
+`context` shows only live memories. `recall`'s matches include only live memory
+notes (a proposed, stale, rejected, or superseded one is not live), and it prints
+current/pending counts. The pending count also appears in `exceptions`
+(`pending_memories`), `brief`, and the dashboard.
 
 ## Recall
 
@@ -187,7 +189,9 @@ notes that match the topic, plus the most recently updated epics and stories
 at most 8 matches (`--limit` 1–50) and 5 recent rows, and at most 6,000
 characters of titles and snippets, dropping recent rows before matches. When a
 ceiling cuts the answer, `hits_truncated` / `recent_truncated` say so and
-`more` (or a `More:` line) holds the command that shows the rest.
+`more` (or a `More:` line) holds the command that shows the rest. A
+`Memory: N current, M pending` line (JSON: `live_memories` / `pending_memories`)
+counts the project's live and pending decision memories.
 
     oni recall --expand AUTH-3 --json                    # one hop from a hit
 

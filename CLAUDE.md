@@ -19,11 +19,18 @@ Use the CLI, not file reads. Every command takes `--json`.
     oni digest --json                     what closed today, what needs a look
     oni --json label AUTH-3 +bug -wip     attach/remove; global flags go before `label`
     oni serve [--port N]                  the web UI, http://127.0.0.1:8766/, loopback only
-    oni memory record --project ONI --kind decision --title "..." --excerpt "<developer's words>" --session <id> --actor agent:claude
-    oni memory propose --project ONI --kind lesson --title "..." --source item:ONI-3 --excerpt "<verbatim>" --actor agent:claude
+    oni memory record --project ONI --kind decision --title "..." [--applies-to KEY] --excerpt "<developer's words>" --session <chat-session-id> --actor agent:claude
+    oni memory propose --project ONI --kind lesson --title "..." [--applies-to KEY] --source item:ONI-3 --excerpt "<verbatim>" --actor agent:claude
+
+A memory applies to the `--applies-to` item and its descendants (default: the
+whole project). `--session` on `record`/`replace` is the chat session id, the
+conversation the developer spoke in; it is not a claim session.
 
 Record only what the developer decided or approved in chat, quoting them;
 anything inferred is a proposal. `accept`/`reject`/`replace` need `--expected-revision`.
+Run `accept`/`reject` only when the developer says so in chat, never on your own
+say-so, and never accept a proposal you made yourself. Anything the developer
+approved in chat is recorded with `record`, their words as `--excerpt`.
 
 Always pass `--actor agent:<name>` on mutations. Attribution is telemetry, and
 `oni` records who changed what.
