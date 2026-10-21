@@ -652,6 +652,16 @@ def _build_parser() -> argparse.ArgumentParser:
             mr.add_argument("--excerpt", required=True, help="the developer's own words")
             mr.add_argument("--session", required=True, help="the conversation they were said in")
 
+    ev = sub.add_parser("eval", parents=[common], help="measure recall").add_subparsers(
+        dest="sub", required=True
+    )
+    er = ev.add_parser("run", parents=[common],
+                       help="score baselines A, D and recall on a frozen snapshot")
+    er.add_argument("questions", help="TOML file of labeled questions")
+    er.add_argument("--snapshot", required=True, help="store file made with `oni backup`")
+    er.add_argument("--report", help="Markdown report to write; default:"
+                    " docs/reports/<date>-recall-eval.md in the working directory")
+
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
     )
@@ -1331,6 +1341,23 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     return 0
 
 
+def _eval(args: argparse.Namespace) -> int:
+    """``oni eval run``: all work happens on a throwaway copy of the snapshot."""
+    # Lazy: evaluation imports this module at the top.
+    from onigiri import evaluation
+
+    try:
+        result = evaluation.run(
+            pathlib.Path(args.snapshot), evaluation.load_questions(pathlib.Path(args.questions))
+        )
+        path = evaluation.write_report(result, pathlib.Path(args.report) if args.report else None)
+    except (KeyError, ValueError) as exc:
+        _emit_error(exc, args.json)
+        return 2
+    _emit(_d(result), args.json, str(path))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns the process exit code."""
     _Parser.json_errors = _json_requested(argv)
@@ -1379,6 +1406,9 @@ def main(argv: list[str] | None = None) -> int:
             f"events: {report['events']}",
         ]))
         return 0
+
+    if args.cmd == "eval":  # never opens the real store
+        return _eval(args)
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish

@@ -3,21 +3,29 @@ import os
 import re
 import sqlite3
 import tomllib
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from onigiri import cli, db
+from onigiri import cli, config, db
 from onigiri.evaluation import (
     METHODS,
     Answer,
     Question,
     Row,
+    Run,
+    Score,
     answer,
+    check_labels,
     load_questions,
+    render_report,
+    run,
     run_cli,
+    score,
     snapshot_home,
+    write_report,
 )
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/eval/questions.example.toml"
@@ -376,3 +384,201 @@ def test_failed_command_names_method_question_and_exit_code(snapshot: Path) -> N
     bad = Question(id="q9", project="NOPE", text="x", expect=("AUTH-1",))
     with pytest.raises(ValueError, match=re.escape("D q9: `oni tree NOPE --json` exited 2")):
         _answer(snapshot, "D", bad)
+
+
+@pytest.fixture
+def store(snapshot: Path) -> Iterator[sqlite3.Connection]:
+    """A connection to the live store the ``snapshot`` fixture was frozen from."""
+    conn = db.connect(config.db_path())
+    yield conn
+    conn.close()
+
+
+def _ans(*rows: tuple[str, str], chars: int = 100, expansions: int | None = None) -> Answer:
+    return Answer("A", "q1", (), tuple(Row(*r) for r in rows), chars, expansions)
+
+
+#: Five real rows that are neither expected nor "latest".
+FILLER = [("AUTH", "project"), ("BILL", "project"), ("AUTH-1", "epic"),
+          ("BILL-1", "epic"), ("BILL-2", "story")]
+
+
+def test_score_metrics(store: sqlite3.Connection) -> None:
+    q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2", "rotation-notes"),
+                 latest="AUTH-3")
+    ranked_fifth = _ans(*FILLER[:4], ("rotation-notes", "note"), ("AUTH-3", "task"),
+                        chars=321, expansions=2)
+    assert score(store, q, ranked_fifth) == Score(
+        question="q1", method="A", hit_at_5=True, found=True, latest=True,
+        decision_current=None, unrelated_rate=2 / 6, chars=321, expansions=2,
+        top=("AUTH", "BILL", "AUTH-1", "BILL-1", "rotation-notes"),
+    )
+
+    ranked_sixth = score(store, q, _ans(*FILLER, ("AUTH-2", "story")))
+    assert (ranked_sixth.hit_at_5, ranked_sixth.found) == (False, True)
+    assert len(ranked_sixth.top) == 5 and ranked_sixth.latest is False
+
+    nothing = score(store, q, _ans(("AUTH-1", "epic")))
+    assert (nothing.hit_at_5, nothing.found, nothing.latest) == (False, False, False)
+    assert score(store, FOUND, _ans(("AUTH-2", "story"))).latest is None
+
+
+def test_score_decision_currency(store: sqlite3.Connection) -> None:
+    _oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
+         "--title", "Rotate every 7 days", "--excerpt", "7 days", "--session", "S2")
+    q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",),
+                 decision="rotate-every-7-days")
+    new, old = ("rotate-every-7-days", "note"), ("rotate-refresh-tokens", "note")
+    assert score(store, q, _ans(new)).decision_current is True
+    assert score(store, q, _ans(new, old)).decision_current is False  # superseded came back
+    assert score(store, q, _ans(("AUTH-2", "story"))).decision_current is False  # absent
+    assert score(store, q, _ans(new, ("rotation-notes", "note"))).decision_current is True
+    assert score(store, q, _ans(new, ("AUTH-2", "story"))).decision_current is True
+
+    _oni("memory", "reject", "rotate-every-7-days", "--expected-revision", "1")
+    assert score(store, q, _ans(new)).decision_current is False  # now rejected itself
+
+
+def test_score_unrelated_rate_excludes_goals(store: sqlite3.Connection) -> None:
+    _oni("note", "new", "--title", "Billing notes")
+    _oni("link", "billing-notes", "documents", "BILL-2")
+    q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",))
+    rows = (("AUTH-2", "story"), ("AUTH-3", "task"), ("BILL-1", "epic"), ("BILL-2", "story"))
+    assert score(store, q, _ans(*rows)).unrelated_rate == 0.5
+    with_goal = score(store, q, _ans(*rows, ("some-goal", "goal"), ("other-goal", "goal")))
+    assert with_goal.unrelated_rate == 0.5
+    notes = (("rotation-notes", "note"), ("billing-notes", "note"))
+    assert score(store, q, _ans(*notes)).unrelated_rate == 0.5  # note rule: related_to_project
+    assert score(store, q, _ans(("some-goal", "goal"))).unrelated_rate == 0.0
+    assert score(store, q, _ans()).unrelated_rate == 0.0
+
+
+def test_unknown_expected_ident_is_an_error(store: sqlite3.Connection) -> None:
+    base = {"id": "q1", "project": "AUTH", "text": "t", "expect": ("AUTH-2",)}
+    check_labels(store, [Question(**base, latest="AUTH-3", decision="rotate-refresh-tokens")])
+    check_labels(store, [Question(**{**base, "expect": ("rotation-notes",)})])
+    for override in ({"expect": ("AUTH-2", "NOPE-9")}, {"latest": "NOPE-9"},
+                     {"decision": "NOPE-9"}):
+        with pytest.raises(ValueError, match=re.escape(
+            "question 'q1': 'NOPE-9' is not in the snapshot"
+        )):
+            check_labels(store, [Question(**{**base, **override})])
+    with pytest.raises(KeyError, match="no project 'NOPE'"):
+        check_labels(store, [Question(**{**base, "project": "NOPE"})])
+    with pytest.raises(ValueError, match="AUTH-2 is a story, not a project"):
+        check_labels(store, [Question(**{**base, "project": "AUTH-2"})])
+
+
+@pytest.mark.parametrize("ident", ["rotation-notes", "AUTH-2"])
+def test_decision_label_must_be_a_memory(store: sqlite3.Connection, ident: str) -> None:
+    question = Question(id="q7", project="AUTH", text="t", expect=("AUTH-2",), decision=ident)
+    with pytest.raises(ValueError, match=re.escape(
+        f"question 'q7': {ident!r} is not a decision memory"
+    )):
+        check_labels(store, [question])
+
+
+FOUND = Question(id="q1", project="AUTH", text="session expiry", expect=("AUTH-2",))
+#: A never reaches the note; D lists it sixth, after the tree and the newer memory.
+ONLY_RECALL = Question(id="q2", project="AUTH", text="session expiry", expect=("rotation-notes",))
+AT = "2026-10-21T09:30:00"
+
+
+def test_run_scores_every_question_and_method(snapshot: Path) -> None:
+    result = run(snapshot, [FOUND, ONLY_RECALL], at=AT)
+    assert (result.snapshot, result.questions, result.at) == (str(snapshot), 2, AT)
+    assert [(s.question, s.method) for s in result.scores] == [
+        (q, m) for q in ("q1", "q2") for m in METHODS
+    ]
+    assert [s.hit_at_5 for s in result.scores] == [True, True, True, False, False, True]
+    assert result.labels == (FOUND, ONLY_RECALL)
+
+
+def test_run_defaults_to_now_and_checks_labels_first(snapshot: Path) -> None:
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", run(snapshot, [FOUND]).at)
+    bad = Question(id="q3", project="AUTH", text="x", expect=("NOPE-1",))
+    with pytest.raises(ValueError, match="question 'q3': 'NOPE-1' is not in the snapshot"):
+        run(snapshot, [FOUND, bad])
+
+
+def test_report_lists_every_miss(snapshot: Path) -> None:
+    report = render_report(run(snapshot, [FOUND, ONLY_RECALL], at=AT))
+    assert "Pass bar: not set (ONI-54)." in report.split("## Summary")[0]
+    assert f"`{snapshot}`" in report and AT in report and "Questions: 2" in report
+    misses = report.split("## Misses")[1]
+    assert "- **q2** (A): session expiry" in misses
+    assert "expected: any of `rotation-notes`" in misses
+    assert "missed: hit@5" in misses
+    assert "- **q2** (D)" in misses  # found, but not in D's first five rows
+    assert "(recall)" not in misses and "q1" not in misses
+    assert "No misses." not in misses
+
+
+def test_report_says_no_misses_when_clean(snapshot: Path) -> None:
+    report = render_report(run(snapshot, [FOUND], at=AT))
+    assert report.split("## Misses")[1].strip() == "No misses."
+
+
+def test_report_flags_a_stale_latest_and_decision(snapshot: Path) -> None:
+    q = Question(id="q1", project="AUTH", text="session expiry", expect=("AUTH-2",),
+                 latest="AUTH-3", decision="use-jwt")
+    result = Run(
+        snapshot="s.db", questions=1, at=AT, labels=(q,),
+        scores=(Score("q1", "A", True, True, False, False, 0.0, 10, None, ("AUTH-2",)),),
+    )
+    misses = render_report(result).split("## Misses")[1]
+    assert "missed: latest, decision" in misses
+    assert "latest `AUTH-3`" in misses and "decision `use-jwt`" in misses
+
+
+def _score(method: str, question: str, hit: bool, **over: object) -> Score:
+    fields = dict(found=hit, latest=None, decision_current=None, unrelated_rate=0.0,
+                  chars=100, expansions=None, top=("AUTH-2",))
+    return Score(question, method, hit, **{**fields, **over})  # type: ignore[arg-type]
+
+
+def test_report_summary_rates() -> None:
+    labels = tuple(Question(id=f"q{n}", project="AUTH", text="t", expect=("AUTH-2",))
+                   for n in (1, 2, 3))
+    scores = (
+        _score("A", "q1", True, chars=50),
+        _score("recall", "q1", True, latest=True, unrelated_rate=0.0, chars=100, expansions=0),
+        _score("recall", "q2", True, latest=False, unrelated_rate=0.5, chars=300, expansions=2),
+        _score("recall", "q3", False, found=True, unrelated_rate=0.25, chars=200,
+               expansions=None),
+    )
+    report = render_report(Run("s.db", 3, scores, AT, labels))
+    summary = report.split("## Summary")[1].split("## ")[0]
+    assert "| A | 100% | 100% | – | – | 0% | 50 | 50 | – |" in summary
+    assert ("| recall | 67% | 100% | 50% | – | 25% | 200 | 300 |"
+            " 0: 1 · 1: 0 · 2: 1 · 3: 0 · 4: 0 · 5: 0 · miss: 1 |") in summary
+    assert "| D |" not in summary  # only methods that were run
+
+
+def test_report_per_question_table_marks_hits_and_misses() -> None:
+    labels = (Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",)),)
+    scores = (_score("A", "q1", True, chars=1234, top=("AUTH-2", "AUTH-3")),
+              _score("D", "q1", False, top=()))
+    table = render_report(Run("s.db", 1, scores, AT, labels)).split("## Questions")[1]
+    assert "| q1 | A | ✓ | 1234 | `AUTH-2`, `AUTH-3` |" in table
+    assert "| q1 | D | ✗ | 100 | – |" in table
+
+
+def test_write_report_names_the_file_by_run_date_and_refuses_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = Run("s.db", 0, (), AT, ())
+    path = write_report(result)
+    assert path == Path("docs/reports/2026-10-21-recall-eval.md")
+    assert path.read_text(encoding="utf-8") == render_report(result)
+    with pytest.raises(ValueError, match=re.escape(f"report already exists: {path}")):
+        write_report(result)
+    assert path.read_text(encoding="utf-8") == render_report(result)
+
+
+def test_write_report_names_the_path_it_cannot_write(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{blocker / 'r.md'}: ")):
+        write_report(Run("s.db", 0, (), AT, ()), blocker / "r.md")
