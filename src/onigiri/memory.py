@@ -28,6 +28,11 @@ STALE_SQL = """CASE m.source_type
                                AND instr(s.title || char(10) || s.body, m.excerpt) > 0)
   ELSE 0
 END"""
+#: The project key of a memory row aliased ``m``, derived at read time (over the aliases
+#: ``p`` and ``sc``, its project and scope items): the root of the scope item's current
+#: path, else the stored project's key. A scope item moved to another project (``oni mv``)
+#: takes its memory along, and this is the one place that rule lives.
+PROJECT_SQL = "COALESCE(substr(sc.path, 1, instr(sc.path || '/', '/') - 1), p.key)"
 #: Shown by recall, context, and dashboards.
 LIVE_SQL = f"(m.state = 'current' AND NOT ({STALE_SQL}))"
 #: Waiting on a human: never reviewed, or reviewed but its source has moved.
@@ -64,7 +69,7 @@ class Memory:
 
 #: Every read of a memory goes through this SELECT; callers append WHERE/ORDER BY.
 _SELECT = f"""SELECT n.slug, n.kind, n.title, n.body, m.revision,
-       p.key AS project, sc.key AS scope, m.state, m.capture, m.source_type,
+       {PROJECT_SQL} AS project, sc.key AS scope, m.state, m.capture, m.source_type,
        CASE m.source_type WHEN 'item' THEN si.key WHEN 'note' THEN sn.slug END AS source,
        m.session, m.excerpt, {STALE_SQL} AS stale,
        m.created_by, m.created_at, m.reviewed_by, m.reviewed_at
@@ -558,12 +563,12 @@ _VIEWS = {"live": LIVE_SQL, "pending": PENDING_SQL}
 
 
 def _where(project: query.ProjectScope, state: str | None) -> tuple[str, list[object]]:
-    """A WHERE body over the aliases ``m`` and ``p`` for a project scope and a state filter.
+    """A WHERE body over the aliases ``m``, ``p``, ``sc`` for a project scope and a state filter.
 
     Raises:
         ValueError: ``state`` is neither None nor one of :data:`LIST_FILTERS`.
     """
-    scope, params = query.project_predicate(project, "p.path")  # a project's path is its key
+    scope, params = query.project_predicate(project, PROJECT_SQL)
     if state is None:
         return scope, params
     if state in _VIEWS:
@@ -580,7 +585,7 @@ def _page(
 ) -> tuple[list[Memory], bool]:
     """The newest ``limit`` memories matching ``where``, and whether more matched."""
     rows = conn.execute(
-        f"{_SELECT} WHERE {where} ORDER BY n.created_at DESC, n.slug LIMIT ?",
+        f"{_SELECT} WHERE {where} ORDER BY m.created_at DESC, n.slug LIMIT ?",
         [*params, limit + 1],
     ).fetchall()
     return [_memory(row) for row in rows[:limit]], len(rows) > limit
@@ -625,7 +630,8 @@ def count(
         return 0
     where, params = _where(project, state)
     return conn.execute(
-        f"SELECT count(*) FROM memory m JOIN item p ON p.id = m.project_id WHERE {where}",
+        "SELECT count(*) FROM memory m JOIN item p ON p.id = m.project_id"
+        f" LEFT JOIN item sc ON sc.id = m.scope_id WHERE {where}",
         params,
     ).fetchone()[0]
 
@@ -646,7 +652,7 @@ def applicable(
     path = items.require_item(conn, key).path
     return _page(
         conn,
-        f"p.path = ? AND {LIVE_SQL}"
+        f"{PROJECT_SQL} = ? AND {LIVE_SQL}"
         " AND (m.scope_id IS NULL OR sc.path = ? OR instr(?, sc.path || '/') = 1)",
         [path.split("/")[0], path, path],
         limit,

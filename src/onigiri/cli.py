@@ -178,6 +178,9 @@ def _context_memory(m: memory.Memory) -> dict[str, object]:
         "source_type": m.source_type,
         "source": m.source,
         "session": m.session,
+        "created_by": m.created_by,
+        "reviewed_by": m.reviewed_by,
+        "reviewed_at": m.reviewed_at,
         "excerpt": _context_text(m.excerpt, full_read),
         "body": _context_text(m.body, full_read),
         "full_read": full_read,
@@ -368,7 +371,8 @@ def _line(it: Item) -> str:
 
 
 def _memory_line(m: memory.Memory) -> str:
-    return f"{m.slug}  {m.state:<10} r{m.revision}  {m.title}"
+    stale = "  (stale)" if m.stale else ""
+    return f"{m.slug}  {m.state:<10} r{m.revision}  {m.scope or 'project-wide'}  {m.title}{stale}"
 
 
 def _memory_text(m: memory.Memory) -> str:

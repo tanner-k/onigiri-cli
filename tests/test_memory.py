@@ -954,3 +954,93 @@ def test_import_notes_ignores_memory_notes_and_other_kinds(conn: sqlite3.Connect
 
 def test_import_notes_without_candidates(conn: sqlite3.Connection) -> None:
     assert memory.import_notes(conn) == memory.ImportResult(imported=[], skipped=[])
+
+
+def test_moved_scope_takes_its_memory_to_the_new_project(conn: sqlite3.Connection) -> None:
+    task = _tree(conn)  # AUTH-2 > AUTH-3; BILL > BILL-1
+    made = _record(conn, title="Story rule", scope="AUTH-2")
+    items.move_item(conn, "AUTH-2", "BILL-1",
+                    expected_revision=items.require_item(conn, "AUTH-2").revision)
+
+    assert [m.slug for m in memory.applicable(conn, task, limit=10)[0]] == [made.slug]
+    assert [m.slug for m in memory.pending_under(conn, "BILL-1", limit=10)[0]] == []
+    assert memory.count(conn, project="BILL", state="live") == 1
+    assert memory.count(conn, project="AUTH", state="live") == 0
+    assert [(m.slug, m.project) for m in memory.list_memories(conn, "BILL")[0]] == [
+        (made.slug, "BILL")]
+    assert memory.list_memories(conn, "AUTH") == ([], False)
+    assert memory.require(conn, made.slug).project == "BILL"
+
+    new = _replace(conn, made.slug)
+
+    assert (new.project, new.scope, new.state) == ("BILL", "AUTH-2", "current")
+    assert [m.slug for m in memory.applicable(conn, task, limit=10)[0]] == [new.slug]
+
+
+def test_moved_scope_counts_agree_with_pending_under(conn: sqlite3.Connection) -> None:
+    _tree(conn)
+    proposal = _propose(conn, scope="AUTH-2")
+    items.move_item(conn, "AUTH-2", "BILL-1",
+                    expected_revision=items.require_item(conn, "AUTH-2").revision)
+
+    assert memory.count(conn, project="BILL", state="pending") == 1
+    assert memory.count(conn, project="AUTH", state="pending") == 0
+    assert [m.slug for m in memory.pending_under(conn, "BILL", limit=10)[0]] == [proposal.slug]
+    assert memory.pending_under(conn, "AUTH", limit=10) == ([], False)
+
+
+def test_list_orders_by_the_displayed_date_not_the_note_date(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    recorded = _record(conn, title="Recorded", at="2026-10-22T00:00:00")
+    old_note = _linked_note(conn, "Old decision", "decision", "AUTH-2")  # note made at NOW
+
+    memory.import_notes(conn, at="2026-10-23T00:00:00")  # imported later than `recorded`
+
+    rows, _ = memory.list_memories(conn)
+    assert [m.slug for m in rows] == [old_note.slug, recorded.slug]
+    assert [m.created_at for m in rows] == ["2026-10-23T00:00:00", "2026-10-22T00:00:00"]
+
+
+def _prefix_world(conn: sqlite3.Connection) -> None:
+    """AUTH-1 and AUTH-12 are epics (one is a string prefix of the other), each holding a story."""
+    _world(conn)  # AUTH-1 epic, AUTH-2 story under it
+    for n in range(3, 13):
+        items.create_item(conn, kind="epic", title=f"Epic {n}", parent_key="AUTH", at=NOW)
+    items.create_item(conn, kind="story", title="Under twelve", parent_key="AUTH-12", at=NOW)
+    assert items.require_item(conn, "AUTH-12").kind == "epic"
+
+
+def test_prefix_scope_keys_do_not_collide(conn: sqlite3.Connection) -> None:
+    _prefix_world(conn)
+    under_one, under_twelve = "AUTH-2", "AUTH-13"
+    on_one = _record(conn, title="Epic one rule", scope="AUTH-1")
+    on_twelve = _record(conn, title="Epic twelve rule", scope="AUTH-12")
+    pending_one = _propose(conn, title="Pending one", scope="AUTH-1")
+    pending_twelve = _propose(conn, title="Pending twelve", scope="AUTH-12")
+
+    def live(key: str) -> list[str]:
+        return [m.slug for m in memory.applicable(conn, key, limit=10)[0]]
+
+    def pending(key: str) -> list[str]:
+        return [m.slug for m in memory.pending_under(conn, key, limit=10)[0]]
+
+    assert live(under_one) == [on_one.slug]
+    assert live(under_twelve) == [on_twelve.slug]
+    assert live("AUTH-1") == [on_one.slug] and live("AUTH-12") == [on_twelve.slug]
+    assert pending("AUTH-1") == [pending_one.slug]
+    assert pending("AUTH-12") == [pending_twelve.slug]
+
+
+def test_editing_a_proposed_note_invalidates_the_reviewers_revision(
+    conn: sqlite3.Connection,
+) -> None:
+    _world(conn)
+    made = _propose(conn)  # r1, as the reviewer saw it
+
+    docs.update_note(conn, made.slug, body="A rationale changed after review began.")
+
+    assert memory.require(conn, made.slug).revision == 2
+    with pytest.raises(items.RevisionConflict, match="stale expected_revision 1"):
+        memory.accept(conn, made.slug, expected_revision=1)
+    assert memory.require(conn, made.slug).state == "proposed"
+    assert memory.accept(conn, made.slug, expected_revision=2).state == "current"

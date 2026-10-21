@@ -175,6 +175,38 @@ def test_update_note_allows_edits_to_a_non_current_memory(
     assert docs.update_note(conn, note.slug, body="new", at=LATER).body == "new"
 
 
+@pytest.mark.parametrize("state", ["proposed", "rejected", "superseded"])
+def test_update_note_bumps_a_non_current_memory_revision(
+    conn: sqlite3.Connection, state: str
+) -> None:
+    note = _memory_note(conn, state)
+
+    docs.update_note(conn, note.slug, body="new", at=LATER)
+
+    assert memory.require(conn, note.slug).revision == 2
+
+
+def test_update_note_leaves_the_revision_alone_when_nothing_changes(
+    conn: sqlite3.Connection,
+) -> None:
+    note = _memory_note(conn, "proposed")
+
+    docs.update_note(conn, note.slug, body="why", title="Rotate", kind="decision")
+
+    assert memory.require(conn, note.slug).revision == 1
+
+
+def test_update_note_refusal_leaves_a_current_memory_revision_alone(
+    conn: sqlite3.Connection,
+) -> None:
+    note = _memory_note(conn, "current")
+
+    with pytest.raises(ValueError):
+        docs.update_note(conn, note.slug, body="new")
+
+    assert memory.require(conn, note.slug).revision == 1
+
+
 def test_update_note_guard_survives_a_store_without_memory(conn: sqlite3.Connection) -> None:
     note = docs.create_note(conn, title="Ideas", at=NOW)
     conn.execute("DROP TABLE memory")

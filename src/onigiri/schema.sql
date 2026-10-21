@@ -226,6 +226,8 @@ CREATE TABLE IF NOT EXISTS recall_log (
 CREATE TABLE IF NOT EXISTS memory (
   note_id     INTEGER PRIMARY KEY REFERENCES note(id) ON DELETE CASCADE,
   revision    INTEGER NOT NULL DEFAULT 1,
+  -- project_id is the project at write time; readers use memory.PROJECT_SQL, which
+  -- follows scope_id's current path so moving a scope item moves its memory.
   project_id  INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
   scope_id    INTEGER REFERENCES item(id) ON DELETE CASCADE,  -- NULL = project-wide
   state       TEXT NOT NULL CHECK (state IN ('proposed','current','rejected','superseded')),

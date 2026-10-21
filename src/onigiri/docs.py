@@ -154,23 +154,32 @@ def _update(
     return getter(conn, slug)
 
 
-def _refuse_current_memory(conn: sqlite3.Connection, note: Note) -> None:
-    """Raise if ``note`` is the note of a ``current`` memory.
+def _guard_memory(conn: sqlite3.Connection, note: Note) -> None:
+    """Protect the memory on ``note``, if it has one, from an edit that is about to land.
+
+    A ``current`` memory refuses the edit. Any other state takes it, but its revision is
+    bumped in the same write, so a reviewer who read the old text is refused as stale.
 
     Queries ``memory`` directly because ``memory`` imports this module. Only called
     once a field would really change, and a store that predates the table has no
     memories to protect.
+
+    Raises:
+        ValueError: ``note`` is the note of a ``current`` memory.
     """
-    exists = conn.execute(
+    if not conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory'"
-    ).fetchone()
-    if exists and conn.execute(
-        "SELECT 1 FROM memory WHERE note_id = ? AND state = 'current'", (note.id,)
     ).fetchone():
+        return
+    row = conn.execute("SELECT state FROM memory WHERE note_id = ?", (note.id,)).fetchone()
+    if row is None:
+        return
+    if row["state"] == "current":
         raise ValueError(
             f"{note.slug} is a current {note.kind}; correct it with "
             f"`oni memory replace {note.slug}` or propose a new one"
         )
+    conn.execute("UPDATE memory SET revision = revision + 1 WHERE note_id = ?", (note.id,))
 
 
 def update_note(
@@ -185,6 +194,9 @@ def update_note(
 ) -> Note:
     """Update a note, writing one event per changed field.
 
+    A real change to the note of a proposed, rejected, or superseded memory bumps that
+    memory's revision, so a stale ``--expected-revision`` is refused.
+
     Raises:
         KeyError: no note has this slug.
         ValueError: the note is a ``current`` decision memory and the update would
@@ -195,7 +207,7 @@ def update_note(
         {field: value for field, value in {
             "title": title, "body": body, "kind": kind
         }.items() if value is not None},
-        get_note, actor, at, guard=_refuse_current_memory,
+        get_note, actor, at, guard=_guard_memory,
     )
 
 

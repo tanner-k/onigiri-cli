@@ -104,7 +104,7 @@ def test_show_human_includes_evidence(home, capsys) -> None:
 
     assert code == 0
     first, *rest = text.splitlines()
-    assert first == f"{made['slug']}  current    r1  Rotate refresh tokens"
+    assert first == f"{made['slug']}  current    r1  project-wide  Rotate refresh tokens"
     assert 'excerpt: "ship it"' in rest
     assert "source: chat session S1" in rest
     assert "applies to: project-wide" in rest
@@ -122,6 +122,23 @@ def test_show_marks_stale_source_and_scope(home, capsys) -> None:
 
     assert "applies to: AUTH-2" in text
     assert "source: item:AUTH-2 (stale)" in text
+
+
+def test_line_shows_scope_and_staleness(home, capsys) -> None:
+    _seed()
+    _, made = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                   "--title", "Sessions are short", "--applies-to", "AUTH-2",
+                   "--source", "item:AUTH-2", "--excerpt", BODY, "--json")
+    fresh = f"{made['slug']}  proposed   r1  AUTH-2  Sessions are short"
+
+    _, listed = _run(capsys, "memory", "ls")
+    cli.main(["set", "AUTH-2", "--body", "changed", "--expected-revision", "1"])
+    _, stale_listed = _run(capsys, "memory", "ls")
+    _, stale_shown = _run(capsys, "memory", "show", made["slug"])
+
+    assert listed.strip() == fresh
+    assert stale_listed.strip() == f"{fresh}  (stale)"
+    assert stale_shown.splitlines()[0] == f"{fresh}  (stale)"
 
 
 def test_show_unknown_slug_is_exit_2(home, capsys) -> None:
@@ -209,7 +226,8 @@ def test_reject_then_show_state(home, capsys) -> None:
     code, line = _run(capsys, "memory", "reject", made["slug"], "--expected-revision", "1")
     _, text = _run(capsys, "memory", "show", made["slug"])
 
-    assert code == 0 and line.strip() == f"{made['slug']}  rejected   r2  Sessions are short"
+    assert code == 0 and line.strip() == (
+        f"{made['slug']}  rejected   r2  project-wide  Sessions are short")
     assert text.splitlines()[0] == line.strip()
     assert any(row.startswith("reviewed ") for row in text.splitlines())
 
@@ -409,12 +427,28 @@ def test_recorded_decision_recalled_in_later_session(home, capsys) -> None:
 
     assert entry["excerpt"]["text"] == "Use SQLite only"
     assert entry["session"] == "S1" and entry["capture"] == "chat-approved"
+    assert (entry["created_by"], entry["reviewed_by"], entry["reviewed_at"]) == (
+        made["created_by"], None, None)
     assert (entry["slug"], entry["kind"], entry["state"], entry["revision"]) == (
         made["slug"], "decision", "current", 1)
     assert (entry["scope"], entry["source_type"], entry["source"]) == ("AUTH-2", "chat", None)
     assert entry["body"] == {"text": "One file, no server.", "truncated": False,
                              "full_read": f"oni memory show {made['slug']} --json"}
     assert entry["full_read"] == f"oni memory show {made['slug']} --json"
+
+
+def test_context_decision_shows_who_recorded_and_accepted_it(home, capsys) -> None:
+    _seed_task()
+    _, proposed = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                       "--title", "Sessions are short", "--source", "item:AUTH-2",
+                       "--excerpt", BODY, "--actor", "agent:claude", "--json")
+    _run(capsys, "memory", "accept", proposed["slug"], "--expected-revision", "1",
+         "--actor", "human:tanner")
+
+    [entry] = _decisions(capsys)["items"]
+
+    assert (entry["created_by"], entry["reviewed_by"]) == ("agent:claude", "human:tanner")
+    assert entry["reviewed_at"] is not None
 
 
 def test_context_bounds_a_long_decision(home, capsys) -> None:
