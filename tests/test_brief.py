@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import brief, config, db, docs, events, items, notify
+from onigiri import brief, config, db, docs, events, items, memory, notify
 
 
 def _seed(conn: sqlite3.Connection) -> None:
@@ -102,6 +102,21 @@ def test_render_names_every_section_even_when_empty(
     assert "Red tests (0)" in text
     assert "Unfiled" not in text
     assert "none" in text
+
+
+def test_brief_renders_pending_decisions(conn: sqlite3.Connection) -> None:
+    _seed(conn)
+    quiet = brief.render_brief(brief.build_brief(conn, at="2026-08-04T07:00:00"))
+    for title in ("First guess", "Second guess"):
+        memory.propose(conn, project="AUTH", kind="decision", title=title, source_type="item",
+                       source="AUTH-2", excerpt="Login", at="2026-08-04T06:00:00")
+
+    result = brief.build_brief(conn, at="2026-08-04T07:00:00")
+
+    assert quiet.splitlines()[-1] == "Pending decisions: 0"
+    assert result.pending_memories == 2
+    assert brief.render_brief(result).splitlines()[-1] == (
+        "Pending decisions: 2 — oni memory ls --state pending")
 
 
 def test_render_shows_key_status_title_and_due(conn: sqlite3.Connection) -> None:

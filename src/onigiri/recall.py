@@ -11,7 +11,7 @@ import shlex
 import sqlite3
 from dataclasses import dataclass
 
-from onigiri import docs, items, keys, links, search
+from onigiri import docs, items, keys, links, memory, search
 from onigiri import query as query_mod
 from onigiri.models import Link
 
@@ -49,6 +49,8 @@ class Recall:
     hits_truncated: bool
     recent_truncated: bool
     more: list[str]
+    live_memories: int
+    pending_memories: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +138,7 @@ def recall(
 
     Each list is fetched one row past its limit so truncation is known, not
     guessed. Past ``char_limit`` the recent rows are dropped first, then hits.
+    Notes whose memory is not live are not hits; the counts say how many wait.
 
     Raises:
         KeyError: if ``project`` does not exist.
@@ -143,7 +146,8 @@ def recall(
     """
     query_mod.require_project(conn, project)
     found = (search.search_text(conn, query, project=project, kinds=RECALL_KINDS,
-                                limit=hit_limit + 1) if query is not None else [])
+                                limit=hit_limit + 1, live_memory_only=True)
+             if query is not None else [])
     hits = [_hit_row(conn, h) for h in found]
     recent = _recent_rows(conn, project, recent_limit + 1)
     hits_cut, recent_cut = len(hits) > hit_limit, len(recent) > recent_limit
@@ -160,7 +164,9 @@ def recall(
     if recent_cut:
         more.append(f"oni tree {shlex.quote(project)}")
     return Recall(project, query, search.terms(query) if query is not None else (),
-                  hits, recent, hits_cut, recent_cut, more)
+                  hits, recent, hits_cut, recent_cut, more,
+                  memory.count(conn, project=project, state="live"),
+                  memory.count(conn, project=project, state="pending"))
 
 
 def _line(r: RecallRow) -> str:
@@ -169,7 +175,7 @@ def _line(r: RecallRow) -> str:
 
 
 def render(result: Recall) -> str:
-    """Human text: a Matches section (when queried), Recent work, then follow-ups."""
+    """Human text: Matches (when queried), Recent work, a Memory line, then follow-ups."""
     lines: list[str] = []
     if result.query is not None:
         lines.append("Matches")
@@ -182,6 +188,10 @@ def render(result: Recall) -> str:
     if not result.recent and not result.recent_truncated:
         lines.append("No recent work.")
     lines.extend(_line(r) for r in result.recent)
+    memory_line = f"Memory: {result.live_memories} current, {result.pending_memories} pending"
+    if result.live_memories or result.pending_memories:
+        memory_line += f" — oni memory ls --project {shlex.quote(result.project)}"
+    lines.append(memory_line)
     lines.extend(f"More: {cmd}" for cmd in result.more)
     return "\n".join(lines)
 

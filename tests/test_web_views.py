@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db, docs, items, labels
+from onigiri import db, docs, items, labels, memory
 from onigiri import links as links_mod
 from onigiri.web import app as web_app
 
@@ -608,6 +608,16 @@ def test_summary_exposes_project_and_mixed_item_kinds(
         assert f'<li class="kind kind-{kind}">' in section
         assert f'href="/item/{key}"' in section
         assert f'class="label kind-badge kind-{kind}">{kind}</span>' in section
+
+
+def test_dashboard_shows_pending_decisions(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    memory.propose(store, project=k["p"], kind="decision", title="Keep logins short",
+                   source_type="item", source=k["s"], excerpt="Login", at=NOW)
+
+    assert "Pending decisions: 1" in client.get("/").text
 
 
 def test_the_summary_shows_project_rollup_counts_by_status(

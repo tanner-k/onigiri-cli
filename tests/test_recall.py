@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from onigiri import docs, items, links, recall
+from onigiri import docs, items, links, memory, recall, search
 
 NOW = "2026-08-03T12:00:00"
 
@@ -148,6 +148,70 @@ def test_render_sections(conn, auth) -> None:
     assert "Matches" not in recall.render(recall.recall(conn, "AUTH"))
     empty = recall.render(recall.recall(conn, _project(conn, "BILL")))
     assert "No recent work." in empty
+
+
+def _decision(conn: sqlite3.Connection, title: str) -> memory.Memory:
+    """A live, chat-approved decision in AUTH."""
+    return memory.record(conn, project="AUTH", kind="decision", title=title,
+                         excerpt="agreed in chat", session="s1", at=NOW)
+
+
+def _proposal(conn: sqlite3.Connection, source: str, title: str) -> memory.Memory:
+    """A proposed decision in AUTH, quoting ``source``'s title."""
+    return memory.propose(conn, project="AUTH", kind="decision", title=title,
+                          source_type="item", source=source,
+                          excerpt=items.require_item(conn, source).title, at=NOW)
+
+
+def test_recall_hits_exclude_superseded_and_proposed_memory_notes(conn, auth) -> None:
+    source = _story(conn, auth, "login flow")
+    plain = docs.create_note(conn, title="godot plain note", kind="decision", at=NOW)
+    links.create_link(conn, plain.slug, "documents", "AUTH", src_type="note", dst_type="item",
+                      at=NOW)
+    old = _decision(conn, "godot old rule")
+    current = memory.replace(conn, old.slug, expected_revision=old.revision,
+                             title="godot new rule", excerpt="changed our mind", session="s2",
+                             at=NOW)
+    proposed = _proposal(conn, source, "godot proposed rule")
+
+    hits = {r.ident for r in recall.recall(conn, "AUTH", "godot").hits}
+    everything = {h.ident for h in search.search_text(conn, "godot", project="AUTH")}
+
+    assert hits == {plain.slug, current.slug}
+    assert everything == {plain.slug, old.slug, current.slug, proposed.slug}
+
+
+def test_live_memory_filter_applies_before_limit(conn, auth) -> None:
+    previous = _decision(conn, "godot")
+    for _ in range(8):
+        previous = memory.replace(conn, previous.slug, expected_revision=previous.revision,
+                                  title="godot", excerpt="again", session="s2", at=NOW)
+    live = memory.replace(conn, previous.slug, expected_revision=previous.revision,
+                          title="a much longer statement that mentions godot only once",
+                          excerpt="again", session="s2", at=NOW)
+    # Without the filter the retired notes outrank the live one and fill the page.
+    top = search.search_text(conn, "godot", project="AUTH", limit=2)
+    assert live.slug not in {h.ident for h in top}
+
+    assert [r.ident for r in recall.recall(conn, "AUTH", "godot", hit_limit=1).hits] == [live.slug]
+
+
+def test_recall_counts_and_memory_line(conn, auth) -> None:
+    empty = recall.render(recall.recall(conn, "AUTH"))
+    assert empty.splitlines()[-1] == "Memory: 0 current, 0 pending"
+
+    for n in range(6):
+        _story(conn, auth, f"story {n}")
+    _decision(conn, "keep sqlite")
+    _proposal(conn, auth, "first guess")
+    _proposal(conn, auth, "second guess")
+    result = recall.recall(conn, "AUTH")
+    lines = recall.render(result).splitlines()
+
+    assert (result.live_memories, result.pending_memories) == (1, 2)
+    memory_line = "Memory: 1 current, 2 pending — oni memory ls --project AUTH"
+    assert lines.index(memory_line) == lines.index("More: oni tree AUTH") - 1
+    assert lines.index(memory_line) > lines.index("Recent work")
 
 
 def _task(conn: sqlite3.Connection, story: str, title: str = "a task") -> str:

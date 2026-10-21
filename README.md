@@ -147,6 +147,34 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
     oni note ls --limit 50              # choose 1–200 metadata rows
     oni note show release-decision      # complete body, kind, and timestamps
 
+## Decision memory
+
+    oni memory record --project AUTH --kind decision --title "..." --excerpt "<their words>" --session <id>
+    oni memory propose --project AUTH --kind lesson --title "..." --source item:AUTH-3 --excerpt "<verbatim>"
+    oni memory accept SLUG --expected-revision 1      # proposed -> current
+    oni memory reject SLUG --expected-revision 1      # proposed or current -> rejected
+    oni memory replace SLUG --expected-revision 2 --title "..." --excerpt "<their words>" --session <id>
+    oni memory ls --project AUTH --state pending      # live | pending | proposed | current | rejected | superseded
+    oni memory show SLUG                              # statement, evidence, source, rationale
+    oni memory import                                 # propose existing decision, constraint, and lesson notes
+
+A memory is metadata over one note: the title is the statement, the body the
+rationale, the note kind (`decision`, `constraint`, `lesson`) the type. It
+applies project-wide or to one item and its descendants.
+
+Trust rule: `record` only what the developer said or approved in chat, with
+their words and the session; anything an agent inferred is a `propose`, which
+waits for a human to `accept` it. `accept`, `reject`, and `replace` take
+`--expected-revision`, and replacing is atomic. A current memory's note cannot be
+edited; `replace` it.
+
+A memory is *live* while it is current and its source still contains the
+excerpt; it goes *pending* when it is proposed, or when that source changes.
+`recall` and `context` show only live memories, and `recall` leaves retired notes
+(proposed, stale, rejected, superseded) out of its matches. The pending count
+appears in `recall` (a `Memory:` line), `exceptions` (`pending_memories`),
+`brief`, and the dashboard.
+
 ## Recall
 
     oni recall "session expiry" --project AUTH --json   # start here

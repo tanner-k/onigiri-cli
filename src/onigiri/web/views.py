@@ -114,6 +114,7 @@ DASHBOARD_LABELS = {
     "total": "tasks",
     "not_applicable": "Not applicable",
     "completion_evidence": "Completion evidence needs review",
+    "pending_memories": "Pending decisions",
 }
 
 

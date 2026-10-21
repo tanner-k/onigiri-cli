@@ -1,6 +1,7 @@
 import json
 import pathlib
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -499,6 +500,61 @@ def test_exceptions_and_rollup_are_scoped_bounded_and_read_only(home, capsys) ->
         assert [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")] == before
     finally:
         conn.close()
+
+
+SESSIONS = "Sessions expire after 30 minutes."
+TOKENS = "Tokens rotate daily."
+
+
+def _auth_with_two_stories() -> None:
+    """AUTH, epic AUTH-1, story AUTH-2 (SESSIONS) and story AUTH-3 (TOKENS)."""
+    with closing(db.connect(config.db_path())) as conn:
+        db.init_schema(conn)
+        items.create_item(conn, kind="project", title="Auth", project_slug="AUTH")
+        items.create_item(conn, kind="epic", title="v1", parent_key="AUTH")
+        items.create_item(conn, kind="story", title="Sessions", parent_key="AUTH-1", body=SESSIONS)
+        items.create_item(conn, kind="story", title="Tokens", parent_key="AUTH-1", body=TOKENS)
+
+
+def test_exceptions_include_pending_memories(home, capsys) -> None:
+    _auth_with_two_stories()
+    with closing(db.connect(config.db_path())) as conn:
+        old = memory.propose(conn, project="AUTH", kind="decision", title="Rotate tokens",
+                             source_type="item", source="AUTH-3", excerpt=TOKENS,
+                             at="2026-10-21T09:00:00")
+        memory.accept(conn, old.slug, expected_revision=old.revision)
+        items.update_item(conn, "AUTH-3", expected_revision=items.require_item(conn, "AUTH-3").revision,
+                          body="Tokens rotate weekly.")
+        new = memory.propose(conn, project="AUTH", kind="decision", title="Expire sessions",
+                             scope="AUTH-2", source_type="item", source="AUTH-2", excerpt=SESSIONS,
+                             at="2026-10-21T10:00:00")
+
+    assert run("exceptions", "AUTH", "--json") == 0
+    page = json.loads(capsys.readouterr().out)["exceptions"]["pending_memories"]
+
+    assert page["truncated"] is False
+    proposed, stale = page["items"]
+    assert (proposed["key"], proposed["state"], proposed["title"]) == (
+        "AUTH-2", "proposed", "Expire sessions")
+    assert proposed["note"]["slug"] == new.slug
+    assert proposed["note"]["full_read"] == f"oni note show {new.slug} --json"
+    assert proposed["full_read"] == "oni show AUTH-2 --json"
+    assert (stale["key"], stale["state"]) == ("AUTH", "stale")
+
+
+def test_exceptions_and_brief_without_memory_table(home, capsys) -> None:
+    _auth_with_two_stories()
+    with closing(sqlite3.connect(config.db_path())) as raw:
+        raw.execute("DROP TABLE memory")
+        raw.commit()
+
+    assert run("exceptions", "AUTH", "--json") == 0
+    exceptions = json.loads(capsys.readouterr().out)["exceptions"]
+    assert run("brief", "--json") == 0
+    brief = json.loads(capsys.readouterr().out)["brief"]
+
+    assert exceptions["pending_memories"] == {"items": [], "truncated": False}
+    assert brief["pending_memories"] == 0
 
 
 def test_context_activity_full_read_returns_exact_long_unicode_event_values(home, capsys) -> None:

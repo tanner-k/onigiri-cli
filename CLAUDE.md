@@ -19,6 +19,11 @@ Use the CLI, not file reads. Every command takes `--json`.
     oni digest --json                     what closed today, what needs a look
     oni --json label AUTH-3 +bug -wip     attach/remove; global flags go before `label`
     oni serve [--port N]                  the web UI, http://127.0.0.1:8766/, loopback only
+    oni memory record --project ONI --kind decision --title "..." --excerpt "<developer's words>" --session <id> --actor agent:claude
+    oni memory propose --project ONI --kind lesson --title "..." --source item:ONI-3 --excerpt "<verbatim>" --actor agent:claude
+
+Record only what the developer decided or approved in chat, quoting them;
+anything inferred is a proposal. `accept`/`reject`/`replace` need `--expected-revision`.
 
 Always pass `--actor agent:<name>` on mutations. Attribution is telemetry, and
 `oni` records who changed what.

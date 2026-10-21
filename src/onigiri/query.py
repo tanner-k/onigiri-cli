@@ -312,6 +312,14 @@ def scoped_exceptions(
             (*target_params, page_limit + 1),
         )
     ]
+    from onigiri import memory  # local import: memory imports this module
+
+    pending, pending_more = memory.pending_under(conn, key, limit=page_limit)
+    pending_memories = [
+        {"key": m.scope or m.project, "title": m.title,
+         "note": {"slug": m.slug, "title": m.title}, "state": "stale" if m.stale else m.state}
+        for m in pending
+    ]
     return {
         "expired_claims": _exception_page(expired_claims, page_limit),
         "stale_activity": _exception_page(stale_activity, page_limit),
@@ -319,6 +327,7 @@ def scoped_exceptions(
         "red_checks": _exception_page(red_checks, page_limit),
         "completion_evidence": _exception_page(completion_evidence, page_limit),
         "review_needed_handoffs": _exception_page(review_needed_handoffs, page_limit),
+        "pending_memories": {"items": pending_memories, "truncated": pending_more},
     }
 
 

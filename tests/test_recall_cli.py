@@ -25,7 +25,8 @@ def test_recall_json_shape(home, capsys) -> None:
     assert cli.main(["recall", "godot", "--project", "AUTH", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert list(out) == ["project", "query", "terms", "hits", "recent",
-                         "hits_truncated", "recent_truncated", "more"]
+                         "hits_truncated", "recent_truncated", "more",
+                         "live_memories", "pending_memories"]
     assert out["terms"] == ["godot"] and out["hits"][0]["kind"] == "story"
     assert set(out["hits"][0]) == {"kind", "ident", "title", "status", "snippet", "updated_at"}
 

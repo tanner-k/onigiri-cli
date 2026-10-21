@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from onigiri import items as items_mod
+from onigiri import memory
 from onigiri.query import ProjectScope, _linked_project, project_predicate, visible_task_predicate
 
 SNIPPET = "'[', ']', '…', 12"
@@ -45,11 +46,14 @@ def search(
     project: ProjectScope = None,
     closed_before: str | None = None,
     kinds: Sequence[str] | None = None,
+    live_memory_only: bool = False,
 ) -> list[SearchHit]:
     """Ranked full-text search. ``rank`` is BM25 — lower is more relevant.
 
     ``kinds`` restricts *item* hits (notes have no kind) and, like ``project``,
     is applied in SQL before ``LIMIT`` so a filter never starves the result.
+    ``live_memory_only`` drops notes whose memory is not live (proposed, stale,
+    rejected, superseded), also before ``LIMIT``; notes without a memory stay.
 
     Raises:
         ValueError: if ``kinds`` names a kind that does not exist.
@@ -87,12 +91,21 @@ def search(
             for r in rows
         ]
     if want_notes:
-        scope = ""
+        conditions = []
         params = [query]
         if project:
             predicate, values = _linked_project("note", project)
-            scope = " AND slug IN (SELECT slug FROM note WHERE " + predicate + ")"
+            conditions.append(predicate)
             params.extend(values)
+        if live_memory_only and memory.available(conn):
+            conditions.append(
+                "NOT EXISTS (SELECT 1 FROM memory m WHERE m.note_id = note.id"
+                f" AND NOT {memory.LIVE_SQL})"
+            )
+        scope = (
+            " AND slug IN (SELECT slug FROM note WHERE " + " AND ".join(conditions) + ")"
+            if conditions else ""
+        )
         params.append(limit)
         rows = conn.execute(
             f"SELECT slug AS ident, title,"
@@ -135,6 +148,7 @@ def search_text(
     project: ProjectScope = None,
     closed_before: str | None = None,
     kinds: Sequence[str] | None = None,
+    live_memory_only: bool = False,
 ) -> list[SearchHit]:
     """:func:`search` over plain words; never raises on FTS5 syntax.
 
@@ -145,7 +159,7 @@ def search_text(
     def run(query: str) -> list[SearchHit]:
         return search(conn, query, want_items=want_items, want_notes=want_notes,
                       limit=limit, project=project, closed_before=closed_before,
-                      kinds=kinds)
+                      kinds=kinds, live_memory_only=live_memory_only)
 
     all_words = fts_query(text)
     if all_words is None:
