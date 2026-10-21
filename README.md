@@ -147,6 +147,31 @@ edit an individual outcome at `/goals/{slug}` in the web UI.
     oni note ls --limit 50              # choose 1–200 metadata rows
     oni note show release-decision      # complete body, kind, and timestamps
 
+## Recall
+
+    oni recall "session expiry" --project AUTH --json   # start here
+    oni recall --project AUTH                            # recent work only
+    oni recall "session expiry" --project AUTH --limit 20
+
+`recall` orients you in one project: the epics, stories, and project-linked
+notes that match the topic, plus the most recently updated epics and stories
+(dropped ones excluded). Tasks are never listed; use `oni tree`. It is bounded:
+at most 8 matches (`--limit` 1–50) and 5 recent rows, and at most 6,000
+characters of titles and snippets, dropping recent rows before matches. When a
+ceiling cuts the answer, `hits_truncated` / `recent_truncated` say so and
+`more` (or a `More:` line) holds the command that shows the rest.
+
+    oni recall --expand AUTH-3 --json                    # one hop from a hit
+
+`--expand KEY` takes an epic, story, or note and lists what touches it: child
+items, plus linked items and notes with their predicate, up to 20 rows and
+4,000 characters. It goes one hop only; expand again to go further. It takes no
+query and no `--project`.
+
+Each recall and expand call is logged (query, project, returned keys, output
+size) to the local `recall_log` table for later evaluation, and never to the
+event history.
+
 ## Task context
 
     oni context AUTH-3 --json           # bounded task, handoff, blockers, and activity

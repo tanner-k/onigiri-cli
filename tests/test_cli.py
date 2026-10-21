@@ -558,6 +558,82 @@ def test_search(home, capsys) -> None:
     assert json.loads(capsys.readouterr().out)[0]["ident"] == "AUTH"
 
 
+def _seed_two_projects(capsys) -> dict[str, str]:
+    """AUTH and BILL, each with an epic and a story whose titles say 'session'."""
+    out: dict[str, str] = {}
+    for slug in ("AUTH", "BILL"):
+        run("add", "--kind", "project", "--title", f"{slug} app", "--slug", slug)
+        run("add", "--kind", "epic", "--parent", slug, "--title", "session v1")
+        run("add", "--kind", "story", "--parent", f"{slug}-1", "--title", "session")
+        out[slug] = f"{slug}-2"
+    capsys.readouterr()
+    return out
+
+
+def test_search_project_and_kind_flags(home, capsys) -> None:
+    keys = _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "AUTH", "--kind", "story") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == [keys["AUTH"]]
+
+
+def test_search_kind_accepts_a_comma_list(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--kind", "epic,story") == 0
+    found = {h["ident"] for h in json.loads(capsys.readouterr().out)}
+    assert found == {"AUTH-1", "AUTH-2", "BILL-1", "BILL-2"}
+
+
+def test_search_unknown_kind_is_a_parse_error(home, capsys) -> None:
+    assert run("search", "session", "--json", "--kind", "epic,bogus") == 2
+    assert "unknown kind" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_unknown_project_is_a_structured_error(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "NOPE") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_empty_project_is_rejected_not_ignored(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("--json", "search", "session", "--project", "") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_non_project_key_is_rejected(home, capsys) -> None:
+    _seed_two_projects(capsys)
+    assert run("search", "session", "--json", "--project", "AUTH-1") == 2
+    assert "not a project" in json.loads(capsys.readouterr().out)["error"]
+    assert run("search", "session", "--json", "--project", "AU") == 2
+    assert "no project" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_search_plain_text_with_punctuation_succeeds(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Post login", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", 'post-login: "x"', "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
+
+
+def test_search_with_no_searchable_words_says_so(home, capsys) -> None:
+    assert run("search", "!!!") == 0
+    assert capsys.readouterr().out.strip() == "No searchable words in query."
+    assert run("search", "!!!", "--json") == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_search_raw_invalid_query_is_structured_error(home, capsys) -> None:
+    assert run("--json", "search", "--raw", "NEAR(") == 2
+    assert json.loads(capsys.readouterr().out)["error"].startswith("invalid FTS query")
+
+
+def test_search_raw_passes_fts_syntax_through(home, capsys) -> None:
+    run("add", "--kind", "project", "--title", "Authentication", "--slug", "AUTH")
+    capsys.readouterr()
+    assert run("search", "--raw", "auth*", "--json") == 0
+    assert [h["ident"] for h in json.loads(capsys.readouterr().out)] == ["AUTH"]
+
+
 def test_note_and_goal_and_link(home, capsys) -> None:
     run("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
     run("note", "new", "--title", "Design", "--body", "notes here")

@@ -206,3 +206,16 @@ CREATE TRIGGER IF NOT EXISTS note_fts_upd AFTER UPDATE ON note BEGIN
   VALUES ('delete', OLD.id, OLD.title, OLD.body, OLD.slug);
   INSERT INTO note_fts (rowid, title, body, slug) VALUES (NEW.id, NEW.title, NEW.body, NEW.slug);
 END;
+
+-- No SCHEMA_VERSION bump: a v3 store re-runs this file on every write open, so the table appears without one (the first open that migrates an older store creates it on the next open).
+CREATE TABLE IF NOT EXISTS recall_log (
+  id       INTEGER PRIMARY KEY,
+  ts       TEXT NOT NULL,
+  actor    TEXT NOT NULL,
+  mode     TEXT NOT NULL CHECK (mode IN ('recall','expand')),
+  project  TEXT,
+  anchor   TEXT,
+  query    TEXT,
+  returned TEXT NOT NULL,
+  chars    INTEGER NOT NULL
+) STRICT;

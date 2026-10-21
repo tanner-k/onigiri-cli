@@ -6,9 +6,12 @@ so must never change a result.
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+from onigiri import items as items_mod
 from onigiri.query import ProjectScope, _linked_project, project_predicate, visible_task_predicate
 
 SNIPPET = "'[', ']', '…', 12"
@@ -18,6 +21,9 @@ SNIPPET = "'[', ']', '…', 12"
 #: text for a query that matched only the title, which is most of them —
 #: titles are what people search for.
 BEST_COLUMN = -1
+
+#: Most words of a plain-text query that reach FTS5; the rest are dropped.
+MAX_TERMS = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,17 +44,37 @@ def search(
     limit: int = 20,
     project: ProjectScope = None,
     closed_before: str | None = None,
+    kinds: Sequence[str] | None = None,
 ) -> list[SearchHit]:
-    """Ranked full-text search. ``rank`` is BM25 — lower is more relevant."""
+    """Ranked full-text search. ``rank`` is BM25 — lower is more relevant.
+
+    ``kinds`` restricts *item* hits (notes have no kind) and, like ``project``,
+    is applied in SQL before ``LIMIT`` so a filter never starves the result.
+
+    Raises:
+        ValueError: if ``kinds`` names a kind that does not exist.
+    """
+    for kind in kinds or ():
+        if kind not in items_mod.KINDS:
+            raise ValueError(
+                f"unknown kind {kind!r}; expected one of {', '.join(items_mod.KINDS)}"
+            )
     hits: list[SearchHit] = []
     if want_items:
-        scope = ""
+        conditions: list[str] = []
         params: list[object] = [query]
         if project or closed_before:
             selected, values = project_predicate(project)
             visible, cutoff = visible_task_predicate(closed_before)
-            scope = f" AND key IN (SELECT key FROM item WHERE {selected} AND {visible})"
+            conditions.extend((selected, visible))
             params.extend([*values, *cutoff])
+        if kinds:
+            conditions.append(f"kind IN ({', '.join('?' * len(kinds))})")
+            params.extend(kinds)
+        scope = (
+            " AND key IN (SELECT key FROM item WHERE " + " AND ".join(conditions) + ")"
+            if conditions else ""
+        )
         params.append(limit)
         rows = conn.execute(
             f"SELECT key AS ident, title,"
@@ -80,6 +106,54 @@ def search(
         ]
     hits.sort(key=lambda h: h.rank)
     return hits[:limit]
+
+
+def terms(text: str) -> tuple[str, ...]:
+    """The first :data:`MAX_TERMS` words (runs of Unicode word characters) of ``text``."""
+    return tuple(re.findall(r"\w+", text)[:MAX_TERMS])
+
+
+def fts_query(text: str, *, any_term: bool = False) -> str | None:
+    """Plain text as an FTS5 query: every word quoted, so no word is syntax.
+
+    Words are ANDed, or ORed when ``any_term``. ``None`` when ``text`` has no
+    words — FTS5 rejects an empty query.
+    """
+    words = terms(text)
+    if not words:
+        return None
+    return (" OR " if any_term else " ").join(f'"{w}"' for w in words)
+
+
+def search_text(
+    conn: sqlite3.Connection,
+    text: str,
+    *,
+    want_items: bool = True,
+    want_notes: bool = True,
+    limit: int = 20,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
+    kinds: Sequence[str] | None = None,
+) -> list[SearchHit]:
+    """:func:`search` over plain words; never raises on FTS5 syntax.
+
+    Tries every word first; if that finds nothing and there are several words,
+    retries with any word.
+    """
+
+    def run(query: str) -> list[SearchHit]:
+        return search(conn, query, want_items=want_items, want_notes=want_notes,
+                      limit=limit, project=project, closed_before=closed_before,
+                      kinds=kinds)
+
+    all_words = fts_query(text)
+    if all_words is None:
+        return []
+    hits = run(all_words)
+    if not hits and len(terms(text)) > 1:
+        hits = run(fts_query(text, any_term=True) or all_words)
+    return hits
 
 
 def rebuild(conn: sqlite3.Connection) -> None:

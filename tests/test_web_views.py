@@ -156,6 +156,14 @@ def test_q_searches_by_title(client: TestClient, store: sqlite3.Connection) -> N
     assert k["t2"] in body and k["t1"] not in body
 
 
+@pytest.mark.parametrize("q", ["post-login", "what's", "x:y"])
+def test_q_with_fts_syntax_characters_is_plain_text(
+    client: TestClient, store: sqlite3.Connection, q: str
+) -> None:
+    _tree(store)
+    assert client.get("/table", params={"q": q}).status_code == 200
+
+
 def test_q_combines_with_a_filter(client: TestClient, store: sqlite3.Connection) -> None:
     # This exercises the Python-side narrowing path — search first, then
     # filter — rather than list_items' SQL WHERE clauses.
