@@ -410,39 +410,75 @@ def table(
     )
 
 
+def _epic_lanes(conn: sqlite3.Connection, request: Request, under: str | None) -> list[dict]:
+    """Keep ancestor context even when the Board is scoped below an epic."""
+    scope = items_mod.require_item(conn, under) if under else None
+    visible = query.list_items(
+        conn, project=request.state.project, closed_before=request.state.closed_before, limit=-1,
+    )
+    by_id = {item.id: item for item in visible}
+    lanes = {}
+    for epic in sorted(visible, key=lambda item: (item.path.split("/")[0], item.position, item.id)):
+        if epic.kind != "epic":
+            continue
+        if scope and not (epic.path == scope.path or epic.path.startswith(scope.path + "/")
+                          or scope.path.startswith(epic.path + "/")):
+            continue
+        lanes[epic.id] = {
+            "epic": epic, "project": by_id[epic.parent_id], "count": 0,
+            "columns": {status: [] for status in query.STATUSES},
+        }
+    for task in sorted(visible, key=lambda item: (item.position, item.id)):
+        if task.kind != "task" or (scope and not task.path.startswith(scope.path + "/")):
+            continue
+        story = by_id[task.parent_id]
+        lane = lanes[story.parent_id]
+        meta = {**_dashboard_meta(conn, task), "story": story}
+        lane["columns"][task.status].append((task, labels.for_ident(conn, task.key, type_="item"), meta))
+        lane["count"] += 1
+    return list(lanes.values())
+
+
 @router.get("/board", response_class=HTMLResponse)
 def board(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
     under: str | None = None,
+    group: str = "flat",
 ) -> HTMLResponse:
     """The kanban board: one column per status, optionally scoped to a subtree.
 
-    Each column is `query.list_items` filtered by that status (and `under`,
+    Grouped mode uses one task-only board per epic, keeping ancestor context.
+    In flat mode each column is `query.list_items` filtered by that status (and `under`,
     when given), sorted by position — the drag order — with key as the
     tiebreak for items that share a position (new items all default to 0).
 
     An unknown `under` key renders the board with every column empty and a
     message, matching /table's degrade-don't-500 behaviour for the same case.
     """
+    group = "epic" if group == "epic" else "flat"
     unknown_under_key: str | None = None
     columns: dict[str, list[tuple[Item, list[Label], dict[str, str | None]]]] = {
         status: [] for status in query.STATUSES
     }
     scope_overview: dict[str, object] | None = None
+    lanes = []
     selected = request.state.project
     scope = under or (selected[0] if len(selected) == 1 else None)
     try:
-        for status in query.STATUSES:
-            matched = sorted(
-                query.list_items(conn, status=status, under=under, project=request.state.project,
-                                 closed_before=request.state.closed_before),
-                key=lambda it: (it.position, it.key),
-            )
-            columns[status] = [
-                (it, labels.for_ident(conn, it.key, type_="item"), _dashboard_meta(conn, it))
-                for it in matched
-            ]
+        if group == "epic":
+            lanes = _epic_lanes(conn, request, under)
+        else:
+            for status in query.STATUSES:
+                matched = sorted(
+                    query.list_items(conn, status=status, under=under, project=request.state.project,
+                                     closed_before=request.state.closed_before),
+                    key=lambda it: (it.position, it.key),
+                )
+                columns[status] = [
+                    (it, labels.for_ident(conn, it.key, type_="item"), _dashboard_meta(conn, it))
+                    for it in matched
+                ]
         if scope and _in_project(items_mod.require_item(conn, scope), request.state.project):
             scope_overview = _scope_overview(conn, scope, request.state.closed_before)
     except KeyError as e:
@@ -456,6 +492,8 @@ def board(
         {
             "statuses": query.STATUSES,
             "columns": columns,
+            "lanes": lanes,
+            "board_group": group,
             "under": under,
             "unknown_under_key": unknown_under_key,
             "scope_overview": scope_overview,

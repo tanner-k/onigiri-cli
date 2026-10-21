@@ -60,8 +60,8 @@ async function save(url, payload, networkMessage) {
 // failure this whole project exists to avoid — so the snap-back on refusal
 // is not a nicety, it is the point.
 document.addEventListener("DOMContentLoaded", () => {
-  const board = document.querySelector(".board");
-  if (!board || typeof Sortable === "undefined") return;
+  const boards = document.querySelectorAll(".board");
+  if (!boards.length || typeof Sortable === "undefined") return;
 
   /**
    * The `data-key` of a card element, or null for anything else (a column
@@ -137,8 +137,31 @@ document.addEventListener("DOMContentLoaded", () => {
     if (response.status === 409) window.location.reload();
   }
 
-  board.querySelectorAll(".column").forEach((column) => {
-    Sortable.create(column, { group: "board", animation: 150, draggable: ".card", onEnd: onDrop });
+  boards.forEach((board) => {
+    board.querySelectorAll(".column").forEach((column) => {
+      // A status drag cannot change a task's epic or story.
+      Sortable.create(column, {
+        group: board.dataset.dragGroup, animation: 150, draggable: ".card", onEnd: onDrop,
+      });
+    });
+  });
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".epic-lane").forEach((lane) => {
+    const key = `onigiri-epic-collapsed:${lane.dataset.epic}`;
+    try {
+      lane.open = localStorage.getItem(key) !== "true";
+    } catch (_) {
+      // Native disclosure works even when storage is unavailable.
+    }
+    lane.addEventListener("toggle", () => {
+      try {
+        localStorage.setItem(key, String(!lane.open));
+      } catch (_) {
+        // Remembering collapsed lanes is optional.
+      }
+    });
   });
 });
 

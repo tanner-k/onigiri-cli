@@ -84,6 +84,14 @@ other filters narrow that; without it, they compose directly onto
 table library.
 
 `/board` takes `under=KEY` to scope the board to one epic or story.
+**Group by epic** (`group=epic`) gives each epic a collapsible lane with status
+columns containing its tasks. Cards link to their parent story; lane headers
+show the project, epic, and visible task count. Collapsed lanes are remembered
+in this browser. **Flat board** returns to the original mixed-item columns.
+Project, history, and subtree filters apply to both modes. Clear filters keeps
+the selected layout. Grouped mode includes all matching tasks without a row cap.
+Dragging changes status/order within an epic; it never changes parentage or
+moves a card to another epic. Empty epics remain visible with an empty state.
 
 ## Security model
 

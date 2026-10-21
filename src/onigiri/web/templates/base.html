@@ -40,6 +40,7 @@
         <button type="submit" class="filter-apply">Apply history filter</button>
       </form>
       <form action="{{ project_action }}" method="get">
+        {% if board_group == "epic" %}<input type="hidden" name="group" value="epic">{% endif %}
         <button type="submit" class="clear-filters">Clear filters</button>
       </form>
       <span id="filter-behavior" class="project-hint" hidden>Filters update immediately.</span>
