@@ -19,7 +19,7 @@ from typing import Any
 
 from onigiri import (
     agents, brief, ci, config, db, diagnostics, docs, events, export, ics, items, junit, keys, labels,
-    links, query, recall, repos, runner, search,
+    links, memory, query, recall, repos, runner, search,
 )
 from onigiri.models import Event, Item, Note, Repo
 
@@ -336,6 +336,30 @@ def _line(it: Item) -> str:
     return f"{it.key:<12} {it.kind:<8} {it.status:<8}{test} {it.title}"
 
 
+def _memory_line(m: memory.Memory) -> str:
+    return f"{m.slug}  {m.state:<10} r{m.revision}  {m.title}"
+
+
+def _memory_text(m: memory.Memory) -> str:
+    """The memory's line, its evidence and attribution, then its rationale."""
+    if m.source_type == "chat":
+        source = f"chat session {m.session}"
+    else:
+        source = f"{m.source_type}:{m.source}" if m.source else f"{m.source_type} (deleted)"
+    lines = [
+        _memory_line(m),
+        f"kind: {m.kind}",
+        f"project: {m.project}",
+        f"applies to: {m.scope or 'project-wide'}",
+        f"source: {source}{' (stale)' if m.stale else ''}",
+        f'excerpt: "{m.excerpt}"',
+        f"recorded {m.created_at} by {m.created_by}",
+    ]
+    if m.reviewed_at:
+        lines.append(f"reviewed {m.reviewed_at} by {m.reviewed_by}")
+    return "\n".join([*lines, "", m.body])
+
+
 def _repo_line(r: Repo) -> str:
     return f"{r.id:<4} {r.identity:<50} {r.path}"
 
@@ -550,6 +574,29 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="list the records one hop from this epic, story, or note")
     rc.add_argument("--limit", type=_recall_limit, default=recall.HIT_LIMIT,
                     help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
+
+    mem = sub.add_parser("memory", parents=[common], help="decision memory").add_subparsers(
+        dest="sub", required=True
+    )
+    for verb, summary in (("record", "record a decision the developer made or approved in chat"),
+                          ("propose", "propose a decision inferred from an item or note")):
+        mc = mem.add_parser(verb, parents=[common], help=summary)
+        mc.add_argument("--project", required=True, help="project key the memory belongs to")
+        mc.add_argument("--kind", required=True, choices=memory.KINDS)
+        mc.add_argument("--title", required=True, help="the statement")
+        mc.add_argument("--body", default="", help="the rationale")
+        mc.add_argument("--applies-to", dest="applies_to", metavar="KEY",
+                        help="item it applies to, with its descendants; default: project-wide")
+        if verb == "record":
+            mc.add_argument("--excerpt", required=True, help="the developer's own words")
+            mc.add_argument("--session", required=True, help="the conversation they were said in")
+        else:
+            mc.add_argument("--source", required=True, metavar="item:KEY|note:SLUG",
+                            help="the record the decision was inferred from")
+            mc.add_argument("--excerpt", required=True,
+                            help="text quoted verbatim from the source")
+    mshow = mem.add_parser("show", parents=[common], help="one memory by note slug")
+    mshow.add_argument("slug")
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -890,6 +937,21 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                             returned=list(dict.fromkeys(
                                 r.ident for r in result.hits + result.recent)),
                             chars=len(text))
+        case "memory":
+            if args.sub == "show":
+                m = memory.require(conn, args.slug)
+                _emit(_d(m), j, _memory_text(m))
+            else:
+                fields = dict(
+                    project=args.project, kind=args.kind, title=args.title, body=args.body,
+                    scope=args.applies_to, excerpt=args.excerpt, actor=args.actor,
+                )
+                if args.sub == "record":
+                    m = memory.record(conn, session=args.session, **fields)
+                else:
+                    source_type, source = _record_ref(conn, args.source)
+                    m = memory.propose(conn, source_type=source_type, source=source, **fields)
+                _emit(_d(m), j, _memory_line(m))
         case "note":
             if args.sub == "new":
                 n = docs.create_note(conn, title=args.title, body=args.body,

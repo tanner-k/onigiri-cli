@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from onigiri import docs, items, memory
+from onigiri import docs, items, links, memory, search
 from onigiri.models import Note
 
 NOW = "2026-10-21T12:00:00"
@@ -214,3 +214,203 @@ def test_vocabulary() -> None:
     assert memory.KINDS == ("decision", "constraint", "lesson")
     assert memory.STATES == ("proposed", "current", "rejected", "superseded")
     assert memory.CAPTURES == ("chat-approved", "proposed")
+
+
+def _bill(conn: sqlite3.Connection) -> None:
+    """A second project, BILL, with epic BILL-1."""
+    items.create_item(conn, kind="project", title="Billing", project_slug="BILL", at=NOW)
+    items.create_item(conn, kind="epic", title="Invoices", parent_key="BILL", at=NOW,
+                      body="Invoices are net 30.")
+
+
+def _record(conn: sqlite3.Connection, **overrides: object) -> memory.Memory:
+    args: dict[str, object] = {
+        "project": "AUTH", "kind": "decision", "title": "Rotate refresh tokens",
+        "excerpt": "ship it", "session": "S1", "at": NOW,
+    }
+    return memory.record(conn, **{**args, **overrides})  # type: ignore[arg-type]
+
+
+def _propose(conn: sqlite3.Connection, **overrides: object) -> memory.Memory:
+    args: dict[str, object] = {
+        "project": "AUTH", "kind": "constraint", "title": "Sessions are short",
+        "source_type": "item", "source": "AUTH-2", "excerpt": EXCERPT, "at": NOW,
+    }
+    return memory.propose(conn, **{**args, **overrides})  # type: ignore[arg-type]
+
+
+def _counts(conn: sqlite3.Connection) -> tuple[int, int, int, int]:
+    return tuple(  # type: ignore[return-value]
+        conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        for table in ("note", "link", "memory", "event")
+    )
+
+
+def _documents(conn: sqlite3.Connection, slug: str) -> list[tuple[str, str]]:
+    """The (note, item) ends of the note's outgoing ``documents`` links."""
+    return [
+        (slug, row["key"]) for row in conn.execute(
+            "SELECT i.key FROM link l JOIN note n ON l.src_type = 'note' AND l.src_id = n.id"
+            " JOIN item i ON l.dst_type = 'item' AND l.dst_id = i.id"
+            " WHERE n.slug = ? AND l.predicate = 'documents'", (slug,))
+    ]
+
+
+def test_record_creates_current_chat_approved_memory(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    excerpt = "  we ship  Friday \n"
+
+    found = _record(conn, body="Short lived.", excerpt=excerpt, actor="agent:claude")
+
+    assert (found.state, found.capture, found.source_type) == ("current", "chat-approved", "chat")
+    assert (found.session, found.revision, found.source) == ("S1", 1, None)
+    assert found.excerpt == excerpt  # never stripped or normalized
+    assert (found.kind, found.body, found.scope) == ("decision", "Short lived.", None)
+    assert (found.created_by, found.created_at, found.reviewed_at) == ("agent:claude", NOW, None)
+    assert _documents(conn, found.slug) == [(found.slug, "AUTH")]
+    events = conn.execute(
+        "SELECT old, new, actor FROM event WHERE note_slug = ? AND field = 'memory_state'",
+        (found.slug,),
+    ).fetchall()
+    assert [tuple(e) for e in events] == [(None, "current", "agent:claude")]
+
+
+def test_record_scoped_links_to_scope_item(conn: sqlite3.Connection) -> None:
+    _world(conn)
+
+    found = _record(conn, scope="AUTH-2")
+
+    assert found.scope == "AUTH-2"
+    assert _documents(conn, found.slug) == [(found.slug, "AUTH-2")]
+
+
+@pytest.mark.parametrize("excerpt, session", [("", "S1"), ("  ", "S1"), ("x", ""), ("x", "  ")])
+def test_record_without_evidence_is_refused(
+    conn: sqlite3.Connection, excerpt: str, session: str
+) -> None:
+    _world(conn)
+    before = _counts(conn)
+
+    with pytest.raises(ValueError, match="--excerpt"):
+        _record(conn, excerpt=excerpt, session=session)
+
+    assert _counts(conn) == before
+
+
+def test_record_rejects_unknown_kind_and_foreign_scope(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    _bill(conn)
+    before = _counts(conn)
+
+    with pytest.raises(ValueError, match="unknown memory kind 'idea'"):
+        _record(conn, kind="idea")
+    with pytest.raises(ValueError, match="BILL-1 is not in project AUTH"):
+        _record(conn, scope="BILL-1")
+
+    assert _counts(conn) == before
+
+
+def test_record_rejects_bad_project_title_and_unknown_scope(conn: sqlite3.Connection) -> None:
+    _world(conn)
+
+    with pytest.raises(KeyError):
+        _record(conn, project="NOPE")
+    with pytest.raises(ValueError, match="not a project"):
+        _record(conn, project="AUTH-2")
+    with pytest.raises(ValueError, match="needs a statement"):
+        _record(conn, title="  ")
+    with pytest.raises(KeyError):
+        _record(conn, scope="AUTH-99")
+
+
+def test_propose_requires_verbatim_excerpt(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    before = _counts(conn)
+
+    for excerpt in (EXCERPT.lower(), "", "  "):
+        with pytest.raises(ValueError, match="excerpt not found in item:AUTH-2"):
+            _propose(conn, excerpt=excerpt)
+
+    assert _counts(conn) == before
+
+
+def test_propose_rejects_source_in_other_project(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    _bill(conn)
+    billing_note = docs.create_note(conn, title="Billing spec", body="Net 30.", at=NOW)
+    links.create_link(conn, billing_note.slug, "documents", "BILL-1",
+                      src_type="note", dst_type="item")
+    before = _counts(conn)
+
+    with pytest.raises(ValueError, match="source item:BILL-1 is not in project AUTH"):
+        _propose(conn, source="BILL-1", excerpt="Invoices are net 30.")
+    with pytest.raises(ValueError, match=f"source note:{billing_note.slug} is not in project AUTH"):
+        _propose(conn, source_type="note", source=billing_note.slug, excerpt="Net 30.")
+
+    assert _counts(conn) == before
+
+
+def test_propose_rejects_unusable_source(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    goal = docs.create_goal(conn, title="Ship", at=NOW)
+
+    for source_type in ("goal", "chat"):
+        with pytest.raises(ValueError, match="source must be an item or a note"):
+            _propose(conn, source_type=source_type, source=goal.slug)
+    with pytest.raises(KeyError):
+        _propose(conn, source="AUTH-99")
+    with pytest.raises(KeyError):
+        _propose(conn, source_type="note", source="no-such-note")
+
+
+def test_propose_creates_pending_proposal(conn: sqlite3.Connection) -> None:
+    _world(conn)
+
+    found = _propose(conn, scope="AUTH-2", actor="agent:claude")
+
+    assert (found.state, found.capture, found.source_type) == ("proposed", "proposed", "item")
+    assert (found.source, found.session, found.revision) == ("AUTH-2", None, 1)
+    assert (found.excerpt, found.scope, found.stale) == (EXCERPT, "AUTH-2", False)
+    assert _documents(conn, found.slug) == [(found.slug, "AUTH-2")]
+    events = conn.execute(
+        "SELECT old, new, actor FROM event WHERE note_slug = ? AND field = 'memory_state'",
+        (found.slug,),
+    ).fetchall()
+    assert [tuple(e) for e in events] == [(None, "proposed", "agent:claude")]
+
+
+def test_propose_from_note_in_project(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    spec = docs.create_note(conn, title="Spec", body="Tokens rotate hourly.", at=NOW)
+    links.create_link(conn, spec.slug, "documents", "AUTH-2", src_type="note", dst_type="item")
+
+    found = _propose(conn, source_type="note", source=spec.slug, excerpt="rotate hourly")
+
+    assert (found.source_type, found.source, found.state) == ("note", spec.slug, "proposed")
+
+
+def test_record_is_atomic(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    _world(conn)
+    before = _counts(conn)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("link failed")
+
+    monkeypatch.setattr(links, "insert_link", boom)
+    with pytest.raises(RuntimeError, match="link failed"):
+        _record(conn, title="Atomic title")
+
+    assert _counts(conn) == before
+    assert conn.execute("SELECT 1 FROM note WHERE title = 'Atomic title'").fetchone() is None
+    assert not conn.in_transaction
+
+
+def test_memory_note_found_by_project_search(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    _bill(conn)
+    found = _record(conn)
+
+    hits = search.search_text(conn, "refresh", project="AUTH")
+
+    assert [h.ident for h in hits] == [found.slug]
+    assert search.search_text(conn, "refresh", project="BILL") == []

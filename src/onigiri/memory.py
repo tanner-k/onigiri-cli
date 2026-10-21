@@ -10,6 +10,9 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from onigiri import docs, events, items, keys, links, query
+from onigiri.models import Item, Note
+
 KINDS = ("decision", "constraint", "lesson")
 STATES = ("proposed", "current", "rejected", "superseded")
 CAPTURES = ("chat-approved", "proposed")
@@ -103,3 +106,160 @@ def require(conn: sqlite3.Connection, slug: str) -> Memory:
     if found is None:
         raise KeyError(f"no memory for note {slug!r}")
     return found
+
+
+def _in_project(path: str, project: str) -> bool:
+    return path == project or path.startswith(f"{project}/")
+
+
+def _scope_item(conn: sqlite3.Connection, project: str, scope: str | None) -> Item | None:
+    if scope is None:
+        return None
+    found = items.require_item(conn, scope)
+    if not _in_project(found.path, project):
+        raise ValueError(f"{scope} is not in project {project}")
+    return found
+
+
+def _source_id(
+    conn: sqlite3.Connection, project: str, source_type: str, source: str, excerpt: str
+) -> int:
+    """The id of a proposal's source, once it is in the project and quotes ``excerpt``."""
+    if source_type == "item":
+        found: Item | Note | None = items.require_item(conn, source)
+        in_project = _in_project(found.path, project)
+    elif source_type == "note":
+        found = docs.get_note(conn, source)
+        if found is None:
+            raise KeyError(f"no note with slug {source!r}")
+        in_project = query.related_to_project(conn, "note", found.id, project)
+    else:
+        raise ValueError("a proposal's source must be an item or a note")
+    ref = f"{source_type}:{source}"
+    if not in_project:
+        raise ValueError(f"source {ref} is not in project {project}")
+    if not excerpt.strip() or excerpt not in f"{found.title}\n{found.body}":
+        raise ValueError(f"excerpt not found in {ref}; quote the source verbatim")
+    return found.id
+
+
+def _create(
+    conn: sqlite3.Connection,
+    *,
+    project: str,
+    kind: str,
+    title: str,
+    body: str,
+    scope: str | None,
+    state: str,
+    capture: str,
+    source_type: str,
+    source: str | None,
+    session: str | None,
+    excerpt: str,
+    actor: str,
+    at: str | None,
+) -> Memory:
+    """Validate, then write the note, its ``documents`` link, the memory row, and one
+    ``memory_state`` event in a single transaction.
+
+    A ``chat-approved`` capture needs the developer's words and a session; any other
+    capture needs an item or note ``source`` in the project that quotes ``excerpt``.
+
+    Raises:
+        KeyError: the project, scope, or source does not exist.
+        ValueError: any validation in the message fails; nothing is written.
+    """
+    project_item = query.require_project(conn, project)
+    if kind not in KINDS:
+        raise ValueError(f"unknown memory kind {kind!r}; expected one of {', '.join(KINDS)}")
+    if not title.strip():
+        raise ValueError("a memory needs a statement (--title)")
+    chat = capture == "chat-approved"
+    if chat and (not excerpt.strip() or not (session or "").strip()):
+        raise ValueError(
+            "record needs the developer's words (--excerpt) and a session reference "
+            "(--session); without approval evidence, use `oni memory propose`"
+        )
+    scope_item = _scope_item(conn, project, scope)
+    source_id = None if chat else _source_id(conn, project, source_type, source or "", excerpt)
+
+    ts = at or keys.now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        note = docs.insert_note(conn, title=title, body=body, kind=kind, actor=actor, at=ts)
+        links.insert_link(conn, note.slug, "documents", (scope_item or project_item).key,
+                          src_type="note", dst_type="item", at=ts)
+        conn.execute(
+            "INSERT INTO memory (note_id, project_id, scope_id, state, capture, source_type,"
+            " source_id, session, excerpt, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (note.id, project_item.id, scope_item.id if scope_item else None, state, capture,
+             source_type, source_id, session, excerpt, actor, ts),
+        )
+        events.record(conn, field="memory_state", old=None, new=state, note_slug=note.slug,
+                      actor=actor, at=ts)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return require(conn, note.slug)
+
+
+def record(
+    conn: sqlite3.Connection,
+    *,
+    project: str,
+    kind: str,
+    title: str,
+    body: str = "",
+    scope: str | None = None,
+    excerpt: str,
+    session: str,
+    actor: str = "human",
+    at: str | None = None,
+) -> Memory:
+    """Record a memory the developer made or approved in chat; it is ``current`` at once.
+
+    ``excerpt`` is the developer's own words and ``session`` names the conversation,
+    both kept exactly as given. ``scope`` is an item key inside ``project``; None
+    means project-wide.
+
+    Raises:
+        KeyError: the project or scope does not exist.
+        ValueError: the kind, statement, evidence, or scope is invalid.
+    """
+    return _create(
+        conn, project=project, kind=kind, title=title, body=body, scope=scope,
+        state="current", capture="chat-approved", source_type="chat", source=None,
+        session=session, excerpt=excerpt, actor=actor, at=at,
+    )
+
+
+def propose(
+    conn: sqlite3.Connection,
+    *,
+    project: str,
+    kind: str,
+    title: str,
+    body: str = "",
+    scope: str | None = None,
+    source_type: str,
+    source: str,
+    excerpt: str,
+    actor: str = "human",
+    at: str | None = None,
+) -> Memory:
+    """Propose a memory an agent inferred; it stays ``proposed`` until a human accepts it.
+
+    ``source`` is an item key or note slug in ``project`` and ``excerpt`` must appear
+    verbatim in its ``title + "\n" + body``.
+
+    Raises:
+        KeyError: the project, scope, or source does not exist.
+        ValueError: the kind, statement, source, excerpt, or scope is invalid.
+    """
+    return _create(
+        conn, project=project, kind=kind, title=title, body=body, scope=scope,
+        state="proposed", capture="proposed", source_type=source_type, source=source,
+        session=None, excerpt=excerpt, actor=actor, at=at,
+    )
