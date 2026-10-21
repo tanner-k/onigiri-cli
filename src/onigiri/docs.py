@@ -8,6 +8,7 @@ need a special case for each.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 
 from onigiri import events, keys
 from onigiri.models import Goal, Note
@@ -121,6 +122,7 @@ def _update(
     getter,
     actor: str,
     at: str | None,
+    guard: Callable[[sqlite3.Connection, Note], None] | None = None,
 ) -> object:
     current = getter(conn, slug)
     if current is None:
@@ -129,6 +131,8 @@ def _update(
     real = {f: v for f, v in changes.items() if v != getattr(current, f)}
     if not real:
         return current
+    if guard is not None:
+        guard(conn, current)
     assignments = ", ".join(f"{f} = ?" for f in real)
     conn.execute(
         f"UPDATE {table} SET {assignments}, updated_at = ? WHERE slug = ?",
@@ -150,6 +154,25 @@ def _update(
     return getter(conn, slug)
 
 
+def _refuse_current_memory(conn: sqlite3.Connection, note: Note) -> None:
+    """Raise if ``note`` is the note of a ``current`` memory.
+
+    Queries ``memory`` directly because ``memory`` imports this module. Only called
+    once a field would really change, and a store that predates the table has no
+    memories to protect.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory'"
+    ).fetchone()
+    if exists and conn.execute(
+        "SELECT 1 FROM memory WHERE note_id = ? AND state = 'current'", (note.id,)
+    ).fetchone():
+        raise ValueError(
+            f"{note.slug} is a current {note.kind}; correct it with "
+            f"`oni memory replace {note.slug}` or propose a new one"
+        )
+
+
 def update_note(
     conn: sqlite3.Connection,
     slug: str,
@@ -160,13 +183,19 @@ def update_note(
     actor: str = "human",
     at: str | None = None,
 ) -> Note:
-    """Update a note, writing one event per changed field."""
+    """Update a note, writing one event per changed field.
+
+    Raises:
+        KeyError: no note has this slug.
+        ValueError: the note is a ``current`` decision memory and the update would
+            change its title, body, or kind. Use ``memory.replace`` instead.
+    """
     return _update(  # type: ignore[return-value]
         conn, "note", slug,
         {field: value for field, value in {
             "title": title, "body": body, "kind": kind
         }.items() if value is not None},
-        get_note, actor, at,
+        get_note, actor, at, guard=_refuse_current_memory,
     )
 
 

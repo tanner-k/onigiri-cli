@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from onigiri import db, docs, events, items
+from onigiri import db, docs, events, items, memory
 from onigiri.web import app as web_app
 
 NOW = "2026-08-03T12:00:00"
@@ -228,6 +228,22 @@ def test_saving_a_note_writes_an_event(
     assert len(rows) == 1
     assert rows[0]["new"] == "v2"
     assert rows[0]["actor"] == "human"
+
+
+def test_web_note_save_refuses_current_memory(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    items.create_item(store, kind="project", title="Auth", project_slug="AUTH", at=NOW)
+    note = memory.record(
+        store, project="AUTH", kind="decision", title="Rotate tokens", body="v1",
+        excerpt="ship it", session="S1", at=NOW,
+    )
+
+    response = client.post(f"/api/notes/{note.slug}", json={"body": "v2"})
+
+    assert response.status_code == 409
+    assert "oni memory replace" in response.json()["error"]
+    assert docs.get_note(store, note.slug).body == "v1"
 
 
 def test_saving_an_unknown_note_slug_is_404(

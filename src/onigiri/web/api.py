@@ -155,12 +155,15 @@ def save_note(
     """Save a note's body through ``docs.update_note`` — markdown in, markdown out.
 
     Returns:
-        200 with the updated note; 404 for an unknown slug.
+        200 with the updated note; 404 for an unknown slug; 409 when the note is a
+        current decision memory, which only ``oni memory replace`` may change.
     """
     try:
         note = docs.update_note(conn, slug, body=edit.body, actor="human")
     except KeyError:
         return JSONResponse({"error": f"no note with slug {slug!r}"}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
     return JSONResponse(asdict(note))
 
 

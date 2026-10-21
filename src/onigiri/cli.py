@@ -597,6 +597,17 @@ def _build_parser() -> argparse.ArgumentParser:
                             help="text quoted verbatim from the source")
     mshow = mem.add_parser("show", parents=[common], help="one memory by note slug")
     mshow.add_argument("slug")
+    for verb, summary in (("accept", "accept a proposed memory"),
+                          ("reject", "reject a proposed or current memory"),
+                          ("replace", "supersede a current memory with a corrected one")):
+        mr = mem.add_parser(verb, parents=[common], help=summary)
+        mr.add_argument("slug")
+        mr.add_argument("--expected-revision", type=int, required=True)
+        if verb == "replace":
+            mr.add_argument("--title", required=True, help="the corrected statement")
+            mr.add_argument("--body", default="", help="the rationale")
+            mr.add_argument("--excerpt", required=True, help="the developer's own words")
+            mr.add_argument("--session", required=True, help="the conversation they were said in")
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -941,6 +952,14 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             if args.sub == "show":
                 m = memory.require(conn, args.slug)
                 _emit(_d(m), j, _memory_text(m))
+            elif args.sub in ("accept", "reject", "replace"):
+                review = {"expected_revision": args.expected_revision, "actor": args.actor}
+                if args.sub == "replace":
+                    m = memory.replace(conn, args.slug, title=args.title, body=args.body,
+                                       excerpt=args.excerpt, session=args.session, **review)
+                else:
+                    m = getattr(memory, args.sub)(conn, args.slug, **review)
+                _emit(_d(m), j, _memory_line(m))
             else:
                 fields = dict(
                     project=args.project, kind=args.kind, title=args.title, body=args.body,

@@ -171,3 +171,79 @@ def test_show_deleted_note_source(home, capsys) -> None:
     code, text = _run(capsys, "memory", "show", made["slug"])
 
     assert code == 0 and "source: note (deleted) (stale)" in text
+
+
+def _propose(capsys) -> dict[str, Any]:
+    _, out = _run(capsys, "memory", "propose", "--project", "AUTH", "--kind", "constraint",
+                  "--title", "Sessions are short", "--source", "item:AUTH-2",
+                  "--excerpt", BODY, "--json")
+    return out
+
+
+def test_accept_requires_expected_revision(home, capsys) -> None:
+    _seed()
+    made = _propose(capsys)
+
+    code, _ = _run(capsys, "memory", "accept", made["slug"])
+
+    assert code == 2
+
+
+def test_accept_json(home, capsys) -> None:
+    _seed()
+    made = _propose(capsys)
+
+    code, out = _run(capsys, "memory", "accept", made["slug"], "--expected-revision", "1",
+                     "--actor", "human:tanner", "--json")
+
+    assert code == 0
+    assert (out["state"], out["revision"], out["reviewed_by"]) == ("current", 2, "human:tanner")
+
+
+def test_reject_then_show_state(home, capsys) -> None:
+    _seed()
+    made = _propose(capsys)
+
+    code, line = _run(capsys, "memory", "reject", made["slug"], "--expected-revision", "1")
+    _, text = _run(capsys, "memory", "show", made["slug"])
+
+    assert code == 0 and line.strip() == f"{made['slug']}  rejected   r2  Sessions are short"
+    assert text.splitlines()[0] == line.strip()
+    assert any(row.startswith("reviewed ") for row in text.splitlines())
+
+
+def test_replace_prints_the_new_memory(home, capsys) -> None:
+    _seed()
+    _, made = _run(capsys, *RECORD, "--json")
+
+    code, out = _run(capsys, "memory", "replace", made["slug"], "--expected-revision", "1",
+                     "--title", "Rotate on every use", "--body", "Replay risk.",
+                     "--excerpt", "use it", "--session", "S2", "--json")
+    _, old = _run(capsys, "memory", "show", made["slug"], "--json")
+
+    assert code == 0
+    assert (out["state"], out["revision"], out["title"]) == ("current", 1, "Rotate on every use")
+    assert out["slug"] != made["slug"] and out["body"] == "Replay risk."
+    assert old["state"] == "superseded"
+
+
+def test_replace_stale_revision_json_error(home, capsys) -> None:
+    _seed()
+    _, made = _run(capsys, *RECORD, "--json")
+
+    code, out = _run(capsys, "memory", "replace", made["slug"], "--expected-revision", "7",
+                     "--title", "Rotate on every use", "--excerpt", "use it",
+                     "--session", "S2", "--json")
+
+    assert code == 2 and "stale expected_revision" in out["error"]
+
+
+def test_replace_requires_excerpt_and_session(home, capsys) -> None:
+    _seed()
+    _, made = _run(capsys, *RECORD, "--json")
+
+    code, _ = _run(capsys, "memory", "replace", made["slug"], "--expected-revision", "1",
+                   "--title", "Rotate on every use")
+
+    assert code == 2
+

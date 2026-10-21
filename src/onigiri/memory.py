@@ -326,3 +326,147 @@ def propose(
         state="proposed", capture="proposed", source_type=source_type, source=source,
         session=None, excerpt=excerpt, actor=actor, at=at,
     )
+
+
+#: verb -> (states it may act on, state it leaves the memory in)
+_TRANSITIONS = {
+    "accept": (("proposed",), "current"),
+    "reject": (("proposed", "current"), "rejected"),
+    "replace": (("current",), "superseded"),
+}
+
+
+def _move(
+    conn: sqlite3.Connection, old: Memory, verb: str, *, expected_revision: int,
+    actor: str, ts: str,
+) -> None:
+    """Check ``old`` against the caller's revision and the state rule, then move it.
+
+    The revision is checked first, so a caller acting on a stale view hears about that
+    before the state. Runs inside the caller's ``BEGIN IMMEDIATE``; the guarded UPDATE
+    is belt and braces for a caller that forgot the lock.
+
+    Raises:
+        items.RevisionConflict: ``expected_revision`` is stale, or the row changed.
+        ValueError: the memory is in a state ``verb`` cannot act on, or (accept) stale.
+    """
+    allowed, new_state = _TRANSITIONS[verb]
+    if old.revision != expected_revision:
+        raise items.RevisionConflict(
+            f"stale expected_revision {expected_revision}; {old.slug} is at revision "
+            f"{old.revision}"
+        )
+    if old.state not in allowed:
+        raise ValueError(f"{old.slug} is {old.state}; cannot {verb} it")
+    if verb == "accept" and old.stale:
+        raise ValueError(
+            f"{old.slug}'s source no longer contains its excerpt; "
+            "reject it or propose it again"
+        )
+    moved = conn.execute(
+        "UPDATE memory SET state = ?, revision = revision + 1, reviewed_by = ?,"
+        " reviewed_at = ? WHERE note_id = (SELECT id FROM note WHERE slug = ?)"
+        " AND revision = ?",
+        (new_state, actor, ts, old.slug, expected_revision),
+    )
+    if moved.rowcount != 1:
+        raise items.RevisionConflict(f"{old.slug} changed concurrently")
+    events.record(conn, field="memory_state", old=old.state, new=new_state,
+                  note_slug=old.slug, actor=actor, at=ts)
+
+
+def _review(
+    conn: sqlite3.Connection, slug: str, verb: str, *, expected_revision: int,
+    actor: str, at: str | None,
+) -> Memory:
+    """``accept`` and ``reject``: one :func:`_move` in one ``BEGIN IMMEDIATE``."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _move(conn, require(conn, slug), verb, expected_revision=expected_revision,
+              actor=actor, ts=at or keys.now())
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return require(conn, slug)
+
+
+def accept(
+    conn: sqlite3.Connection, slug: str, *, expected_revision: int, actor: str = "human",
+    at: str | None = None,
+) -> Memory:
+    """Accept a proposal: ``proposed`` becomes ``current``, and ``actor`` is the reviewer.
+
+    Raises:
+        KeyError: the note has no memory.
+        items.RevisionConflict: ``expected_revision`` is not the memory's revision.
+        ValueError: the memory is not ``proposed``, or its source no longer contains
+            the excerpt.
+    """
+    return _review(conn, slug, "accept", expected_revision=expected_revision,
+                   actor=actor, at=at)
+
+
+def reject(
+    conn: sqlite3.Connection, slug: str, *, expected_revision: int, actor: str = "human",
+    at: str | None = None,
+) -> Memory:
+    """Reject a ``proposed`` or ``current`` memory; it stays on record as ``rejected``.
+
+    Raises:
+        KeyError: the note has no memory.
+        items.RevisionConflict: ``expected_revision`` is not the memory's revision.
+        ValueError: the memory is already rejected or superseded.
+    """
+    return _review(conn, slug, "reject", expected_revision=expected_revision,
+                   actor=actor, at=at)
+
+
+def replace(
+    conn: sqlite3.Connection,
+    slug: str,
+    *,
+    expected_revision: int,
+    title: str,
+    body: str = "",
+    excerpt: str,
+    session: str,
+    actor: str = "human",
+    at: str | None = None,
+) -> Memory:
+    """Supersede a ``current`` memory with a chat-approved one; return the new memory.
+
+    The new memory keeps the old one's project, scope, and kind, and gets a
+    ``supersedes`` link to it. The supersede, the new memory, and the link share one
+    ``BEGIN IMMEDIATE``, so two concurrent replacements cannot both win: the loser
+    sees the bumped revision and writes nothing.
+
+    Raises:
+        KeyError: the note has no memory.
+        items.RevisionConflict: ``expected_revision`` is not the memory's revision.
+        ValueError: the statement, excerpt, or session is invalid (as for
+            :func:`record`), or the memory is not ``current``.
+    """
+    ts = at or keys.now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        old = require(conn, slug)
+        # Input errors outrank revision and state errors, as for `record`.
+        checked = _validate(
+            conn, project=old.project, kind=old.kind, title=title, scope=old.scope,
+            capture="chat-approved", source_type="chat", source=None, session=session,
+            excerpt=excerpt,
+        )
+        _move(conn, old, "replace", expected_revision=expected_revision, actor=actor, ts=ts)
+        new_slug = _insert(
+            conn, checked, kind=old.kind, title=title, body=body, state="current",
+            capture="chat-approved", source_type="chat", session=session, excerpt=excerpt,
+            actor=actor, ts=ts,
+        )
+        links.insert_link(conn, new_slug, "supersedes", slug,
+                          src_type="note", dst_type="note", at=ts)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return require(conn, new_slug)

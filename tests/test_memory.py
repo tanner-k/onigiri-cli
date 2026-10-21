@@ -2,10 +2,11 @@ import sqlite3
 
 import pytest
 
-from onigiri import docs, events, items, links, memory, search
+from onigiri import db, docs, events, items, links, memory, search
 from onigiri.models import Note
 
 NOW = "2026-10-21T12:00:00"
+LATER = "2026-10-22T09:00:00"
 EXCERPT = "Sessions expire after 30 minutes."
 
 
@@ -461,3 +462,188 @@ def test_memory_note_found_by_project_search(conn: sqlite3.Connection) -> None:
 
     assert [h.ident for h in hits] == [found.slug]
     assert search.search_text(conn, "refresh", project="BILL") == []
+
+
+def _state_events(conn: sqlite3.Connection, slug: str) -> list[tuple[str | None, str]]:
+    return [
+        (row["old"], row["new"]) for row in conn.execute(
+            "SELECT old, new FROM event WHERE field = 'memory_state' AND note_slug = ?"
+            " ORDER BY id", (slug,))
+    ]
+
+
+def _replace(conn: sqlite3.Connection, slug: str, **overrides: object) -> memory.Memory:
+    args: dict[str, object] = {
+        "expected_revision": 1, "title": "Rotate on every use", "excerpt": "use it",
+        "session": "S2", "at": LATER,
+    }
+    return memory.replace(conn, slug, **{**args, **overrides})  # type: ignore[arg-type]
+
+
+def test_accept_increments_revision_and_records_reviewer(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    proposed = _propose(conn)
+
+    accepted = memory.accept(conn, proposed.slug, expected_revision=1, actor="human:tanner",
+                             at=LATER)
+
+    assert (accepted.state, accepted.revision) == ("current", 2)
+    assert (accepted.reviewed_by, accepted.reviewed_at) == ("human:tanner", LATER)
+    assert _state_events(conn, proposed.slug) == [(None, "proposed"), ("proposed", "current")]
+    assert not conn.in_transaction
+
+
+def test_stale_expected_revision_is_conflict(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    proposed = _propose(conn)
+
+    with pytest.raises(items.RevisionConflict, match="is at revision 1"):
+        memory.accept(conn, proposed.slug, expected_revision=5)
+
+    after = memory.require(conn, proposed.slug)
+    assert (after.state, after.revision) == ("proposed", 1)
+
+
+def test_unknown_slug_is_key_error(conn: sqlite3.Connection) -> None:
+    _world(conn)
+
+    with pytest.raises(KeyError, match="no memory"):
+        memory.reject(conn, "nope", expected_revision=1)
+    assert not conn.in_transaction
+
+
+def test_state_rules(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    current = _record(conn)
+    proposed = _propose(conn)
+    old = _record(conn, title="Old rule")
+    _replace(conn, old.slug)
+
+    with pytest.raises(ValueError, match="is current; cannot accept it"):
+        memory.accept(conn, current.slug, expected_revision=1)
+    with pytest.raises(ValueError, match="is superseded; cannot reject it"):
+        memory.reject(conn, old.slug, expected_revision=2)
+    with pytest.raises(ValueError, match="is proposed; cannot replace it"):
+        _replace(conn, proposed.slug)
+
+    assert memory.require(conn, proposed.slug).revision == 1
+    assert not conn.in_transaction
+
+
+def test_accept_refuses_stale_proposal(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    proposed = _propose(conn)
+    items.update_item(conn, "AUTH-2", body="Sessions never expire.", expected_revision=1)
+
+    with pytest.raises(ValueError, match="no longer contains"):
+        memory.accept(conn, proposed.slug, expected_revision=1)
+
+    assert memory.require(conn, proposed.slug).state == "proposed"
+
+
+def test_reject_proposal_and_current_recorded_decision(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    proposed = _propose(conn)
+    current = _record(conn)
+
+    first = memory.reject(conn, proposed.slug, expected_revision=1, actor="human:t", at=LATER)
+    second = memory.reject(conn, current.slug, expected_revision=1, at=LATER)
+
+    assert (first.state, first.revision, first.reviewed_by) == ("rejected", 2, "human:t")
+    assert (second.state, second.revision) == ("rejected", 2)
+    assert _state_events(conn, current.slug) == [(None, "current"), ("current", "rejected")]
+
+
+def test_replace_supersedes_atomically(conn: sqlite3.Connection) -> None:
+    _world(conn)
+    old = _record(conn, scope="AUTH-2", kind="constraint")
+
+    new = _replace(conn, old.slug, body="Reuse is a replay risk.", actor="human:t")
+
+    assert new.slug != old.slug
+    assert (new.state, new.revision, new.capture) == ("current", 1, "chat-approved")
+    assert (new.project, new.scope, new.kind) == ("AUTH", "AUTH-2", "constraint")
+    assert (new.title, new.body, new.excerpt, new.session) == (
+        "Rotate on every use", "Reuse is a replay risk.", "use it", "S2")
+    assert (new.created_by, new.created_at) == ("human:t", LATER)
+    gone = memory.require(conn, old.slug)
+    assert (gone.state, gone.revision, gone.reviewed_by, gone.reviewed_at) == (
+        "superseded", 2, "human:t", LATER)
+    assert [
+        (row["src"], row["dst"]) for row in conn.execute(
+            "SELECT s.slug AS src, d.slug AS dst FROM link l"
+            " JOIN note s ON l.src_type = 'note' AND l.src_id = s.id"
+            " JOIN note d ON l.dst_type = 'note' AND l.dst_id = d.id"
+            " WHERE l.predicate = 'supersedes'")
+    ] == [(new.slug, old.slug)]
+    assert _documents(conn, old.slug) == [(old.slug, "AUTH-2")]
+    assert _documents(conn, new.slug) == [(new.slug, "AUTH-2")]
+    assert _state_events(conn, old.slug) == [(None, "current"), ("current", "superseded")]
+    assert _state_events(conn, new.slug) == [(None, "current")]
+
+
+@pytest.mark.parametrize("overrides, match", [
+    ({"title": " "}, "needs a statement"),
+    ({"excerpt": ""}, "--excerpt"),
+    ({"session": " "}, "--session"),
+])
+def test_replace_validates_like_record_before_the_revision(
+    conn: sqlite3.Connection, overrides: dict[str, object], match: str
+) -> None:
+    _world(conn)
+    old = _record(conn)
+    before = _counts(conn)
+
+    with pytest.raises(ValueError, match=match) as err:
+        _replace(conn, old.slug, expected_revision=9, **overrides)
+
+    assert not isinstance(err.value, items.RevisionConflict)
+    assert _counts(conn) == before
+    assert not conn.in_transaction
+
+
+def test_replace_is_atomic(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+    _world(conn)
+    old = _record(conn)
+    before = _counts(conn)
+    real = links.insert_link
+
+    def boom(c: sqlite3.Connection, src: str, predicate: str, *args: object, **kw: object):
+        if predicate == "supersedes":
+            raise RuntimeError("write failed")
+        return real(c, src, predicate, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(links, "insert_link", boom)
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        _replace(conn, old.slug, title="Atomic title")
+
+    assert _counts(conn) == before
+    assert memory.require(conn, old.slug).state == "current"
+    assert conn.execute("SELECT 1 FROM note WHERE title = 'Atomic title'").fetchone() is None
+    assert not conn.in_transaction
+
+
+def test_concurrent_replace_one_wins_no_orphans(
+    conn: sqlite3.Connection, tmp_path
+) -> None:
+    _world(conn)
+    old = _record(conn)
+    other = db.connect(tmp_path / "test.db")
+    try:
+        assert memory.require(other, old.slug).revision == 1
+        winner = _replace(conn, old.slug, title="A wins")
+
+        with pytest.raises(items.RevisionConflict, match="is at revision 2"):
+            _replace(other, old.slug, title="B loses")
+    finally:
+        other.close()
+
+    assert [
+        (row["slug"], row["state"]) for row in conn.execute(
+            "SELECT n.slug, m.state FROM memory m JOIN note n ON n.id = m.note_id"
+            " ORDER BY m.note_id")
+    ] == [(old.slug, "superseded"), (winner.slug, "current")]
+    assert conn.execute("SELECT count(*) FROM link WHERE predicate = 'supersedes'"
+                        ).fetchone()[0] == 1
+    assert conn.execute("SELECT 1 FROM note WHERE title = 'B loses'").fetchone() is None
