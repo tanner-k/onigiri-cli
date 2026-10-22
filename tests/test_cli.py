@@ -1,6 +1,11 @@
+import argparse
 import json
+import os
 import pathlib
 import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
 from contextlib import closing
 
 import pytest
@@ -1591,3 +1596,68 @@ def test_sync_ci_reports_rejections_as_json_and_exits_1(
         "updated": [{"key": "AUTH-3", "test_status": "green"}],
         "rejected": [{"key": "AUTH-4", "error": "claimed by agent:a"}],
     }
+
+
+def _leaf_parsers(
+    parser: argparse.ArgumentParser, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], argparse.ArgumentParser]]:
+    nested = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not nested:
+        yield path, parser
+    for action in nested:
+        for name, child in action.choices.items():
+            yield from _leaf_parsers(child, (*path, name))
+
+
+def test_every_subcommand_has_a_handler() -> None:
+    leaves = dict(_leaf_parsers(cli._build_parser()))
+    # Guard against a walker that finds nothing and so passes vacuously.
+    assert {("doctor",), ("brief",), ("memory", "ls"), ("eval", "run"), ("repo", "add")} <= leaves.keys()
+    missing = [" ".join(path) for path, leaf in leaves.items() if not callable(leaf.get_default("func"))]
+    assert missing == []
+
+
+def test_store_routing_unchanged(home: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Commands main routes before the store opens never create it.
+    assert cli.main(["doctor", "--json"]) == 0
+    assert cli.main(["eval", "candidates"]) == 0
+    assert cli.main(["backup", str(home / "copy.db")]) == 2  # no store to copy
+    assert not (home / "onigiri.db").exists()
+
+    # Read-only commands open an existing store read-only; `ls` is the
+    # read-write control. (brief/digest without --publish and a missing-key
+    # context/history on an absent store are also pinned by the tests above.)
+    assert cli.main(["add", "--kind", "project", "--title", "Auth", "--slug", "AUTH"]) == 0
+    opened: list[tuple[str, bool]] = []
+    real_connect = db.connect
+
+    def spy(path: object, **kwargs: bool) -> sqlite3.Connection:
+        opened.append((str(path), kwargs.get("read_only", False)))
+        return real_connect(path, **kwargs)
+
+    monkeypatch.setattr(db, "connect", spy)
+    store = str(config.db_path())
+    for argv, read_only in [
+        (["context", "AUTH"], True),
+        (["history", "AUTH"], True),
+        (["exceptions", "AUTH"], True),
+        (["rollup", "AUTH"], True),
+        (["brief"], True),
+        (["digest"], True),
+        (["brief", "--publish"], False),
+        (["ls"], False),
+    ]:
+        opened.clear()
+        assert cli.main(argv) == 0, argv
+        assert opened == [(store, read_only)], argv
+
+
+@pytest.mark.parametrize(
+    "code", ["import onigiri.cli", "import onigiri.evaluation; import onigiri.cli"]
+)
+def test_cli_imports_cleanly_in_any_order(tmp_path: pathlib.Path, code: str) -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env={**os.environ, "ONIGIRI_HOME": str(tmp_path)},
+    )
+    assert result.returncode == 0, result.stderr
