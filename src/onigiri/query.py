@@ -231,6 +231,8 @@ def scoped_exceptions(
     Rollups deliberately use :func:`progress_rollup` instead: lists are useful
     for follow-up, while totals must never inherit a page ceiling.
     """
+    from onigiri import memory  # local import: memory imports this module
+
     if isinstance(stale_after_days, bool) or not isinstance(stale_after_days, int) or stale_after_days < 1:
         raise ValueError("stale_after_days must be a positive integer")
     root = items_mod.require_item(conn, key)
@@ -312,8 +314,6 @@ def scoped_exceptions(
             (*target_params, page_limit + 1),
         )
     ]
-    from onigiri import memory  # local import: memory imports this module
-
     pending, pending_more = memory.pending_under(conn, key, limit=page_limit)
     pending_memories = [
         {"key": m.scope or m.project, "title": m.title,

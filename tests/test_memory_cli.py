@@ -107,7 +107,7 @@ def test_show_human_includes_evidence(home, capsys) -> None:
     assert first == f"{made['slug']}  current    r1  project-wide  Rotate refresh tokens"
     assert 'excerpt: "ship it"' in rest
     assert "source: chat session S1" in rest
-    assert "applies to: project-wide" in rest
+    assert not any(line.startswith("applies to:") for line in rest)
     assert text.endswith("\n\nShort tokens limit exposure.\n")
 
 
@@ -120,8 +120,10 @@ def test_show_marks_stale_source_and_scope(home, capsys) -> None:
 
     _, text = _run(capsys, "memory", "show", made["slug"])
 
-    assert "applies to: AUTH-2" in text
-    assert "source: item:AUTH-2 (stale)" in text
+    first, *rest = text.splitlines()
+    assert first == f"{made['slug']}  proposed   r1  AUTH-2  Sessions are short  (stale)"
+    assert "source: item:AUTH-2" in rest
+    assert not any(line.startswith("applies to:") for line in rest)
 
 
 def test_line_shows_scope_and_staleness(home, capsys) -> None:
@@ -156,7 +158,7 @@ def test_record_applies_to_project_key_is_project_wide(home, capsys) -> None:
     _, text = _run(capsys, "memory", "show", out["slug"])
 
     assert code == 0 and out["scope"] is None
-    assert "applies to: project-wide" in text
+    assert text.splitlines()[0] == f"{out['slug']}  current    r1  project-wide  Rotate refresh tokens"
 
 
 def _delete(table: str, column: str, value: str) -> None:
@@ -175,7 +177,8 @@ def test_show_deleted_item_source(home, capsys) -> None:
 
     code, text = _run(capsys, "memory", "show", made["slug"])
 
-    assert code == 0 and "source: item (deleted) (stale)" in text
+    assert code == 0 and "source: item (deleted)" in text.splitlines()
+    assert text.splitlines()[0].endswith("(stale)")
 
 
 def test_show_deleted_note_source(home, capsys) -> None:
@@ -189,7 +192,8 @@ def test_show_deleted_note_source(home, capsys) -> None:
 
     code, text = _run(capsys, "memory", "show", made["slug"])
 
-    assert code == 0 and "source: note (deleted) (stale)" in text
+    assert code == 0 and "source: note (deleted)" in text.splitlines()
+    assert text.splitlines()[0].endswith("(stale)")
 
 
 def _propose(capsys) -> dict[str, Any]:
@@ -427,6 +431,7 @@ def test_recorded_decision_recalled_in_later_session(home, capsys) -> None:
 
     assert entry["excerpt"]["text"] == "Use SQLite only"
     assert entry["session"] == "S1" and entry["capture"] == "chat-approved"
+    assert entry["session_truncated"] is False
     assert (entry["created_by"], entry["reviewed_by"], entry["reviewed_at"]) == (
         made["created_by"], None, None)
     assert (entry["slug"], entry["kind"], entry["state"], entry["revision"]) == (
@@ -449,6 +454,7 @@ def test_context_decision_shows_who_recorded_and_accepted_it(home, capsys) -> No
 
     assert (entry["created_by"], entry["reviewed_by"]) == ("agent:claude", "human:tanner")
     assert entry["reviewed_at"] is not None
+    assert (entry["session"], entry["session_truncated"]) == (None, False)
 
 
 def test_context_bounds_a_long_decision(home, capsys) -> None:
@@ -459,6 +465,18 @@ def test_context_bounds_a_long_decision(home, capsys) -> None:
 
     assert entry["title"] == "T" * 240 and entry["title_truncated"] is True
     assert len(entry["body"]["text"]) == 1_000 and entry["body"]["truncated"] is True
+
+
+def test_context_bounds_a_long_session(home, capsys) -> None:
+    _seed_task()
+    code, _ = _run(capsys, "memory", "record", "--project", "AUTH", "--kind", "decision",
+                   "--title", "Use SQLite", "--excerpt", "ship it", "--session", "S" * 300,
+                   "--json")
+    assert code == 0
+
+    [entry] = _decisions(capsys)["items"]
+
+    assert entry["session"] == "S" * 240 and entry["session_truncated"] is True
 
 
 def test_context_without_memory_table(home, capsys) -> None:

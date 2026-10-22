@@ -159,6 +159,8 @@ def _guard_memory(conn: sqlite3.Connection, note: Note) -> None:
 
     A ``current`` memory refuses the edit. Any other state takes it, but its revision is
     bumped in the same write, so a reviewer who read the old text is refused as stale.
+    The bump is conditional on the memory still not being ``current`` and takes the write
+    lock before the note's own UPDATE, so an accept that lands after the read is caught.
 
     Queries ``memory`` directly because ``memory`` imports this module. Only called
     once a field would really change, and a store that predates the table has no
@@ -174,12 +176,19 @@ def _guard_memory(conn: sqlite3.Connection, note: Note) -> None:
     row = conn.execute("SELECT state FROM memory WHERE note_id = ?", (note.id,)).fetchone()
     if row is None:
         return
+    refusal = ValueError(
+        f"{note.slug} is a current {note.kind}; correct it with "
+        f"`oni memory replace {note.slug}` or propose a new one"
+    )
     if row["state"] == "current":
-        raise ValueError(
-            f"{note.slug} is a current {note.kind}; correct it with "
-            f"`oni memory replace {note.slug}` or propose a new one"
-        )
-    conn.execute("UPDATE memory SET revision = revision + 1 WHERE note_id = ?", (note.id,))
+        raise refusal
+    bumped = conn.execute(
+        "UPDATE memory SET revision = revision + 1 WHERE note_id = ? AND state != 'current'",
+        (note.id,),
+    )
+    if bumped.rowcount != 1:
+        conn.rollback()  # the no-op UPDATE opened a transaction and holds the write lock
+        raise refusal
 
 
 def update_note(

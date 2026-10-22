@@ -66,10 +66,10 @@ def test_unknown_state_rejected(conn: sqlite3.Connection) -> None:
 
 def test_chat_source_needs_session_and_no_source_id(conn: sqlite3.Connection) -> None:
     note = _world(conn)
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match=r"source_id IS NULL"):
         _insert(conn, note, "AUTH", source_id=_item_id(conn, "AUTH-2"))
     conn.rollback()
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(sqlite3.IntegrityError, match=r"session IS NOT NULL"):
         _insert(conn, note, "AUTH", session=None)
 
 
@@ -502,6 +502,26 @@ def test_stale_expected_revision_is_conflict(conn: sqlite3.Connection) -> None:
 
     after = memory.require(conn, proposed.slug)
     assert (after.state, after.revision) == ("proposed", 1)
+
+
+def test_move_guard_catches_a_row_that_changed_after_it_was_read(
+    conn: sqlite3.Connection,
+) -> None:
+    _world(conn)
+    proposed = _propose(conn)
+    snapshot = memory.require(conn, proposed.slug)
+    conn.execute("UPDATE memory SET revision = revision + 1")
+    conn.commit()
+
+    with pytest.raises(items.RevisionConflict, match="changed concurrently"):
+        with memory._immediate(conn):
+            memory._move(conn, snapshot, "reject", expected_revision=snapshot.revision,
+                         actor="human", ts=LATER)
+
+    after = memory.require(conn, proposed.slug)
+    assert (after.state, after.revision) == ("proposed", 2)
+    assert _state_events(conn, proposed.slug) == [(None, "proposed")]
+    assert not conn.in_transaction
 
 
 def test_unknown_slug_is_key_error(conn: sqlite3.Connection) -> None:
@@ -940,6 +960,51 @@ def test_import_notes_skips_untitled_notes(conn: sqlite3.Connection) -> None:
 
     assert (untitled.slug, "has no title") in result.skipped
     assert untitled.slug not in result.imported
+
+
+def test_import_notes_scopes_a_note_linked_to_one_story_both_ways(
+    conn: sqlite3.Connection,
+) -> None:
+    _world(conn)
+    note = _linked_note(conn, "Sessions rule", "decision", "AUTH-2")
+    links.create_link(conn, "AUTH-2", "relates_to", note.slug,
+                      src_type="item", dst_type="note", at=NOW)
+
+    result = memory.import_notes(conn)
+
+    assert result.imported == [note.slug]
+    assert memory.require(conn, note.slug).scope == "AUTH-2"
+
+
+def test_import_notes_makes_a_note_linked_to_the_project_and_a_story_project_wide(
+    conn: sqlite3.Connection,
+) -> None:
+    _world(conn)
+    note = _linked_note(conn, "Auth rule", "decision", "AUTH", "AUTH-2")
+
+    result = memory.import_notes(conn)
+
+    assert result.imported == [note.slug]
+    assert memory.require(conn, note.slug).scope is None
+
+
+def test_import_notes_skips_a_note_linked_only_to_goals_and_notes(
+    conn: sqlite3.Connection,
+) -> None:
+    _world(conn)
+    note = _linked_note(conn, "Floating rule", "lesson")
+    goal = docs.create_goal(conn, title="Ship v1", at=NOW)
+    other = docs.create_note(conn, title="Background", kind="reference", at=NOW)
+    links.create_link(conn, note.slug, "relates_to", goal.slug,
+                      src_type="note", dst_type="goal", at=NOW)
+    links.create_link(conn, note.slug, "relates_to", other.slug,
+                      src_type="note", dst_type="note", at=NOW)
+
+    result = memory.import_notes(conn)
+
+    assert result.imported == []
+    assert (note.slug, "not linked to a project") in result.skipped
+    assert memory.get(conn, note.slug) is None
 
 
 def test_import_notes_ignores_memory_notes_and_other_kinds(conn: sqlite3.Connection) -> None:

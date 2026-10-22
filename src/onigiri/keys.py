@@ -13,6 +13,8 @@ _KEY_RE = re.compile(r"^([A-Za-z0-9]+)(?:-(\d+))?$")
 # Tables that unique_slug may target. Table names cannot be parameterized in
 # SQL, so this allowlist is what keeps the f-string safe.
 _SLUG_TABLES = frozenset({"note", "goal"})
+#: Longest base slug for a new note or goal; existing slugs are immutable and keep theirs.
+_SLUG_MAX = 80
 
 
 def now() -> str:
@@ -29,11 +31,23 @@ def slugify(text: str) -> str:
     return slug or "untitled"
 
 
+def _cap_slug(slug: str) -> str:
+    """``slug`` cut to at most :data:`_SLUG_MAX` characters, at a word boundary if it has one."""
+    if len(slug) <= _SLUG_MAX:
+        return slug
+    head = slug[: _SLUG_MAX + 1]
+    # A slug has no leading or doubled hyphen, so cutting at a hyphen never leaves a trailing one.
+    return head.rsplit("-", 1)[0] if "-" in head else head[:_SLUG_MAX]
+
+
 def unique_slug(conn: sqlite3.Connection, table: str, text: str) -> str:
-    """Slug for ``text`` that no row in ``table`` already uses."""
+    """Slug for ``text`` that no row in ``table`` already uses.
+
+    The base slug is capped at :data:`_SLUG_MAX` characters before any ``-N`` suffix.
+    """
     if table not in _SLUG_TABLES:
         raise ValueError(f"unique_slug: unsupported table {table!r}")
-    base = slugify(text)
+    base = _cap_slug(slugify(text))
     candidate = base
     n = 1
     while conn.execute(f"SELECT 1 FROM {table} WHERE slug = ?", (candidate,)).fetchone():

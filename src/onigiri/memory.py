@@ -8,6 +8,8 @@ Staleness is never stored; :data:`STALE_SQL` computes it at read time.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from onigiri import docs, events, items, keys, links, query
@@ -149,6 +151,18 @@ def _source_id(
     return found.id
 
 
+@contextmanager
+def _immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """A ``BEGIN IMMEDIATE`` transaction: commit on success, roll back and re-raise on error."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
 @dataclass(frozen=True, slots=True)
 class _Checked:
     """What :func:`_validate` resolved, for :func:`_insert`. ``scope`` None is project-wide."""
@@ -193,7 +207,10 @@ def _validate(
             "(--session); without approval evidence, use `oni memory propose`"
         )
     scope_item = _scope_item(conn, project_item, scope)
-    source_id = None if chat else _source_id(conn, project, source_type, source or "", excerpt)
+    source_id = (
+        None if chat
+        else _source_id(conn, project_item.key, source_type, source or "", excerpt)
+    )
     return _Checked(project_item, scope_item, source_id)
 
 
@@ -255,8 +272,7 @@ def _create(
     Nothing is written on any failure. Callers that must share a transaction with
     other writes call the two halves themselves.
     """
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with _immediate(conn):
         checked = _validate(
             conn, project=project, kind=kind, title=title, scope=scope, capture=capture,
             source_type=source_type, source=source, session=session, excerpt=excerpt,
@@ -266,10 +282,6 @@ def _create(
             source_type=source_type, session=session, excerpt=excerpt, actor=actor,
             ts=at or keys.now(),
         )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     return require(conn, slug)
 
 
@@ -385,14 +397,9 @@ def _review(
     actor: str, at: str | None,
 ) -> Memory:
     """``accept`` and ``reject``: one :func:`_move` in one ``BEGIN IMMEDIATE``."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with _immediate(conn):
         _move(conn, require(conn, slug), verb, expected_revision=expected_revision,
               actor=actor, ts=at or keys.now())
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     return require(conn, slug)
 
 
@@ -453,8 +460,7 @@ def replace(
             :func:`record`), or the memory is not ``current``.
     """
     ts = at or keys.now()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with _immediate(conn):
         old = require(conn, slug)
         # Input errors outrank revision and state errors, as for `record`.
         checked = _validate(
@@ -470,10 +476,6 @@ def replace(
         )
         links.insert_link(conn, new_slug, "supersedes", slug,
                           src_type="note", dst_type="note", at=ts)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     return require(conn, new_slug)
 
 
@@ -536,8 +538,7 @@ def import_notes(
     ts = at or keys.now()
     imported: list[str] = []
     skipped: list[tuple[str, str]] = []
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    with _immediate(conn):
         candidates = conn.execute(
             "SELECT n.id, n.slug, n.title FROM note n"
             f" WHERE n.kind IN ({', '.join('?' * len(KINDS))})"
@@ -550,10 +551,6 @@ def import_notes(
                 imported.append(note["slug"])
             else:
                 skipped.append((note["slug"], reason))
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     return ImportResult(imported, skipped)
 
 

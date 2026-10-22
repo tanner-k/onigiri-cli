@@ -620,6 +620,21 @@ def test_dashboard_shows_pending_decisions(
     assert "Pending decisions: 1" in client.get("/").text
 
 
+def test_item_context_shows_pending_decisions_as_well_as_the_dashboard(
+    client: TestClient, store: sqlite3.Connection
+) -> None:
+    k = _tree(store)
+    made = memory.propose(store, project=k["p"], kind="decision", title="Keep logins short",
+                          source_type="item", source=k["s"], excerpt="Login", at=NOW)
+
+    item_page = client.get(f"/item/{k['p']}").text
+    dashboard = client.get("/").text
+
+    assert "Pending decisions (1)" in item_page
+    assert f'<a href="/notes/{made.slug}">Keep logins short</a>' in item_page
+    assert "Pending decisions: 1" in dashboard
+
+
 def test_the_summary_shows_project_rollup_counts_by_status(
     client: TestClient, store: sqlite3.Connection
 ) -> None:

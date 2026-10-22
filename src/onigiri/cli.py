@@ -15,6 +15,7 @@ import pathlib
 import shlex
 import sqlite3
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from onigiri import (
@@ -45,34 +46,19 @@ class _Parser(argparse.ArgumentParser):
         super().error(message)
 
 
-def _note_limit(value: str) -> int:
-    try:
-        limit = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("note limit must be an integer from 1 to 200") from exc
-    if not 1 <= limit <= 200:
-        raise argparse.ArgumentTypeError("note limit must be an integer from 1 to 200")
-    return limit
+def _bounded_int(low: int, high: int, message: str) -> Callable[[str], int]:
+    """An argparse ``type``: an integer in ``low``..``high``, else an error saying ``message``."""
 
+    def parse(value: str) -> int:
+        try:
+            number = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(message) from exc
+        if not low <= number <= high:
+            raise argparse.ArgumentTypeError(message)
+        return number
 
-def _context_limit(value: str) -> int:
-    try:
-        limit = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("context limit must be an integer from 1 to 200") from exc
-    if not 1 <= limit <= 200:
-        raise argparse.ArgumentTypeError("context limit must be an integer from 1 to 200")
-    return limit
-
-
-def _list_limit(value: str) -> int:
-    try:
-        limit = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 200") from exc
-    if not 1 <= limit <= 200:
-        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 200")
-    return limit
+    return parse
 
 
 def _kinds(value: str) -> tuple[str, ...]:
@@ -83,16 +69,6 @@ def _kinds(value: str) -> tuple[str, ...]:
                 f"unknown kind {kind!r}; expected one of {', '.join(items.KINDS)}"
             )
     return kinds
-
-
-def _recall_limit(value: str) -> int:
-    try:
-        limit = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 50") from exc
-    if not 1 <= limit <= 50:
-        raise argparse.ArgumentTypeError("limit must be an integer from 1 to 50")
-    return limit
 
 
 def _positive_int(value: str) -> int:
@@ -177,7 +153,8 @@ def _context_memory(m: memory.Memory) -> dict[str, object]:
         "capture": m.capture,
         "source_type": m.source_type,
         "source": m.source,
-        "session": m.session,
+        "session": None if m.session is None else m.session[:_CONTEXT_TITLE_LIMIT],
+        "session_truncated": len(m.session or "") > _CONTEXT_TITLE_LIMIT,
         "created_by": m.created_by,
         "reviewed_by": m.reviewed_by,
         "reviewed_at": m.reviewed_at,
@@ -239,8 +216,12 @@ def _context_source_evidence(task: Item, assessment: items.EvidenceAssessment) -
     return result
 
 
-def _exception_row(row: dict[str, object]) -> dict[str, object]:
-    """Keep follow-up rows compact while retaining an explicit full-read path."""
+def _exception_row(row: dict[str, object], *, is_memory: bool = False) -> dict[str, object]:
+    """Keep follow-up rows compact while retaining an explicit full-read path.
+
+    A pending-memory row also names where its revision lives (``memory_full_read``), since
+    that is what ``oni memory accept`` needs.
+    """
     result = dict(row)
     title = result.get("title")
     if isinstance(title, str):
@@ -270,6 +251,8 @@ def _exception_row(row: dict[str, object]) -> dict[str, object]:
         slug = note.get("slug")
         if isinstance(slug, str):
             note["full_read"] = f"oni note show {slug} --json"
+            if is_memory:
+                result["memory_full_read"] = f"oni memory show {slug} --json"
         result["note"] = note
     return result
 
@@ -290,7 +273,11 @@ def _exception_payload(
             - datetime.timedelta(days=stale_after_days)
         ).strftime("%Y-%m-%dT%H:%M:%S"),
         "exceptions": {
-            name: {"items": [_exception_row(row) for row in page["items"]], "truncated": page["truncated"]}
+            name: {
+                "items": [_exception_row(row, is_memory=name == "pending_memories")
+                          for row in page["items"]],
+                "truncated": page["truncated"],
+            }
             for name, page in report.items()
         },
     }
@@ -385,8 +372,7 @@ def _memory_text(m: memory.Memory) -> str:
         _memory_line(m),
         f"kind: {m.kind}",
         f"project: {m.project}",
-        f"applies to: {m.scope or 'project-wide'}",
-        f"source: {source}{' (stale)' if m.stale else ''}",
+        f"source: {source}",
         f'excerpt: "{m.excerpt}"',
         f"recorded {m.created_at} by {m.created_by}",
     ]
@@ -527,9 +513,10 @@ def _build_parser() -> argparse.ArgumentParser:
     nxt.add_argument("--kind", choices=items.KINDS)
     nxt.add_argument("--under")
 
+    context_limit = _bounded_int(1, 200, "context limit must be an integer from 1 to 200")
     exceptions = sub.add_parser("exceptions", parents=[common], help="bounded scoped workflow exceptions")
     exceptions.add_argument("key")
-    exceptions.add_argument("--limit", type=_context_limit, default=20,
+    exceptions.add_argument("--limit", type=context_limit, default=20,
                             help="per-exception rows (1-200; default: 20)")
     exceptions.add_argument("--stale-after-days", type=_positive_int, default=7,
                             help="working/waiting activity age threshold (default: 7)")
@@ -539,7 +526,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     context = sub.add_parser("context", parents=[common], help="bounded task handoff packet")
     context.add_argument("key")
-    context.add_argument("--limit", type=_context_limit, default=10,
+    context.add_argument("--limit", type=context_limit, default=10,
                          help="per-list rows (1-200; default: 10)")
 
     history = sub.add_parser("history", parents=[common], help="complete item event history")
@@ -607,7 +594,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--project", help="project key to recall within (required without --expand)")
     rc.add_argument("--expand", metavar="KEY",
                     help="list the records one hop from this epic, story, or note")
-    rc.add_argument("--limit", type=_recall_limit, default=recall.HIT_LIMIT,
+    rc.add_argument("--limit", default=recall.HIT_LIMIT,
+                    type=_bounded_int(1, 50, "limit must be an integer from 1 to 50"),
                     help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
 
     mem = sub.add_parser("memory", parents=[common], help="decision memory").add_subparsers(
@@ -638,7 +626,8 @@ def _build_parser() -> argparse.ArgumentParser:
     mls.add_argument("--project", help="project key; default: every project")
     mls.add_argument("--state", choices=memory.LIST_FILTERS,
                      help="live = current and not stale; pending = proposed or stale")
-    mls.add_argument("--limit", type=_list_limit, default=50,
+    mls.add_argument("--limit", default=50,
+                     type=_bounded_int(1, 200, "limit must be an integer from 1 to 200"),
                      help="most memories to return (1-200; default: 50)")
     for verb, summary in (("accept", "accept a proposed memory"),
                           ("reject", "reject a proposed or current memory"),
@@ -662,7 +651,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ns = note.add_parser("show", parents=[common], help="one note by slug")
     ns.add_argument("slug")
     nl = note.add_parser("ls", parents=[common], help="recent note metadata")
-    nl.add_argument("--limit", type=_note_limit, default=20,
+    nl.add_argument("--limit", default=20,
+                    type=_bounded_int(1, 200, "note limit must be an integer from 1 to 200"),
                     help="number of notes to return (1-200; default: 20)")
 
     goal = sub.add_parser("goal", parents=[common], help="goals").add_subparsers(
