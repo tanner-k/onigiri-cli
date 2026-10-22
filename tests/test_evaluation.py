@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from eval_helpers import freeze, oni, seed
 
 from onigiri import cli, config, db, evaluation, evaluation_report, items, recall
 from onigiri.evaluation import (
@@ -80,8 +81,18 @@ def test_load_questions_parses_all_fields(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        (None, "PATH: No such file or directory"),
         ("# nothing here\n", "PATH: no \\[\\[question\\]\\] tables"),
+        ("[question]\n" + VALID, "PATH: no \\[\\[question\\]\\] tables"),  # one table, not a list
+        ("question = []\n", "PATH: no \\[\\[question\\]\\] tables"),
+        ('question = [{ id = "q1" }, 5]\n', "PATH: no \\[\\[question\\]\\] tables"),
+        (
+            _table(id="id = 5"),
+            "question '\\?': id must be a non-blank string",
+        ),
+        (
+            _table(text=None) + 'expected = ["AUTH-1"]\n',  # two problems: the unknown key is first
+            "question 'q1': unknown key 'expected'",
+        ),
         (
             _table(id=None),
             "question '\\?': id must be a non-blank string",
@@ -142,16 +153,28 @@ def test_load_questions_parses_all_fields(tmp_path: Path) -> None:
     ],
 )
 def test_load_questions_rejects_each_problem(
-    tmp_path: Path, body: str | None, message: str
+    tmp_path: Path, body: str, message: str
 ) -> None:
-    path = tmp_path / "questions.toml" if body is None else _write(tmp_path, body)
+    path = _write(tmp_path, body)
     with pytest.raises(ValueError, match=message.replace("PATH", re.escape(str(path)))):
         load_questions(path)
 
 
-def test_load_questions_rejects_a_directory(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=re.escape(f"{tmp_path}: Is a directory")):
+def test_load_questions_names_a_missing_file(tmp_path: Path) -> None:
+    missing = tmp_path / "none.toml"
+    with pytest.raises(ValueError) as caught:
+        load_questions(missing)
+    assert str(caught.value).startswith(f"{missing}: ")
+    assert isinstance(caught.value.__cause__, FileNotFoundError)
+
+
+def test_load_questions_names_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as caught:
         load_questions(tmp_path)
+    assert str(caught.value).startswith(f"{tmp_path}: ")
+    # Which OSError a directory raises depends on the platform.
+    assert isinstance(caught.value.__cause__,
+                      (FileNotFoundError, IsADirectoryError, PermissionError))
 
 
 @pytest.mark.parametrize(
@@ -175,39 +198,6 @@ def test_example_file_loads() -> None:
     questions = load_questions(EXAMPLE)
     assert len(questions) == 2
     assert {q.project for q in questions} == {"AUTH"}
-
-
-def _oni(*argv: str) -> None:
-    assert cli.main(list(argv)) == 0, argv
-
-
-def _seed() -> None:
-    """AUTH (epic, story, task, a linked note, a decision), BILL, and an empty project."""
-    _oni("add", "--kind", "project", "--title", "Auth", "--slug", "AUTH")
-    _oni("add", "--kind", "project", "--title", "Billing", "--slug", "BILL")
-    _oni("add", "--kind", "project", "--title", "Empty", "--slug", "EMPTY")
-    _oni("add", "--kind", "epic", "--title", "v1", "--parent", "AUTH")
-    _oni("add", "--kind", "story", "--title", "session expiry", "--parent", "AUTH-1")
-    _oni("add", "--kind", "task", "--title", "wire expiry", "--parent", "AUTH-2")
-    _oni("add", "--kind", "epic", "--title", "launch", "--parent", "BILL")
-    _oni("add", "--kind", "story", "--title", "session billing", "--parent", "BILL-1")
-    _oni("note", "new", "--title", "Rotation notes", "--body", "rotate tokens")
-    _oni("link", "rotation-notes", "documents", "AUTH-2")
-    _oni("memory", "record", "--project", "AUTH", "--kind", "decision",
-         "--title", "Rotate refresh tokens", "--excerpt", "ship it", "--session", "S1")
-
-
-def _freeze(tmp_path: Path) -> Path:
-    snap = tmp_path / "snap.db"
-    _oni("backup", str(snap))
-    return snap
-
-
-@pytest.fixture
-def snapshot(tmp_path: Path) -> Path:
-    """A frozen small store, taken with ``oni backup``."""
-    _seed()
-    return _freeze(tmp_path)
 
 
 def _answer(snap: Path, method: str, question: Question) -> Answer:
@@ -262,10 +252,10 @@ def test_d_includes_every_project_item_and_note(snapshot: Path) -> None:
 
 
 def test_d_includes_full_note_bodies(tmp_path: Path) -> None:
-    _seed()
-    _oni("note", "new", "--title", "Long", "--body", "x" * 20_000)
-    _oni("link", "long", "documents", "AUTH-2")
-    got = _answer(_freeze(tmp_path), "D", SESSION)
+    seed()
+    oni("note", "new", "--title", "Long", "--body", "x" * 20_000)
+    oni("link", "long", "documents", "AUTH-2")
+    got = _answer(freeze(tmp_path), "D", SESSION)
     assert Row("long", "note") in got.rows
     assert got.chars > 20_000
 
@@ -320,25 +310,83 @@ def test_recall_stops_expanding_once_both_labels_are_present(snapshot: Path) -> 
 
 
 def test_recall_spends_the_whole_budget_hunting_a_missing_latest(tmp_path: Path) -> None:
-    _seed()
+    seed()
     for n in range(6):
-        _oni("add", "--kind", "story", "--title", f"session extra {n}", "--parent", "AUTH-1")
+        oni("add", "--kind", "story", "--title", f"session extra {n}", "--parent", "AUTH-1")
     q = Question(id="q1", project="AUTH", text="session", expect=("AUTH-2",), latest="NOPE-1")
-    got = _answer(_freeze(tmp_path), "recall", q)
+    got = _answer(freeze(tmp_path), "recall", q)
     assert got.expansions == 0
     assert len([argv for argv in got.commands if "--expand" in argv]) == 5
 
 
 def test_recall_caps_expansions_at_five_and_reports_a_miss(tmp_path: Path) -> None:
-    _seed()
+    seed()
     for n in range(6):
-        _oni("add", "--kind", "story", "--title", f"session extra {n}", "--parent", "AUTH-1")
+        oni("add", "--kind", "story", "--title", f"session extra {n}", "--parent", "AUTH-1")
     miss = Question(id="q1", project="AUTH", text="session", expect=("NOPE-1",))
-    got = _answer(_freeze(tmp_path), "recall", miss)
+    got = _answer(freeze(tmp_path), "recall", miss)
     expands = [argv for argv in got.commands if "--expand" in argv]
     assert len(expands) == 5
     assert got.expansions is None
     assert got.first_pass < len(got.rows)
+
+
+def test_d_lists_notes_newest_first(tmp_path: Path) -> None:
+    seed()
+    with closing(db.connect(config.db_path())) as conn:
+        for slug, at in (("rotate-refresh-tokens", "2026-01-01T00:00:00"),
+                         ("rotation-notes", "2026-02-01T00:00:00")):
+            conn.execute("UPDATE note SET updated_at = ? WHERE slug = ?", (at, slug))
+        conn.commit()
+    got = _answer(freeze(tmp_path), "D", SESSION)
+    # Newest first, not slug order (which would put rotate-refresh-tokens first).
+    assert [row.ident for row in got.rows[4:]] == ["rotation-notes", "rotate-refresh-tokens"]
+
+
+@pytest.mark.parametrize(
+    ("extra_stories", "expanded"),
+    [
+        (6, ["AUTH-2", "AUTH-4", "AUTH-5", "AUTH-6", "AUTH-7"]),  # the first five stories
+        (2, ["AUTH-2", "AUTH-4", "AUTH-5", "AUTH-1", "rotate-refresh-tokens"]),  # story, epic, note
+    ],
+)
+def test_recall_expands_the_first_five_epic_story_and_note_rows_in_order(
+    tmp_path: Path, extra_stories: int, expanded: list[str]
+) -> None:
+    seed()
+    for n in range(extra_stories):
+        oni("add", "--kind", "story", "--title", f"session extra {n}", "--parent", "AUTH-1")
+    miss = Question(id="q1", project="AUTH", text="session", expect=("NOPE-1",))
+    got = _answer(freeze(tmp_path), "recall", miss)
+    assert [argv for argv in got.commands if "--expand" in argv] == [
+        ("recall", "--expand", ident, "--json") for ident in expanded
+    ]
+
+
+def test_a_includes_the_contexts_handoff_evidence_and_blocker_rows(tmp_path: Path) -> None:
+    seed()
+    oni("note", "new", "--title", "Handoff", "--kind", "handoff", "--body", "next steps")
+    oni("link", "handoff", "documents", "AUTH-3")
+    oni("note", "new", "--title", "Proof", "--kind", "evidence", "--body", "ran it")
+    oni("link", "proof", "documents", "AUTH-3")
+    oni("add", "--kind", "task", "--title", "unblock billing", "--parent", "BILL-2")
+    oni("link", "BILL-3", "blocks", "AUTH-3")
+    # A done blocker no longer blocks `next`, but `context` still lists it.
+    oni("set", "BILL-3", "--status", "done", "--expected-revision", "1",
+        "--force", "--reason", "fixture")
+    got = _answer(freeze(tmp_path), "A", SESSION)
+    assert got.commands[-1] == ("context", "AUTH-3", "--json")
+    assert got.rows == (
+        Row("AUTH-2", "story"),
+        Row("BILL-2", "story"),
+        Row("AUTH-3", "task"),
+        Row("AUTH", "project"),
+        Row("AUTH-1", "epic"),
+        Row("handoff", "note"),
+        Row("rotate-refresh-tokens", "note"),
+        Row("proof", "note"),
+        Row("BILL-3", "task"),
+    )
 
 
 def test_chars_sum_every_commands_stdout(snapshot: Path) -> None:
@@ -419,6 +467,17 @@ def test_snapshot_home_rejects_a_missing_snapshot(tmp_path: Path) -> None:
     assert os.environ.get("ONIGIRI_HOME") == before
 
 
+def test_a_snapshot_that_is_not_a_database_is_named(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.db"
+    bad.write_text("not a database", encoding="utf-8")
+    before = os.environ.get("ONIGIRI_HOME")
+    with pytest.raises(ValueError, match=re.escape(f"snapshot {bad}: ")), snapshot_home(bad):
+        pass
+    assert os.environ.get("ONIGIRI_HOME") == before
+    with pytest.raises(ValueError, match=re.escape(f"snapshot {bad}: ")):
+        run(bad, [FOUND])
+
+
 def test_methods_answer_on_empty_project(snapshot: Path) -> None:
     empty = Question(id="q1", project="EMPTY", text="session", expect=("AUTH-2",))
     a = _answer(snapshot, "A", empty)
@@ -484,7 +543,8 @@ def test_score_metrics(store: sqlite3.Connection) -> None:
                         chars=321, expansions=2)
     assert score(store, q, ranked_fifth) == Score(
         question="q1", method="A", hit_at_5=True, found=True, rank=5, latest=True,
-        decision_current=None, unrelated_rate=2 / 6, chars=321, expansions=2,
+        decision_current=None, decision_returned=None, unrelated_rate=2 / 6, chars=321,
+        expansions=2,
         top=("AUTH", "BILL", "AUTH-1", "BILL-1", "rotation-notes"), withdrawn=(),
     )
 
@@ -515,37 +575,41 @@ def test_score_hit_and_rank_ignore_rows_added_by_expansion(
 
 
 def test_score_decision_currency(store: sqlite3.Connection) -> None:
-    _oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
+    oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
          "--title", "Rotate every 7 days", "--excerpt", "7 days", "--session", "S2")
     q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",),
                  decision="rotate-every-7-days")
     new, old = ("rotate-every-7-days", "note"), ("rotate-refresh-tokens", "note")
     assert score(store, q, _ans(new)).decision_current is True
+    assert score(store, q, _ans(new)).decision_returned is True
     assert score(store, q, _ans(new, old)).decision_current is False  # superseded came back
+    assert score(store, q, _ans(new, old)).decision_returned is True
     assert score(store, q, _ans(("AUTH-2", "story"))).decision_current is False  # absent
     assert score(store, q, _ans(new, ("rotation-notes", "note"))).decision_current is True
     assert score(store, q, _ans(new, ("AUTH-2", "story"))).decision_current is True
 
-    _oni("memory", "reject", "rotate-every-7-days", "--expected-revision", "1")
+    oni("memory", "reject", "rotate-every-7-days", "--expected-revision", "1")
     assert score(store, q, _ans(new)).decision_current is False  # now rejected itself
 
 
 def test_score_records_the_withdrawn_memories_it_found(store: sqlite3.Connection) -> None:
-    _oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
+    oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
          "--title", "Rotate every 7 days", "--excerpt", "7 days", "--session", "S2")
     q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",),
                  decision="rotate-every-7-days")
     got = score(store, q, _ans(("AUTH-2", "story"), ("rotate-refresh-tokens", "note")))
     assert got.withdrawn == ("rotate-refresh-tokens",) and got.decision_current is False
+    assert got.decision_returned is False  # both causes: the decision is missing too
     assert score(store, q, _ans(("AUTH-2", "story"))).withdrawn == ()
+    assert score(store, FOUND, _ans(("AUTH-2", "story"))).decision_returned is None
 
 
 def test_decision_currency_ignores_a_withdrawn_memory_of_another_project(
     store: sqlite3.Connection,
 ) -> None:
-    _oni("memory", "record", "--project", "BILL", "--kind", "decision",
+    oni("memory", "record", "--project", "BILL", "--kind", "decision",
          "--title", "Invoice monthly", "--excerpt", "monthly", "--session", "S3")
-    _oni("memory", "reject", "invoice-monthly", "--expected-revision", "1")
+    oni("memory", "reject", "invoice-monthly", "--expected-revision", "1")
     q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",),
                  decision="rotate-refresh-tokens")
     rows = (("rotate-refresh-tokens", "note"), ("invoice-monthly", "note"))
@@ -555,8 +619,8 @@ def test_decision_currency_ignores_a_withdrawn_memory_of_another_project(
 
 
 def test_score_unrelated_rate_excludes_goals(store: sqlite3.Connection) -> None:
-    _oni("note", "new", "--title", "Billing notes")
-    _oni("link", "billing-notes", "documents", "BILL-2")
+    oni("note", "new", "--title", "Billing notes")
+    oni("link", "billing-notes", "documents", "BILL-2")
     q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",))
     rows = (("AUTH-2", "story"), ("AUTH-3", "task"), ("BILL-1", "epic"), ("BILL-2", "story"))
     assert score(store, q, _ans(*rows)).unrelated_rate == 0.5
@@ -594,10 +658,10 @@ def test_decision_label_must_be_a_memory(store: sqlite3.Connection, ident: str) 
 
 
 def test_labels_must_belong_to_the_questions_project(store: sqlite3.Connection) -> None:
-    _oni("note", "new", "--title", "Billing notes")
-    _oni("link", "billing-notes", "documents", "BILL-2")
-    _oni("note", "new", "--title", "Loose note")
-    _oni("memory", "record", "--project", "BILL", "--kind", "decision",
+    oni("note", "new", "--title", "Billing notes")
+    oni("link", "billing-notes", "documents", "BILL-2")
+    oni("note", "new", "--title", "Loose note")
+    oni("memory", "record", "--project", "BILL", "--kind", "decision",
          "--title", "Invoice monthly", "--excerpt", "monthly", "--session", "S3")
     base = {"id": "q1", "project": "AUTH", "text": "t", "expect": ("AUTH-2",)}
     for override, ident in (
@@ -617,10 +681,10 @@ def test_labels_must_belong_to_the_questions_project(store: sqlite3.Connection) 
 
 def test_decision_label_must_be_current(store: sqlite3.Connection) -> None:
     base = {"id": "q1", "project": "AUTH", "text": "t", "expect": ("AUTH-2",)}
-    _oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
+    oni("memory", "replace", "rotate-refresh-tokens", "--expected-revision", "1",
          "--title", "Rotate every 7 days", "--excerpt", "7 days", "--session", "S2")
     check_labels(store, [Question(**base, decision="rotate-every-7-days")])
-    _oni("memory", "reject", "rotate-every-7-days", "--expected-revision", "1")
+    oni("memory", "reject", "rotate-every-7-days", "--expected-revision", "1")
     for slug in ("rotate-refresh-tokens", "rotate-every-7-days"):  # superseded, rejected
         with pytest.raises(ValueError, match=re.escape(
             f"question 'q1': {slug!r} is not a current decision"
@@ -775,13 +839,24 @@ def test_report_flags_a_stale_latest_and_decision() -> None:
 
 def test_report_names_the_withdrawn_decisions_that_came_back() -> None:
     q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",), decision="use-jwt")
-    scores = (_score("D", "q1", True, decision_current=False,
+    scores = (_score("D", "q1", True, decision_current=False, decision_returned=True,
                      withdrawn=("old-a", "old-b")),)
     misses = render_report(Run("s.db", 1, scores, AT, (q,), "q.toml", "0" * 64)
                            ).split("## Misses")[1]
     assert "withdrawn decision returned: old-a, old-b" in misses
     assert "not returned" not in misses
     assert "source:" not in misses  # only when the question has one
+
+
+def test_report_gives_both_causes_when_the_decision_is_missing_and_a_withdrawn_one_came_back(
+) -> None:
+    q = Question(id="q1", project="AUTH", text="t", expect=("AUTH-2",), decision="use-jwt")
+    scores = (_score("D", "q1", True, decision_current=False, decision_returned=False,
+                     withdrawn=("old-a",)),)
+    misses = render_report(Run("s.db", 1, scores, AT, (q,), "q.toml", "0" * 64)
+                           ).split("## Misses")[1]
+    assert ("cause: decision use-jwt not returned; withdrawn decision returned: old-a"
+            in misses)
 
 
 def test_report_says_a_recall_miss_was_found_only_by_expansion() -> None:
@@ -794,8 +869,8 @@ def test_report_says_a_recall_miss_was_found_only_by_expansion() -> None:
 
 def _score(method: str, question: str, hit: bool, **over: object) -> Score:
     fields = dict(found=hit, rank=1 if hit else None, latest=None, decision_current=None,
-                  unrelated_rate=0.0, chars=100, expansions=None, top=("AUTH-2",),
-                  withdrawn=())
+                  decision_returned=None, unrelated_rate=0.0, chars=100, expansions=None,
+                  top=("AUTH-2",), withdrawn=())
     return Score(question, method, hit, **{**fields, **over})  # type: ignore[arg-type]
 
 
@@ -831,6 +906,21 @@ def test_report_per_question_table_marks_hits_and_misses() -> None:
     assert "| q1 | A | ✓ | ✓ | 1234 | `AUTH-2`, `AUTH-3` |" in table
     assert "| q1 | D | ✗ | ✗ | 100 | – |" in table
     assert "| q1 | recall | ✗ | ✓ | 100 | – |" in table
+
+
+def test_report_escapes_pipes_in_table_cells() -> None:
+    labels = (Question(id="a|b", project="AUTH", text="what | why", expect=("AUTH-2",)),)
+    scores = (_score("A", "a|b", True, top=("x|y", "AUTH-2")),)
+    table = render_report(_run(*scores, labels=labels)).split("## Questions")[1]
+    (row,) = (line for line in table.splitlines() if line.startswith("| a"))
+    assert row == "| a\\|b | A | ✓ | ✓ | 100 | `x\\|y`, `AUTH-2` |"
+    assert len(re.split(r"(?<!\\)\|", row)) == 8  # six cells, however many pipes they hold
+
+
+def test_report_says_when_no_questions_file_was_given(snapshot: Path) -> None:
+    header = render_report(run(snapshot, [FOUND], at=AT)).split("## Summary")[0]
+    assert "- Questions file: (not given)" in header
+    assert "``" not in header
 
 
 def test_write_report_names_the_file_by_run_date_and_refuses_overwrite(
@@ -884,6 +974,12 @@ def test_candidates_group_and_order(conn: sqlite3.Connection) -> None:
         Candidate("AUTH", "session expiry", 3, "2026-10-21T04:00:00", ("AUTH-4",)),
         Candidate("AUTH", "billing", 1, "2026-10-21T02:00:00", ("BILL-1",)),
     ]
+
+
+def test_candidates_skip_a_query_of_only_tabs_and_newlines(conn: sqlite3.Connection) -> None:
+    _log(conn, "\t\n ", at="2026-10-21T01:00:00")  # SQL trim() only strips spaces
+    _log(conn, "tokens\texpiry", at="2026-10-21T02:00:00")
+    assert [c.query for c in candidates(conn)] == ["tokens expiry"]
 
 
 def test_candidates_keep_case_and_split_by_project(conn: sqlite3.Connection) -> None:

@@ -220,9 +220,9 @@ from and is shown beside a miss.
 `eval candidates` lists the queries logged by `oni recall` calls, from humans and
 agents alike, grouped by project and query (whitespace collapsed, case kept),
 most asked first, each with what its latest call returned (`--project`,
-`--limit` 1–200). It reads the live store and writes nothing, and a missing
-store or empty log prints `No logged recall queries.` Use it to start from real
-questions.
+`--limit` 1–200). It reads the live store and never modifies the store, and a
+missing store or empty log prints `No logged recall queries.` Use it to start
+from real questions.
 
 `eval run` answers every question three ways on a throwaway copy of the
 snapshot, which is never written: A (`search`, then `next` and `context`), D

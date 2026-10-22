@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 
 import pytest
-from test_evaluation import _oni, _seed, snapshot
+from eval_helpers import oni, seed
 
-from onigiri import cli, config, db, evaluation, keys
+from onigiri import cli, config, db, evaluation, keys, recall
 
 QUESTIONS = (
     '[[question]]\nid = "q1"\nproject = "AUTH"\ntext = "session expiry"\n'
@@ -153,11 +153,11 @@ def test_eval_run_never_creates_or_opens_the_real_store(
 
 
 def test_eval_candidates_human_and_json(capsys: pytest.CaptureFixture[str]) -> None:
-    _seed()
+    seed()
     for _ in range(2):
-        _oni("recall", "session expiry", "--project", "AUTH")
-    _oni("recall", "rotate", "--project", "AUTH", "--json")
-    _oni("recall", "--expand", "AUTH-2")
+        oni("recall", "session expiry", "--project", "AUTH")
+    oni("recall", "rotate", "--project", "AUTH", "--json")
+    oni("recall", "--expand", "AUTH-2")
     capsys.readouterr()
     assert cli.main(["eval", "candidates"]) == 0
     lines = capsys.readouterr().out.splitlines()
@@ -170,8 +170,24 @@ def test_eval_candidates_human_and_json(capsys: pytest.CaptureFixture[str]) -> N
     assert first["calls"] == 2 and isinstance(first["returned"], list)
 
 
+def test_eval_candidates_lists_only_the_first_five_returned(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seed()
+    conn = db.connect(config.home() / "onigiri.db")
+    try:
+        recall.log_call(conn, mode="recall", actor="human", project="AUTH", anchor=None,
+                        query="many", returned=[f"AUTH-{n}" for n in range(1, 8)], chars=1)
+    finally:
+        conn.close()
+    capsys.readouterr()
+    assert cli.main(["eval", "candidates"]) == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.endswith("many  → AUTH-1, AUTH-2, AUTH-3, AUTH-4, AUTH-5")
+
+
 def test_eval_candidates_empty(capsys: pytest.CaptureFixture[str]) -> None:
-    _seed()
+    seed()
     capsys.readouterr()
     assert cli.main(["eval", "candidates"]) == 0
     assert capsys.readouterr().out == "No logged recall queries.\n"
@@ -192,7 +208,7 @@ def test_eval_candidates_never_creates_or_migrates_the_store(
 def test_eval_candidates_on_a_store_without_recall_log(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _seed()
+    seed()
     path = config.home() / "onigiri.db"
     conn = db.connect(path)
     conn.execute("DROP TABLE recall_log")
@@ -208,7 +224,7 @@ def test_eval_candidates_on_a_store_without_recall_log(
 def test_eval_candidates_reports_an_unreadable_store_as_exit_2(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _seed()
+    seed()
     path = config.home() / "onigiri.db"
     path.chmod(0)
     try:
@@ -224,7 +240,7 @@ def test_eval_candidates_reports_an_unreadable_store_as_exit_2(
 def test_eval_candidates_unknown_project_and_bad_limit(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _seed()
+    seed()
     capsys.readouterr()
     assert cli.main(["eval", "candidates", "--project", "NOPE", "--json"]) == 2
     assert json.loads(capsys.readouterr().out) == {"error": "no project 'NOPE'"}

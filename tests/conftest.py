@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from eval_helpers import freeze, seed
 
 from onigiri import db
 
@@ -23,3 +24,10 @@ def conn(tmp_path) -> Iterator[sqlite3.Connection]:
     db.init_schema(c)
     yield c
     c.close()
+
+
+@pytest.fixture
+def snapshot(tmp_path: Path) -> Path:
+    """A frozen small store, taken with ``oni backup``."""
+    seed()
+    return freeze(tmp_path)

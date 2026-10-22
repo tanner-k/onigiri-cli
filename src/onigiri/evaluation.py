@@ -8,12 +8,12 @@ commands against a throwaway copy of a frozen snapshot store: baseline ``A``
 (search, then ``next`` and ``context``), baseline ``D`` (the whole project tree
 and its notes) and ``recall``. Each answer is scored on the candidate metrics and
 the scores are written up as a Markdown report that lists every miss. Questions
-worth asking can be suggested from what agents logged when they ran ``oni recall``.
+worth asking can be suggested from the calls logged by ``oni recall``, whether a
+human or an agent made them.
 """
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import hashlib
 import io
@@ -24,12 +24,12 @@ import tempfile
 import tomllib
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from onigiri import cli, config, db, docs, items, keys, memory, query, recall
+from onigiri import cli, config, db, docs, items, keys, memory, query
 
 # The report lives in its own module; callers keep importing it from here.
 from onigiri.evaluation_report import render_report, report_path, write_report  # noqa: F401
@@ -196,7 +196,8 @@ def snapshot_home(snapshot: Path) -> Iterator[Path]:
 
     The copy is made with ``db.backup`` (the snapshot is opened read-only) and
     deleted on exit, so nothing a run writes, such as the recall log, reaches
-    the snapshot.
+    the snapshot. Copying a WAL-mode snapshot may leave empty ``-wal``/``-shm``
+    files beside it; the main file is never changed.
 
     Args:
         snapshot: A store file made with ``oni backup``.
@@ -211,7 +212,10 @@ def snapshot_home(snapshot: Path) -> Iterator[Path]:
     previous = os.environ.get("ONIGIRI_HOME")
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
-        db.backup(snapshot, home / "onigiri.db")
+        try:
+            db.backup(snapshot, home / "onigiri.db")
+        except ValueError as exc:
+            raise ValueError(f"snapshot {snapshot}: {exc}") from exc
         os.environ["ONIGIRI_HOME"] = tmp
         try:
             yield home
@@ -225,7 +229,7 @@ def snapshot_home(snapshot: Path) -> Iterator[Path]:
 def run_cli(argv: list[str]) -> tuple[int, str]:
     """Run ``oni`` in-process; return its exit code and stdout. stderr is dropped."""
     out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
         code = cli.main(argv)
     return code, out.getvalue()
 
@@ -238,6 +242,10 @@ class _Trace:
     question: str
     commands: list[tuple[str, ...]] = field(default_factory=list)
     chars: int = 0
+
+    def add_chars(self, count: int) -> None:
+        """Count output that did not come from a command, such as a library read."""
+        self.chars += count
 
     def run(self, argv: list[str], *, ok: tuple[int, ...] = (0,)) -> Any:
         """Run one ``oni`` command and return its parsed JSON.
@@ -271,7 +279,7 @@ def _failure(out: str) -> str:
 
 
 def _row(conn: sqlite3.Connection, ident: str, kind: str) -> Row:
-    """A row for ``ident``; the kind ``"item"`` (a key, or a search hit) is looked up."""
+    """A row for ``ident``; the kind ``"item"`` (a search hit, or a blocker) is looked up."""
     if kind == "item":
         kind = conn.execute("SELECT kind FROM item WHERE key = ?", (ident,)).fetchone()[0]
     return Row(ident, kind)
@@ -284,21 +292,21 @@ def _method_a(conn: sqlite3.Connection, trace: _Trace, q: Question) -> list[Row]
     item = trace.run(["next", "--under", q.project, "--json"], ok=(0, 1))
     if item is None:
         return rows
-    rows.append(_row(conn, item["key"], "item"))
+    rows.append(Row(item["key"], item["kind"]))
     packet = trace.run(["context", item["key"], "--json"])
     refs = packet["references"]
-    keys = [packet["task"]["key"], *(i["key"] for i in packet["ancestors"]["items"])]
+    chain = [packet["task"], *packet["ancestors"]["items"]]
     slugs = [
         *([refs["handoff"]["slug"]] if refs["handoff"] else []),
         *(i["slug"] for i in refs["decisions"]["items"]),
         *(i["slug"] for i in refs["evidence"]["items"]),
     ]
-    blockers = [i["key"] for i in packet["incoming_blockers"]["items"]]
     return [
         *rows,
-        *(_row(conn, k, "item") for k in keys),
+        *(Row(i["key"], i["kind"]) for i in chain),
         *(Row(s, "note") for s in slugs),
-        *(_row(conn, k, "item") for k in blockers),
+        # A blocker carries no kind in the context packet.
+        *(_row(conn, i["key"], "item") for i in packet["incoming_blockers"]["items"]),
     ]
 
 
@@ -308,9 +316,9 @@ def _method_d(conn: sqlite3.Connection, trace: _Trace, q: Question) -> list[Row]
     Only the tree is a CLI command; the notes are read through the library, so
     ``commands`` omits them and their output size is added to ``chars``.
     """
-    rows = [_row(conn, i["key"], "item") for i in trace.run(["tree", q.project, "--json"])]
+    rows = [Row(i["key"], i["kind"]) for i in trace.run(["tree", q.project, "--json"])]
     notes = query.list_notes(conn, project=q.project, limit=-1)
-    trace.chars += len(json.dumps([dataclasses.asdict(n) for n in notes], indent=2))
+    trace.add_chars(len(json.dumps([dataclasses.asdict(n) for n in notes], indent=2)))
     return [*rows, *(Row(n.slug, "note") for n in notes)]
 
 
@@ -410,10 +418,11 @@ class Score:
     them) and ``hit_at_5`` whether that is within the first 5. ``found`` is
     whether an expected ident is anywhere in the rows, expansions included.
     ``latest`` and ``decision_current`` are None when the question has no such
-    label. ``unrelated_rate`` is the share of rows from another project. ``top``
-    is the first 5 first-pass row idents, for listing misses, and ``withdrawn``
-    the superseded or rejected memories of the project among the rows (only
-    looked for when the question labels a decision).
+    label. ``decision_returned`` is whether the labeled decision is among the
+    rows at all. ``unrelated_rate`` is the share of rows from another project.
+    ``top`` is the first 5 first-pass row idents, for listing misses, and
+    ``withdrawn`` the superseded or rejected memories of the project among the
+    rows (only looked for when the question labels a decision).
     """
 
     question: str
@@ -423,6 +432,7 @@ class Score:
     rank: int | None
     latest: bool | None
     decision_current: bool | None
+    decision_returned: bool | None
     unrelated_rate: float
     chars: int
     expansions: int | None
@@ -521,12 +531,13 @@ def score(conn: sqlite3.Connection, question: Question, answer: Answer) -> Score
     first_pass = idents[: answer.first_pass]
     rank = next((n for n, ident in enumerate(first_pass, start=1) if ident in expected), None)
     withdrawn: tuple[str, ...] = ()
-    decision = None
+    returned = decision = None
     if question.decision is not None:
         withdrawn = tuple(
             row.ident for row in answer.rows if _withdrawn(conn, row, question.project)
         )
-        decision = question.decision in idents and not withdrawn
+        returned = question.decision in idents
+        decision = returned and not withdrawn
     return Score(
         question=question.id,
         method=answer.method,
@@ -535,6 +546,7 @@ def score(conn: sqlite3.Connection, question: Question, answer: Answer) -> Score
         rank=rank,
         latest=None if question.latest is None else question.latest in idents,
         decision_current=decision,
+        decision_returned=returned,
         unrelated_rate=_unrelated_rate(conn, answer.rows, question.project),
         chars=answer.chars,
         expansions=answer.expansions,
@@ -602,10 +614,11 @@ CANDIDATE_LIMIT = 200
 
 @dataclass(frozen=True, slots=True)
 class Candidate:
-    """A recall query agents asked, as a starting point for a labeled question.
+    """A query from the calls ``oni recall`` logged, as a starting point for a question.
 
-    ``calls`` is how many logged calls asked it, ``last`` the time of the latest
-    one and ``returned`` the idents that latest call returned.
+    Humans and agents both make those calls. ``calls`` is how many logged calls
+    asked it, ``last`` the time of the latest one and ``returned`` the idents
+    that latest call returned.
     """
 
     project: str
@@ -644,19 +657,24 @@ def candidates(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'recall_log'"
     ).fetchone() is None:
         return []
+    sql = (
+        "SELECT project, query, ts, returned FROM recall_log"
+        " WHERE mode = 'recall' AND project IS NOT NULL"
+        " AND query IS NOT NULL AND trim(query) != ''"
+    )
+    if project is not None:
+        sql += " AND project = ?"
     calls: Counter[tuple[str, str]] = Counter()
-    latest: dict[tuple[str, str], recall.RecallLogEntry] = {}
-    for entry in recall.read_log(conn):  # newest first, so the first sighting is the latest
-        text = " ".join((entry.query or "").split())
-        if entry.mode != "recall" or entry.project is None or not text:
+    latest: dict[tuple[str, str], tuple[str, str]] = {}
+    for row in conn.execute(sql + " ORDER BY id DESC", () if project is None else (project,)):
+        text = " ".join(row["query"].split())  # SQL trims spaces only, not tabs or newlines
+        if not text:
             continue
-        if project is not None and entry.project != project:
-            continue
-        group = (entry.project, text)
+        group = (row["project"], text)
         calls[group] += 1
-        latest.setdefault(group, entry)
+        latest.setdefault(group, (row["ts"], row["returned"]))  # newest first: the latest call
     found = [
-        Candidate(p, text, calls[(p, text)], entry.ts, tuple(entry.returned))
-        for (p, text), entry in latest.items()
+        Candidate(p, text, calls[(p, text)], ts, tuple(json.loads(returned)))
+        for (p, text), (ts, returned) in latest.items()
     ]
     return sorted(found, key=lambda c: (c.calls, c.last), reverse=True)[:limit]

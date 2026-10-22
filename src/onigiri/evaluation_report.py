@@ -34,7 +34,13 @@ def _percent(values: list[float]) -> str:
 
 
 def _idents(idents: tuple[str, ...]) -> str:
+    """Idents as code spans separated by commas; ``–`` when there are none."""
     return ", ".join(f"`{ident}`" for ident in idents) or "–"
+
+
+def _cell(text: str) -> str:
+    """``text`` made safe inside a table cell, where a bare ``|`` would end the cell."""
+    return text.replace("|", "\\|")
 
 
 def _summary_row(method: str, scores: list[Score]) -> str:
@@ -82,8 +88,8 @@ def _summary(result: Run) -> list[str]:
 def _per_question(result: Run) -> list[str]:
     mark = {True: "✓", False: "✗"}
     rows = [
-        f"| {s.question} | {s.method} | {mark[s.hit_at_5]} | {mark[s.found]} | {s.chars} "
-        f"| {_idents(s.top)} |"
+        f"| {_cell(s.question)} | {s.method} | {mark[s.hit_at_5]} | {mark[s.found]} | {s.chars} "
+        f"| {_cell(_idents(s.top))} |"
         for s in result.scores
     ]
     return ["## Questions", "", "| Question | Method | hit@5 | Found | Chars | Top 5 |",
@@ -103,11 +109,10 @@ def _causes(s: Score, q: Question) -> list[str]:
     if s.latest is False:
         causes.append(f"latest {q.latest} not returned")
     if s.decision_current is False:
-        causes.append(
-            f"withdrawn decision returned: {', '.join(s.withdrawn)}"
-            if s.withdrawn
-            else f"decision {q.decision} not returned"
-        )
+        parts = [] if s.decision_returned else [f"decision {q.decision} not returned"]
+        if s.withdrawn:
+            parts.append(f"withdrawn decision returned: {', '.join(s.withdrawn)}")
+        causes.append("; ".join(parts))
     return causes
 
 
@@ -146,10 +151,11 @@ def render_report(result: Run) -> str:
     A pure function of ``result``. It never grades a method; the pass bar is the
     developer's (ONI-54).
     """
+    asked_from = f"`{result.questions_file}`" if result.questions_file else "(not given)"
     header = [
         "# Recall evaluation",
         "",
-        f"- Questions file: `{result.questions_file}`",
+        f"- Questions file: {asked_from}",
         f"- Snapshot: `{result.snapshot}`",
         f"- Snapshot sha256: `{result.snapshot_sha256}`",
         f"- Run at: {result.at}",
