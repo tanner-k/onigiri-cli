@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from onigiri import docs, items, memory
+from onigiri import db, docs, items, memory
 from onigiri.models import Note
 
 NOW = "2026-08-03T12:00:00"
@@ -205,6 +205,42 @@ def test_update_note_refusal_leaves_a_current_memory_revision_alone(
         docs.update_note(conn, note.slug, body="new")
 
     assert memory.require(conn, note.slug).revision == 1
+
+
+class _AcceptLandsBeforeBump:
+    """A connection whose reviewer accepts the memory just before the guard's revision bump."""
+
+    def __init__(self, conn: sqlite3.Connection, reviewer: sqlite3.Connection) -> None:
+        self._conn = conn
+        self._reviewer = reviewer
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._conn, name)
+
+    def execute(self, sql: str, *params: object) -> sqlite3.Cursor:
+        if sql.startswith("UPDATE memory SET revision"):
+            self._reviewer.execute("UPDATE memory SET state = 'current', revision = revision + 1")
+            self._reviewer.commit()
+        return self._conn.execute(sql, *params)
+
+
+def test_update_note_refuses_when_an_accept_lands_after_the_guard_read(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    note = _memory_note(conn, "proposed")
+    reviewer = db.connect(tmp_path / "test.db")
+    try:
+        with pytest.raises(ValueError, match="rotate is a current decision"):
+            docs.update_note(_AcceptLandsBeforeBump(conn, reviewer), note.slug,  # type: ignore[arg-type]
+                             body="new", at=LATER)
+    finally:
+        reviewer.close()
+
+    assert docs.get_note(conn, note.slug) == note
+    after = memory.require(conn, note.slug)
+    assert (after.state, after.revision) == ("current", 2)
+    assert conn.execute("SELECT count(*) FROM event WHERE field != 'created'").fetchone()[0] == 0
+    assert not conn.in_transaction
 
 
 def test_update_note_guard_survives_a_store_without_memory(conn: sqlite3.Connection) -> None:

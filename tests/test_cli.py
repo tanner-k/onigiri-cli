@@ -539,7 +539,9 @@ def test_exceptions_include_pending_memories(home, capsys) -> None:
     assert proposed["note"]["slug"] == new.slug
     assert proposed["note"]["full_read"] == f"oni note show {new.slug} --json"
     assert proposed["full_read"] == "oni show AUTH-2 --json"
+    assert proposed["memory_full_read"] == f"oni memory show {new.slug} --json"
     assert (stale["key"], stale["state"]) == ("AUTH", "stale")
+    assert stale["memory_full_read"] == f"oni memory show {old.slug} --json"
 
 
 def test_exceptions_and_brief_without_memory_table(home, capsys) -> None:
