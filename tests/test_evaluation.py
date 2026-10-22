@@ -347,7 +347,8 @@ def test_d_lists_notes_newest_first(tmp_path: Path) -> None:
     ("extra_stories", "expanded"),
     [
         (6, ["AUTH-2", "AUTH-4", "AUTH-5", "AUTH-6", "AUTH-7"]),  # the first five stories
-        (2, ["AUTH-2", "AUTH-4", "AUTH-5", "AUTH-1", "rotate-refresh-tokens"]),  # story, epic, note
+        # three stories, then the epic, then the note
+        (2, ["AUTH-2", "AUTH-4", "AUTH-5", "AUTH-1", "rotate-refresh-tokens"]),
     ],
 )
 def test_recall_expands_the_first_five_epic_story_and_note_rows_in_order(
@@ -730,8 +731,10 @@ def test_run_names_a_snapshot_it_cannot_read(snapshot: Path) -> None:
     try:
         if os.access(snapshot, os.R_OK):  # running as root: permissions do not apply
             pytest.skip("the snapshot is readable despite chmod 0")
-        with pytest.raises(ValueError, match=re.escape(f"{snapshot}: Permission denied")):
+        with pytest.raises(ValueError) as caught:
             run(snapshot, [FOUND])
+        assert str(caught.value).startswith(f"{snapshot}: ")
+        assert isinstance(caught.value.__cause__, PermissionError)
     finally:
         snapshot.chmod(0o644)
 
