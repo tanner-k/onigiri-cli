@@ -14,14 +14,15 @@ import pathlib
 import shlex
 import sqlite3
 import sys
-from typing import Any
 
 from onigiri import (
     agents, brief, ci, config, db, diagnostics, docs, events, export, ics, items, junit, keys, labels,
-    links, memory, query, recall, repos, runner, search,
+    links, query, repos, runner,
 )
+from onigiri import memory as memory_mod  # `memory` below is the cli.memory submodule
+from onigiri.cli import evaluate, memory, search
 from onigiri.cli.common import (
-    _bounded_int, _d, _day_start, _emit, _emit_error, _kinds, _line, _ParseError, _Parser,
+    _bounded_int, _d, _day_start, _emit, _emit_error, _line, _ParseError, _Parser,
     _positive_int, _record_ref,
 )
 from onigiri.models import Event, Item, Note, Repo
@@ -85,7 +86,7 @@ def _context_note(note: Note) -> dict[str, object]:
     }
 
 
-def _context_memory(m: memory.Memory) -> dict[str, object]:
+def _context_memory(m: memory_mod.Memory) -> dict[str, object]:
     """Small memory projection: the decision, its evidence, and a command for all of it."""
     full_read = f"oni memory show {m.slug} --json"
     return {
@@ -229,14 +230,6 @@ def _exception_payload(
     }
 
 
-def _log_recall(conn: sqlite3.Connection, **entry: Any) -> None:
-    """Log a recall call after its output; a failure warns and never changes the exit code."""
-    try:
-        recall.log_call(conn, **entry)
-    except sqlite3.Error as exc:
-        print(f"warning: recall not logged: {exc}", file=sys.stderr)
-
-
 def _json_requested(argv: list[str] | None) -> bool:
     tokens = sys.argv[1:] if argv is None else argv
     # label's changes use REMAINDER, so flags after the command are labels by
@@ -266,30 +259,6 @@ def _actor_requested(argv: list[str] | None) -> str:
         elif token.startswith("--actor="):
             actor = token.removeprefix("--actor=")
     return actor
-
-
-def _memory_line(m: memory.Memory) -> str:
-    stale = "  (stale)" if m.stale else ""
-    return f"{m.slug}  {m.state:<10} r{m.revision}  {m.scope or 'project-wide'}  {m.title}{stale}"
-
-
-def _memory_text(m: memory.Memory) -> str:
-    """The memory's line, its evidence and attribution, then its rationale."""
-    if m.source_type == "chat":
-        source = f"chat session {m.session}"
-    else:
-        source = f"{m.source_type}:{m.source}" if m.source else f"{m.source_type} (deleted)"
-    lines = [
-        _memory_line(m),
-        f"kind: {m.kind}",
-        f"project: {m.project}",
-        f"source: {source}",
-        f'excerpt: "{m.excerpt}"',
-        f"recorded {m.created_at} by {m.created_by}",
-    ]
-    if m.reviewed_at:
-        lines.append(f"reviewed {m.reviewed_at} by {m.reviewed_by}")
-    return "\n".join([*lines, "", m.body])
 
 
 def _repo_line(r: Repo) -> str:
@@ -447,83 +416,9 @@ def _build_parser() -> argparse.ArgumentParser:
     mv.add_argument("--override-claim", action="store_true")
     mv.add_argument("--reason")
 
-    se = sub.add_parser("search", parents=[common], help="full-text search")
-    se.add_argument("query")
-    se.add_argument("--items-only", action="store_true")
-    se.add_argument("--notes-only", action="store_true")
-    se.add_argument("--project", help="only results under this project key")
-    se.add_argument("--kind", type=_kinds, help="comma-separated item kinds, e.g. epic,story")
-    se.add_argument("--raw", action="store_true",
-                    help="pass QUERY to FTS5 unchanged (AND/OR/NEAR/prefix*)")
-
-    rc = sub.add_parser("recall", parents=[common],
-                        help="orient in a project: related epics, stories, notes + recent work")
-    rc.add_argument("query", nargs="?", help="topic words; omit for recent work only")
-    rc.add_argument("--project", help="project key to recall within (required without --expand)")
-    rc.add_argument("--expand", metavar="KEY",
-                    help="list the records one hop from this epic, story, or note")
-    rc.add_argument("--limit", default=recall.HIT_LIMIT,
-                    type=_bounded_int(1, 50, "limit must be an integer from 1 to 50"),
-                    help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
-
-    mem = sub.add_parser("memory", parents=[common], help="decision memory").add_subparsers(
-        dest="sub", required=True
-    )
-    for verb, summary in (("record", "record a decision the developer made or approved in chat"),
-                          ("propose", "propose a decision inferred from an item or note")):
-        mc = mem.add_parser(verb, parents=[common], help=summary)
-        mc.add_argument("--project", required=True, help="project key the memory belongs to")
-        mc.add_argument("--kind", required=True, choices=memory.KINDS)
-        mc.add_argument("--title", required=True, help="the statement")
-        mc.add_argument("--body", default="", help="the rationale")
-        mc.add_argument("--applies-to", dest="applies_to", metavar="KEY",
-                        help="item it applies to, with its descendants; default: project-wide")
-        if verb == "record":
-            mc.add_argument("--excerpt", required=True, help="the developer's own words")
-            mc.add_argument("--session", required=True, help="the conversation they were said in")
-        else:
-            mc.add_argument("--source", required=True, metavar="item:KEY|note:SLUG",
-                            help="the record the decision was inferred from")
-            mc.add_argument("--excerpt", required=True,
-                            help="text quoted verbatim from the source")
-    mem.add_parser("import", parents=[common],
-                   help="propose existing decision, constraint, and lesson notes as memories")
-    mshow = mem.add_parser("show", parents=[common], help="one memory by note slug")
-    mshow.add_argument("slug")
-    mls = mem.add_parser("ls", parents=[common], help="list memories, newest first")
-    mls.add_argument("--project", help="project key; default: every project")
-    mls.add_argument("--state", choices=memory.LIST_FILTERS,
-                     help="live = current and not stale; pending = proposed or stale")
-    mls.add_argument("--limit", default=50,
-                     type=_bounded_int(1, 200, "limit must be an integer from 1 to 200"),
-                     help="most memories to return (1-200; default: 50)")
-    for verb, summary in (("accept", "accept a proposed memory"),
-                          ("reject", "reject a proposed or current memory"),
-                          ("replace", "supersede a current memory with a corrected one")):
-        mr = mem.add_parser(verb, parents=[common], help=summary)
-        mr.add_argument("slug")
-        mr.add_argument("--expected-revision", type=int, required=True)
-        if verb == "replace":
-            mr.add_argument("--title", required=True, help="the corrected statement")
-            mr.add_argument("--body", default="", help="the rationale")
-            mr.add_argument("--excerpt", required=True, help="the developer's own words")
-            mr.add_argument("--session", required=True, help="the conversation they were said in")
-
-    ev = sub.add_parser("eval", parents=[common], help="measure recall").add_subparsers(
-        dest="sub", required=True
-    )
-    er = ev.add_parser("run", parents=[common],
-                       help="score baselines A, D and recall on a frozen snapshot")
-    er.add_argument("questions", help="TOML file of labeled questions")
-    er.add_argument("--snapshot", required=True, help="store file made with `oni backup`")
-    er.add_argument("--report", help="Markdown report to write; default:"
-                    " docs/reports/<date>-recall-eval.md in the working directory")
-    ec = ev.add_parser("candidates", parents=[common],
-                       help="suggest questions from logged `recall` queries")
-    ec.add_argument("--project", help="only this project's queries")
-    ec.add_argument("--limit", type=_bounded_int(1, 200, "limit must be an integer from 1 to 200"),
-                    default=50,
-                    help="most candidates to return (1-200; default: 50)")
+    search.register(sub, common)
+    memory.register(sub, common)
+    evaluate.register(sub, common)
 
     note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
         dest="sub", required=True
@@ -732,7 +627,7 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
             assert all(isinstance(item, Item) for item in ancestors)
             assert all(isinstance(item, Item) for item in blockers)
             handoff = packet["handoff"]
-            decisions, decisions_truncated = memory.applicable(conn, task.key, limit=args.limit)
+            decisions, decisions_truncated = memory_mod.applicable(conn, task.key, limit=args.limit)
             assessment = packet["assessment"]
             assert isinstance(assessment, items.EvidenceAssessment)
             payload = {
@@ -833,85 +728,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
                 reason=args.reason,
             )
             _emit(_d(it), j, _line(it))
-        case "search":
-            if args.project is not None:
-                query.require_project(conn, args.project)
-            find = search.search if args.raw else search.search_text
-            try:
-                hits = find(conn, args.query, want_items=not args.notes_only,
-                            want_notes=not args.items_only,
-                            project=args.project, kinds=args.kind)
-            except sqlite3.OperationalError as exc:
-                if not args.raw:
-                    raise
-                raise ValueError(f"invalid FTS query: {exc}") from exc
-            text = "\n".join(f"{h.kind:<5} {h.ident:<14} {h.title} — {h.snippet}"
-                             for h in hits)
-            if not args.raw and not search.terms(args.query):
-                text = "No searchable words in query."
-            _emit(_d(hits), j, text)
-        case "recall":
-            if args.expand is not None:
-                if args.query is not None or args.project is not None:
-                    raise ValueError("--expand takes no query or --project")
-                expansion = recall.expand(conn, args.expand)
-                text = _emit(_d(expansion), j, recall.render_expansion(expansion))
-                _log_recall(conn, mode="expand", actor=args.actor, project=None,
-                            anchor=args.expand, query=None,
-                            returned=list(dict.fromkeys(n.ident for n in expansion.neighbors)),
-                            chars=len(text))
-            else:
-                if args.project is None:
-                    raise ValueError("recall needs --project KEY, or --expand KEY")
-                result = recall.recall(conn, args.project, args.query, hit_limit=args.limit)
-                text = _emit(_d(result), j, recall.render(result))
-                _log_recall(conn, mode="recall", actor=args.actor, project=args.project,
-                            anchor=None, query=args.query,
-                            returned=list(dict.fromkeys(
-                                r.ident for r in result.hits + result.recent)),
-                            chars=len(text))
-        case "memory":
-            if args.sub == "show":
-                m = memory.require(conn, args.slug)
-                _emit(_d(m), j, _memory_text(m))
-            elif args.sub == "ls":
-                rows, truncated = memory.list_memories(
-                    conn, args.project, state=args.state, limit=args.limit)
-                lines = [_memory_line(m) for m in rows] or ["No memories."]
-                if truncated:
-                    lines.append(f"Truncated: showing the first {len(rows)}.")
-                _emit({"memories": _d(rows), "truncated": truncated}, j, "\n".join(lines))
-            elif args.sub == "import":
-                result = memory.import_notes(conn, actor=args.actor)
-                _emit(
-                    {"imported": result.imported,
-                     "skipped": [{"slug": slug, "reason": reason}
-                                 for slug, reason in result.skipped]},
-                    j,
-                    "\n".join([
-                        f"imported {len(result.imported)}", *result.imported,
-                        *(f"skipped {slug}: {reason}" for slug, reason in result.skipped),
-                    ]),
-                )
-            elif args.sub in ("accept", "reject", "replace"):
-                review = {"expected_revision": args.expected_revision, "actor": args.actor}
-                if args.sub == "replace":
-                    m = memory.replace(conn, args.slug, title=args.title, body=args.body,
-                                       excerpt=args.excerpt, session=args.session, **review)
-                else:
-                    m = getattr(memory, args.sub)(conn, args.slug, **review)
-                _emit(_d(m), j, _memory_line(m))
-            else:
-                fields = dict(
-                    project=args.project, kind=args.kind, title=args.title, body=args.body,
-                    scope=args.applies_to, excerpt=args.excerpt, actor=args.actor,
-                )
-                if args.sub == "record":
-                    m = memory.record(conn, session=args.session, **fields)
-                else:
-                    source_type, source = _record_ref(conn, args.source)
-                    m = memory.propose(conn, source_type=source_type, source=source, **fields)
-                _emit(_d(m), j, _memory_line(m))
         case "note":
             if args.sub == "new":
                 n = docs.create_note(conn, title=args.title, body=args.body,
@@ -1205,55 +1021,6 @@ def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     return 0
 
 
-def _eval_candidates(args: argparse.Namespace) -> int:
-    """``oni eval candidates``: read the live store's recall log, never create or migrate it."""
-    from onigiri import evaluation
-
-    path = config.home() / "onigiri.db"  # unlike db_path(), creates nothing
-    found: list[evaluation.Candidate] = []
-    if path.is_file():
-        conn: sqlite3.Connection | None = None
-        try:
-            conn = db.connect(path, read_only=True)
-            found = evaluation.candidates(conn, project=args.project, limit=args.limit)
-        except (KeyError, ValueError, sqlite3.Error) as exc:
-            _emit_error(exc, args.json)
-            return 2
-        finally:
-            if conn is not None:
-                conn.close()
-    lines = [
-        f"{c.project:<6} {c.calls:>3}×  {c.query}  → {', '.join(c.returned[:5])}" for c in found
-    ]
-    _emit(_d(found), args.json, "\n".join(lines) or "No logged recall queries.")
-    return 0
-
-
-def _eval(args: argparse.Namespace) -> int:
-    """``oni eval``: ``run`` works on a throwaway copy of a snapshot, ``candidates`` reads only."""
-    if args.sub == "candidates":
-        return _eval_candidates(args)
-    # Lazy: evaluation imports this module at the top.
-    from onigiri import evaluation
-
-    questions_file = pathlib.Path(args.questions)
-    try:
-        questions = evaluation.load_questions(questions_file)
-        at = keys.now()
-        # Refuse an existing report now, not after the run it would have recorded.
-        report = evaluation.report_path(at, pathlib.Path(args.report) if args.report else None)
-        result = evaluation.run(
-            pathlib.Path(args.snapshot), questions,
-            questions_file=str(questions_file.resolve()), at=at,
-        )
-        path = evaluation.write_report(result, report)
-    except (KeyError, ValueError) as exc:
-        _emit_error(exc, args.json)
-        return 2
-    _emit({"report": str(path), **_d(result)}, args.json, str(path))
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     """Entry point. Returns the process exit code."""
     _Parser.json_errors = _json_requested(argv)
@@ -1304,7 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "eval":  # never opens the real store
-        return _eval(args)
+        return args.func(args)
 
     path = config.db_path()
     summary = args.cmd in ("brief", "digest") and not args.publish
