@@ -9,28 +9,22 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-import shlex
 import sqlite3
 import sys
 
-from onigiri import (
-    agents, brief, ci, config, db, diagnostics, docs, export, ics, junit, keys, labels, links,
-    query, repos, runner,
-)
+from onigiri import agents, brief, config, db, diagnostics, export, ics, junit, keys, labels, repos
 from onigiri import items as items_mod  # `items` below is the cli.items submodule
-from onigiri.cli import context, evaluate, items, memory, search
-from onigiri.cli.common import (
-    _bounded_int, _d, _day_start, _emit, _emit_error, _ParseError, _Parser, _record_ref,
-)
-from onigiri.models import Repo
+from onigiri.cli import context, evaluate, items, memory, notes, search, testing
+from onigiri.cli.common import _d, _day_start, _emit, _emit_error, _ParseError, _Parser
 
 
 def _json_requested(argv: list[str] | None) -> bool:
     tokens = sys.argv[1:] if argv is None else argv
     # label's changes use REMAINDER, so flags after the command are labels by
-    # contract rather than global options (see its parser help below). Only the
-    # real subcommand counts: skip leading global options (--actor takes a
-    # value) so a data value such as `search label` is not mistaken for it.
+    # contract rather than global options (see its parser in cli/items.py).
+    # Only the real subcommand counts: skip leading global options (--actor
+    # takes a value) so a data value such as `search label` is not mistaken
+    # for it.
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -56,10 +50,6 @@ def _actor_requested(argv: list[str] | None) -> str:
     return actor
 
 
-def _repo_line(r: Repo) -> str:
-    return f"{r.id:<4} {r.identity:<50} {r.path}"
-
-
 def _build_parser() -> argparse.ArgumentParser:
     # A shared parent so --json/--actor work both before AND after the
     # subcommand (`oni --json show X` and `oni show X --json` both work).
@@ -82,73 +72,8 @@ def _build_parser() -> argparse.ArgumentParser:
     search.register(sub, common)
     memory.register(sub, common)
     evaluate.register(sub, common)
-
-    note = sub.add_parser("note", parents=[common], help="notes").add_subparsers(
-        dest="sub", required=True
-    )
-    nn = note.add_parser("new", parents=[common])
-    nn.add_argument("--title", required=True)
-    nn.add_argument("--body", default="")
-    nn.add_argument("--kind")
-    ns = note.add_parser("show", parents=[common], help="one note by slug")
-    ns.add_argument("slug")
-    nl = note.add_parser("ls", parents=[common], help="recent note metadata")
-    nl.add_argument("--limit", default=20,
-                    type=_bounded_int(1, 200, "note limit must be an integer from 1 to 200"),
-                    help="number of notes to return (1-200; default: 20)")
-
-    goal = sub.add_parser("goal", parents=[common], help="goals").add_subparsers(
-        dest="sub", required=True
-    )
-    gn = goal.add_parser("new", parents=[common])
-    gn.add_argument("--title", required=True)
-    gn.add_argument("--body", default="")
-    gn.add_argument("--measure")
-    gn.add_argument("--target")
-    gn.add_argument("--accountability")
-    gn.add_argument("--checkin-cadence")
-    gs = goal.add_parser("set", parents=[common])
-    gs.add_argument("slug")
-    gs.add_argument("--title", default=argparse.SUPPRESS)
-    gs.add_argument("--body", default=argparse.SUPPRESS)
-    gs.add_argument("--measure", default=argparse.SUPPRESS)
-    gs.add_argument("--target", default=argparse.SUPPRESS)
-    gs.add_argument("--status", choices=docs.GOAL_STATUSES,
-                    default=argparse.SUPPRESS)
-    gs.add_argument("--accountability", default=argparse.SUPPRESS)
-    gs.add_argument("--checkin-cadence", default=argparse.SUPPRESS)
-
-    ln = sub.add_parser("link", parents=[common], help="link two records")
-    ln.add_argument("src")
-    ln.add_argument("predicate", choices=links.PREDICATES)
-    ln.add_argument("dst")
-
-    lf = sub.add_parser("links", parents=[common], help="links touching a record")
-    lf.add_argument("ident")
-    lf.add_argument("--predicate", choices=links.PREDICATES)
-
-    te = sub.add_parser("test", parents=[common], help="run one item's test and record the result")
-    te.add_argument("key")
-    te.add_argument("--repo", help="override the repo resolved from the item")
-    te.add_argument("--expected-revision", type=int, required=True)
-    te.add_argument("--session")
-    te.add_argument("--claim-token")
-    te.add_argument("--override-claim", action="store_true")
-    te.add_argument("--reason")
-    te.add_argument("--not-applicable", action="store_true",
-                    help="record that this item has no applicable test (requires --reason)")
-
-    repo = sub.add_parser("repo", parents=[common], help="managed repositories")
-    repo_sub = repo.add_subparsers(dest="sub", required=True)
-    ra = repo_sub.add_parser("add", parents=[common], help="register a repo")
-    ra.add_argument("path")
-    repo_sub.add_parser("ls", parents=[common], help="list registered repos")
-
-    sc = sub.add_parser("sync-ci", parents=[common], help="pull the latest CI results onto items")
-    sc.add_argument("repo", help="repo identity, path, directory name, or item key")
-    sc.add_argument("--branch", help="restrict to the latest run on this branch")
-    sc.add_argument("--artifact", default=ci.ARTIFACT_NAME,
-                    help=f"JUnit artifact name (default: {ci.ARTIFACT_NAME})")
+    notes.register(sub, common)
+    testing.register(sub, common)
 
     br = sub.add_parser("brief", parents=[common], help="morning brief")
     br.add_argument("--date", help="YYYY-MM-DD; defaults to today")
@@ -199,161 +124,6 @@ def _build_parser() -> argparse.ArgumentParser:
 def _dispatch(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     match args.cmd:
-        case "note":
-            if args.sub == "new":
-                n = docs.create_note(conn, title=args.title, body=args.body,
-                                     kind=args.kind, actor=args.actor)
-                _emit(_d(n), j, f"{n.slug}  {n.title}")
-            elif args.sub == "show":
-                n = docs.get_note(conn, args.slug)
-                if n is None:
-                    raise KeyError(f"no note with slug {args.slug!r}")
-                _emit(
-                    _d(n), j,
-                    f"{n.slug}  {n.title}\nkind: {n.kind or 'note'}\n"
-                    f"created: {n.created_at}\nupdated: {n.updated_at}\n\n{n.body}",
-                )
-            else:
-                found = query.list_notes(conn, limit=args.limit)
-                payload = [
-                    {field: getattr(n, field) for field in
-                     ("id", "slug", "title", "kind", "created_at", "updated_at")}
-                    for n in found
-                ]
-                _emit(payload, j, "\n".join(f"{n.slug}  {n.title}" for n in found))
-        case "goal":
-            if args.sub == "new":
-                g = docs.create_goal(
-                    conn, title=args.title, body=args.body, measure=args.measure,
-                    target=args.target, accountability=args.accountability,
-                    checkin_cadence=args.checkin_cadence, actor=args.actor,
-                )
-            else:
-                changes = {
-                    field: getattr(args, field)
-                    for field in (
-                        "title", "body", "status", "measure", "target",
-                        "accountability", "checkin_cadence",
-                    )
-                    if hasattr(args, field)
-                }
-                g = docs.update_goal(conn, args.slug, actor=args.actor, **changes)
-            _emit(_d(g), j, f"{g.slug}  {g.title}")
-        case "link":
-            src_type, src_ident = _record_ref(conn, args.src)
-            dst_type, dst_ident = _record_ref(conn, args.dst)
-            link = links.create_link(
-                conn, src_ident, args.predicate, dst_ident,
-                src_type=src_type, dst_type=dst_type,
-            )
-            _emit(_d(link), j, f"{args.src} {args.predicate} {args.dst}")
-        case "links":
-            type_, ident = _record_ref(conn, args.ident)
-            found = links.links_for(
-                conn, ident, type_=type_, predicate=args.predicate
-            )
-            _emit(_d(found), j,
-                  "\n".join(f"{x.src_type}:{x.src_id} {x.predicate} "
-                            f"{x.dst_type}:{x.dst_id}" for x in found))
-        case "test":
-            it = items_mod.require_item(conn, args.key)
-            if args.not_applicable:
-                applicable_repo = repos.require_repo(conn, args.repo) if args.repo else repos.repo_for_item(conn, it.key)
-                outcome = runner.TestRun(
-                    status="none", argv=(), returncode=None, stdout="", stderr="",
-                    timed_out=False, duration_s=0.0, reason=args.reason,
-                )
-                evidence = {
-                    "source": "not_applicable", "outcome": "not_applicable",
-                    "target": it.test_target, "argv": None, "started_at": None,
-                    "finished_at": None, "duration_s": None,
-                    "repository": applicable_repo.identity if applicable_repo else None,
-                    "worktree": None, "commit": None, "dirty": None,
-                    "source_fingerprint_before": None, "source_fingerprint_after": None,
-                    "reason": args.reason, "ci_run_url": None, "ci_run_id": None,
-                }
-                it = items_mod.record_test_result(
-                    conn, it.key, outcome, actor=args.actor,
-                    expected_revision=args.expected_revision, session=args.session,
-                    claim_token=args.claim_token, override_claim=args.override_claim,
-                    reason=args.reason, evidence=evidence,
-                )
-                _emit({"item": _d(it), "run": _d(outcome)}, j, f"not applicable  {it.key}")
-                return 0
-            if not it.test_target:
-                _emit_error(
-                    f"{it.key} has no test target;"
-                    f" set one with `oni set {it.key} --test-target ...`", j
-                )
-                return 2
-            repo = repos.require_repo(conn, args.repo or it.key)
-            cfg = repos.load_config(repo)
-            template = repos.require_command(repo, cfg, "test")
-            before_source = runner.capture_source_identity(repo.path)
-            outcome = runner.run_test(
-                repo.path, template, it.test_target, timeout=cfg.timeout
-            )
-            after_source = runner.capture_source_identity(repo.path)
-            evidence = {
-                "source": "local", "outcome": outcome.status, "target": it.test_target,
-                "argv": list(outcome.argv), "started_at": outcome.started_at,
-                "finished_at": outcome.finished_at, "duration_s": outcome.duration_s,
-                "repository": repo.identity, "worktree": before_source["worktree"],
-                "commit": before_source["commit"],
-                "dirty": (None if before_source["dirty"] is None or after_source["dirty"] is None
-                          else bool(before_source["dirty"] or after_source["dirty"])),
-                "source_fingerprint_before": before_source["fingerprint"],
-                "source_fingerprint_after": after_source["fingerprint"],
-                "reason": outcome.reason, "ci_run_url": None, "ci_run_id": None,
-            }
-            it = items_mod.record_test_result(
-                conn, it.key, outcome, actor=args.actor,
-                expected_revision=args.expected_revision, session=args.session,
-                claim_token=args.claim_token, override_claim=args.override_claim,
-                reason=args.reason, evidence=evidence,
-            )
-            _emit(
-                {"item": _d(it), "run": _d(outcome)},
-                j,
-                f"{outcome.status}  {it.key}  {shlex.join(outcome.argv)}"
-                f"  ({outcome.duration_s:.1f}s)",
-            )
-            if outcome.status != "green":
-                if outcome.reason:
-                    # Why it is red when the exit code says otherwise. First,
-                    # because it is the part the suite output cannot explain.
-                    print(f"error: {outcome.reason}", file=sys.stderr)
-                tail = (outcome.stderr or outcome.stdout).strip()
-                if tail:
-                    print(tail[-2000:], file=sys.stderr)
-                # 1, not 2: the command worked, the test did not. A pre-push
-                # hook wants to distinguish "failing" from "misconfigured".
-                return 1
-        case "repo":
-            if args.sub == "add":
-                r = repos.add_repo(conn, args.path)
-                _emit(_d(r), j, _repo_line(r))
-            else:
-                found = repos.list_repos(conn)
-                _emit(_d(found), j, "\n".join(_repo_line(r) for r in found))
-        case "sync-ci":
-            target_repo = repos.require_repo(conn, args.repo)
-            result = ci.sync(
-                conn, target_repo, branch=args.branch, artifact=args.artifact,
-                actor="ci",
-            )
-            human = [f"{s:<6} {k}" for k, s in result.updated]
-            human += [f"reject {k}: {why}" for k, why in result.rejected]
-            _emit(
-                {
-                    "updated": [{"key": k, "test_status": s} for k, s in result.updated],
-                    "rejected": [{"key": k, "error": why} for k, why in result.rejected],
-                },
-                j,
-                "\n".join(human) or "nothing matched",
-            )
-            # 1, not 2: the command ran, but some CI evidence did not land.
-            return 1 if result.rejected else 0
         case "brief":
             if args.push and not args.publish:
                 _emit_error("--push needs --publish", j)
