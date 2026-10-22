@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import json
 import os
 import pathlib
@@ -1615,6 +1616,15 @@ def test_every_subcommand_has_a_handler() -> None:
     assert {("doctor",), ("brief",), ("memory", "ls"), ("eval", "run"), ("repo", "add")} <= leaves.keys()
     missing = [" ".join(path) for path, leaf in leaves.items() if not callable(leaf.get_default("func"))]
     assert missing == []
+    # main calls the store-free commands (doctor, backup, eval) as func(args)
+    # and every other command as func(args, conn).
+    wrong_arity = [
+        " ".join(path)
+        for path, leaf in leaves.items()
+        if len(inspect.signature(leaf.get_default("func")).parameters)
+        != (1 if path[0] in ("doctor", "backup", "eval") else 2)
+    ]
+    assert wrong_arity == []
 
 
 def test_store_routing_unchanged(home: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:

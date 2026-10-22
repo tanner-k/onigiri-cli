@@ -7,9 +7,9 @@ import sqlite3
 import sys
 from typing import Any
 
-from onigiri import query, recall
+from onigiri import items, query, recall
 from onigiri import search as search_mod
-from onigiri.cli.common import _bounded_int, _d, _emit, _kinds
+from onigiri.cli.common import _bounded_int, _d, _emit
 
 
 def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
@@ -33,6 +33,16 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
                     type=_bounded_int(1, 50, "limit must be an integer from 1 to 50"),
                     help=f"most matches to return (1-50; default: {recall.HIT_LIMIT})")
     rc.set_defaults(func=_recall)
+
+
+def _kinds(value: str) -> tuple[str, ...]:
+    kinds = tuple(value.split(","))
+    for kind in kinds:
+        if kind not in items.KINDS:
+            raise argparse.ArgumentTypeError(
+                f"unknown kind {kind!r}; expected one of {', '.join(items.KINDS)}"
+            )
+    return kinds
 
 
 def _log_recall(conn: sqlite3.Connection, **entry: Any) -> None:

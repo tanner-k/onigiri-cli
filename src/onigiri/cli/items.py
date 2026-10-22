@@ -8,8 +8,8 @@ import sys
 
 from onigiri import events, labels, query, repos, runner
 from onigiri import items as items_mod
-from onigiri.cli.common import _d, _emit, _line, _record_ref
-from onigiri.models import Repo
+from onigiri.cli.common import _d, _emit, _record_ref
+from onigiri.models import Item, Repo
 
 
 def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
@@ -114,6 +114,11 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
     lab.add_argument("ident", help="item key or note slug")
     lab.add_argument("changes", nargs=argparse.REMAINDER, metavar="+NAME|-NAME")
     lab.set_defaults(func=_label)
+
+
+def _line(it: Item) -> str:
+    test = f" [{it.test_status}]" if it.test_status != "none" else ""
+    return f"{it.key:<12} {it.kind:<8} {it.status:<8}{test} {it.title}"
 
 
 def _check_target(

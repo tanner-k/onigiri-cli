@@ -10,12 +10,34 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from typing import Any
 
 from onigiri import config, db, export, junit, labels, repos
 from onigiri import items as items_mod  # `items` below is the cli.items submodule
 from onigiri.cli import admin, context, evaluate, items, memory, notes, reports, search, testing
 from onigiri.cli.common import _d  # noqa: F401  (re-exported: tests call cli._d)
-from onigiri.cli.common import _emit_error, _ParseError, _Parser
+from onigiri.cli.common import _emit_error
+
+
+class _ParseError(Exception):
+    """An argparse error that can be emitted as JSON."""
+
+
+class _Parser(argparse.ArgumentParser):
+    json_errors = False
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Abbreviated flags (`--act` for `--actor`) would parse silently, but
+        # the raw-token actor scan below only recognizes the full spelling
+        # and would misattribute the mutation to "human" instead. Require
+        # flags in full so an abbreviation is a loud parse error instead.
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message: str) -> None:
+        if self.json_errors:
+            raise _ParseError(message)
+        super().error(message)
 
 
 def _json_requested(argv: list[str] | None) -> bool:

@@ -1,10 +1,9 @@
-"""Helpers shared by every command family: parser plumbing, emit, and small projections."""
+"""Helpers shared by more than one command family: argparse types, emit, record refs."""
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
-import datetime
 import json
 import pathlib
 import sqlite3
@@ -12,29 +11,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from onigiri import items, links
-from onigiri.models import Item
-
-
-class _ParseError(Exception):
-    """An argparse error that can be emitted as JSON."""
-
-
-class _Parser(argparse.ArgumentParser):
-    json_errors = False
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        # Abbreviated flags (`--act` for `--actor`) would parse silently, but
-        # the raw-token actor scan below only recognizes the full spelling
-        # and would misattribute the mutation to "human" instead. Require
-        # flags in full so an abbreviation is a loud parse error instead.
-        kwargs.setdefault("allow_abbrev", False)
-        super().__init__(*args, **kwargs)
-
-    def error(self, message: str) -> None:
-        if self.json_errors:
-            raise _ParseError(message)
-        super().error(message)
+from onigiri import links
 
 
 def _bounded_int(low: int, high: int, message: str) -> Callable[[str], int]:
@@ -50,26 +27,6 @@ def _bounded_int(low: int, high: int, message: str) -> Callable[[str], int]:
         return number
 
     return parse
-
-
-def _kinds(value: str) -> tuple[str, ...]:
-    kinds = tuple(value.split(","))
-    for kind in kinds:
-        if kind not in items.KINDS:
-            raise argparse.ArgumentTypeError(
-                f"unknown kind {kind!r}; expected one of {', '.join(items.KINDS)}"
-            )
-    return kinds
-
-
-def _positive_int(value: str) -> int:
-    try:
-        number = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be a positive integer") from exc
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be a positive integer")
-    return number
 
 
 def _emit(payload: Any, as_json: bool, human: str) -> str:
@@ -100,24 +57,6 @@ def _d(obj: Any) -> Any:
     if isinstance(obj, pathlib.Path):
         return str(obj)
     return obj
-
-
-def _line(it: Item) -> str:
-    test = f" [{it.test_status}]" if it.test_status != "none" else ""
-    return f"{it.key:<12} {it.kind:<8} {it.status:<8}{test} {it.title}"
-
-
-def _day_start(date: str | None) -> str | None:
-    """``YYYY-MM-DD`` to a midnight timestamp, or None for "now".
-
-    Raises:
-        ValueError: ``date`` is not a valid ISO date. ``main`` turns that into
-            exit code 2.
-    """
-    if date is None:
-        return None
-    datetime.date.fromisoformat(date)
-    return f"{date}T00:00:00"
 
 
 def _record_ref(conn: sqlite3.Connection, ref: str) -> tuple[str, str]:

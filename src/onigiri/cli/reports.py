@@ -1,14 +1,15 @@
-"""``oni brief``, ``digest``, ``install-agents``, ``export``, ``serve-ics`` and ``serve``: summaries and derived artifacts."""
+"""``oni brief``, ``digest``, ``install-agents``, ``export`` and the ``serve`` commands."""
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import pathlib
 import sqlite3
 import sys
 
 from onigiri import agents, brief, config, export, ics, keys
-from onigiri.cli.common import _d, _day_start, _emit, _emit_error
+from onigiri.cli.common import _d, _emit, _emit_error
 
 
 def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
@@ -55,6 +56,19 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
     web = sub.add_parser("serve", parents=[common], help="the web UI, loopback only")
     web.add_argument("--port", type=int, default=8766)
     web.set_defaults(func=_serve)
+
+
+def _day_start(date: str | None) -> str | None:
+    """``YYYY-MM-DD`` to a midnight timestamp, or None for "now".
+
+    Raises:
+        ValueError: ``date`` is not a valid ISO date. ``main`` turns that into
+            exit code 2.
+    """
+    if date is None:
+        return None
+    datetime.date.fromisoformat(date)
+    return f"{date}T00:00:00"
 
 
 def _brief(args: argparse.Namespace, conn: sqlite3.Connection) -> int:

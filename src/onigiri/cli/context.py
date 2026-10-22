@@ -9,7 +9,7 @@ import sqlite3
 
 from onigiri import items, keys, query
 from onigiri import memory as memory_mod
-from onigiri.cli.common import _bounded_int, _emit, _positive_int
+from onigiri.cli.common import _bounded_int, _emit
 from onigiri.models import Event, Item, Note
 
 
@@ -37,6 +37,16 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
 
 _CONTEXT_TEXT_LIMIT = 1_000
 _CONTEXT_TITLE_LIMIT = 240
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
 
 
 def _context_text(value: str | None, full_read: str) -> dict[str, object]:
