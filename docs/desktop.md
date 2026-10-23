@@ -1,0 +1,114 @@
+# Onigiri for Mac
+
+The desktop app opens the existing Onigiri interface in a native Mac window and
+starts its own private local server. Keep it in the Dock like any other app.
+The CLI and the browser UI remain independent ways to use the same data.
+MCP is deferred.
+
+## Install and use
+
+The initial build targets Apple Silicon Macs. Open the DMG and drag Onigiri to
+Applications. Open Onigiri from Applications. The first launch asks before
+creating a missing store; an existing store is reused. Closing the window keeps
+the app available; Quit Onigiri (Command-Q) ends its private server.
+
+A `-local.dmg` is a development build with an ad-hoc signature. It is not a
+Developer ID signed or notarized public download. Public distribution needs the
+release signing checks below. No automatic update service is installed.
+
+The app, CLI, and `oni serve` use `~/.local/share/onigiri/onigiri.db` by default.
+`ONIGIRI_HOME` relocates the data directory for an explicitly launched process.
+Finder does not inherit variables from your terminal: for a custom store, launch
+both interfaces with the same environment. The app does not create a second
+app-only database.
+
+Use New item or Add child to create a project → epic → story → task chain.
+Open an item and choose Edit to change its details. Existing revision, claim, and
+completion checks apply. A conflicting edit keeps your draft so you can review
+the latest stored version. A failed create with an uncertain response is not
+retried automatically; inspect the work list before submitting again.
+
+Save edits before quitting: this first local build has no unsaved-change prompt.
+Saved work persists in SQLite; window size, route, and display preferences are
+not restored across app launches. Navigate → Reload refreshes the current view.
+
+## CLI and browser access
+
+Existing Python installations continue to work:
+
+```sh
+oni next --json
+oni serve --port 8766
+```
+
+The app also includes a matching standalone CLI. It works while the app is closed
+and requires neither Python nor a running desktop window:
+
+```sh
+/Applications/Onigiri.app/Contents/MacOS/oni next --json
+/Applications/Onigiri.app/Contents/MacOS/oni serve --port 8766
+```
+
+Open `http://127.0.0.1:8766/` for the browser interface. Quit the terminal's server
+with Control-C. Quitting the desktop app does not stop this separate server.
+Onigiri does not overwrite an existing `oni` executable or change your PATH.
+
+## Build from source
+
+On an Apple Silicon Mac with Python 3.13 and uv:
+
+```sh
+uv sync --locked --extra desktop --group desktop-build
+uv run oni-desktop
+bash packaging/macos/build.sh --local
+```
+
+The build produces `dist/Onigiri.app`, a versioned DMG, and a SHA-256 checksum.
+PyInstaller includes Python, dependencies, schema, templates, and static assets.
+The build verifies the frozen CLI and browser server using disposable data from
+outside the checkout, then repeats those checks on the app inside the mounted
+DMG. The macOS CI workflow builds development artifacts without release secrets;
+the existing Linux CI continues to cover the CLI and web application.
+
+The packaging experiment first tried py2app 0.28.10. Its standalone builder
+assumes `zlib.__file__`, which is absent in uv's Python runtime because zlib is
+built in. PyInstaller is the selected fallback; no Python or bundler fork is
+required. The app's minimum-version metadata is macOS 13; this is a build target,
+not a claim that every older macOS release has been tested.
+
+## Shared-store upgrades
+
+App and core version match; `Onigiri.app/Contents/MacOS/Onigiri --check` reports
+app, schema, SQLite, and architecture information without opening user data.
+The shared initializer validates a backup before migrating an older on-disk
+store. Backups live beside the database with a `.pre-migration-v…-….bak` suffix.
+A backup failure prevents migration. New, current, and in-memory stores do not
+need this backup. A newer unsupported schema is refused.
+
+For an incompatible version change, stop all writers, including separately
+running servers and scheduled CLI jobs, and upgrade the app and CLI together.
+Keep the old app and the validated backup until the upgrade is verified.
+Restoring a backup can discard newer work: stop all writers first and preserve
+the current database and its WAL coherently. Do not delete a live WAL file.
+
+## Signed distribution
+
+A public download requires an Apple Developer membership, a Developer ID
+Application identity in the signing keychain, and a `notarytool` keychain profile.
+Once those are configured, build from the tested release commit:
+
+```sh
+export ONIGIRI_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
+export ONIGIRI_NOTARY_PROFILE='onigiri-notary'
+bash packaging/macos/build.sh --release
+```
+
+The script signs nested code and the app with hardened runtime, notarizes and
+staples the app, creates and signs the DMG, then notarizes, staples, and verifies
+the DMG and its contained app. Keep credentials out of source control and PR
+builds. Signing/notarization is a separate release gate; a successful local build
+does not establish that this gate has passed. V1 updates are manual DMG installs.
+
+Build and manual acceptance evidence belongs in the release pull request,
+including tested macOS version, first launch, Dock/reopen, quit, CLI concurrency,
+keyboard navigation, and actual distributed artifact verification.

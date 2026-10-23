@@ -95,41 +95,45 @@ moves a card to another epic. Empty epics remain visible with an empty state.
 
 ## Security model
 
-There is no authentication, because there is no account. The model is two
-things, both load-bearing:
+The standalone `oni serve` mode has no account login. It is a single-user tool
+for a trusted machine, with explicit browser-request protections:
 
-- **Loopback only.** `oni serve` always binds `127.0.0.1`; there is no
-  `--host` flag to change that. The underlying `serve()` function refuses
-  anything but `127.0.0.1`, `localhost`, or `::1` with a `ValueError` before a
-  socket ever opens, the same refusal `oni serve-ics` makes.
-- **A `Host` header check.** Every request whose `Host` is not one of those
-  loopback names gets `421`, before it reaches any route.
+- The server binds only to loopback. Host headers must name a loopback host;
+  requests using another host receive `421`, protecting against DNS rebinding.
+- Every mutation must declare JSON (`application/json` or an `application/*+json`
+  type). Other content types receive `415` before a route runs.
+- A supplied Origin must match the server's own origin, including its port.
+  Cross-origin and `null` origins receive `403`. No permissive CORS is enabled.
+- Standalone machine clients may omit Origin when sending JSON. This preserves
+  local scripts; missing Origin is not authentication. Other local processes
+  can still use the standalone server.
 
-The second one exists because the first one, alone, is not enough. A server
-on `127.0.0.1` that mutates data is reachable from any web page you visit,
-through DNS rebinding: the attacker's page is served from a hostname that
-first resolves to their own server, then re-resolves to `127.0.0.1` — and the
-browser sends the follow-up request with the attacker's hostname still in the
-`Host` header. Checking that `Host` names this machine is what makes "it's
-only on localhost" actually true.
+The desktop app adds a per-launch session to every route and asset. Its native
+window exchanges a one-use bootstrap nonce for an HttpOnly, SameSite=Strict
+cookie, then redirects to a clean URL. Desktop writes also require Origin.
+The private server does not log request URLs and cannot be used as the ordinary
+browser server. Start `oni serve` separately for browser or script access.
 
-**What this means on a shared machine:** anyone else logged in — any other
-local user, any other process running as you — can reach `127.0.0.1:8766`
-exactly as you can. There is no login screen and no per-user separation.
-Onigiri is a single-user tool for a machine you already trust.
+Desktop document navigation stays inside its private origin; clicked HTTPS
+links open in the system browser. A desktop-only Content Security Policy also
+blocks other-origin image, stylesheet, font, and fetch requests, including from
+the sandboxed note preview. Local assets, inline preview styles, data images,
+and Vega chart evaluation remain allowed. Standalone `oni serve` does not apply
+this desktop resource policy.
 
-There is a third layer past the two above, and it is honest to name it as
-what it is: a property of how the mutating routes accept input, not a check
-Onigiri performs. `/api/items/{key}/move` and `/api/notes/{slug}` both take a
-Pydantic model as the request body, and FastAPI parses a body as JSON only
-when the Content-Type is `application/*+json`. A cross-origin form POST — the
-CSRF shape the `Host` check does not stop, since the `Host` header really is
-`127.0.0.1:8766` — sends `application/x-www-form-urlencoded` or `text/plain`,
-which Pydantic rejects with `422` before any handler runs. A `fetch` with an
-explicit `application/json` header would parse, but no CORS headers are set,
-so the browser preflights it and blocks the response before it lands. Neither
-of those is a defence Onigiri wrote; both would evaporate the day an endpoint
-reads its body with `Form(...)` instead of a Pydantic model.
+Each request checks store schema compatibility. If another installation changes
+the schema while a server is running, requests receive `503` and an explanation
+instead of using incompatible SQL. Restart with a compatible Onigiri version.
+
+## Create and edit work
+
+**New item** opens the shared project/epic/story/task editor. **Add child** on an
+item preselects the valid next kind and parent. **Edit item** changes title, body,
+status, priority, and due date. The JSON endpoints are `POST /api/items` and
+`POST /api/items/{key}`; unknown fields are rejected. Updates require the current
+revision and retain claim and completion checks from the CLI. Error responses
+leave the form draft intact. Creation is disabled while a submission is in
+flight, and an uncertain response is never retried automatically.
 
 ## The board cannot force a task to Done
 

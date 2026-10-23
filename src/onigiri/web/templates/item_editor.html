@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — {% if mode == "edit" %}Edit {{ item.key }}{% else %}New {{ kind }}{% endif %}{% endblock %}
+{% block content %}
+  <h1>{% if mode == "edit" %}Edit {{ item.key }}{% else %}New {{ kind }}{% endif %}</h1>
+  {% if mode == "create" %}
+    <nav class="item-kind-nav" aria-label="Choose item kind">
+      {% for choice in ('project', 'epic', 'story', 'task') %}
+        <a href="{{ project_url('/items/new?kind=' ~ choice) }}" {% if choice == kind %}aria-current="page"{% endif %}>{{ choice|capitalize }}</a>
+      {% endfor %}
+    </nav>
+  {% endif %}
+  <form class="item-editor" data-mode="{{ mode }}" {% if mode == "edit" %}data-key="{{ item.key }}" data-revision="{{ item.revision }}"{% else %}data-kind="{{ kind }}"{% endif %}>
+    {% if mode == "create" and kind == "project" %}
+      <label for="item-project-slug">Project key <span class="fg-muted">(letters and digits; leave blank to derive from title)</span></label>
+      <input id="item-project-slug" name="project_slug" type="text" pattern="[A-Za-z][A-Za-z0-9]*" autocomplete="off">
+    {% elif mode == "create" %}
+      <label for="item-parent">{{ parent_kind|capitalize }} parent</label>
+      <select id="item-parent" name="parent_key" required>
+        <option value="">Choose {{ parent_kind }}</option>
+        {% for parent in parents %}
+          <option value="{{ parent.key }}" {% if parent.key == selected_parent %}selected{% endif %}>{{ parent.key }} — {{ parent.title }}</option>
+        {% endfor %}
+      </select>
+      {% if not parents %}<p class="fg-muted">Create a {{ parent_kind }} first.</p>{% endif %}
+    {% endif %}
+    <label for="item-title">Title</label>
+    <input id="item-title" name="title" type="text" required value="{{ item.title if mode == 'edit' else '' }}">
+    <label for="item-body">Body</label>
+    <textarea id="item-body" name="body" rows="8">{{ item.body if mode == 'edit' else '' }}</textarea>
+    {% if mode == "edit" %}
+      <label for="item-status">Status</label>
+      <select id="item-status" name="status">
+        {% for status in statuses %}<option value="{{ status }}" {% if status == item.status %}selected{% endif %}>{{ status|capitalize }}</option>{% endfor %}
+      </select>
+      {% if item.claim_owner %}<p class="fg-muted">Claimed by {{ item.claim_owner }}. Editing may be refused until the claim is released.</p>{% endif %}
+    {% else %}
+      <p class="fg-muted">New work starts in backlog.</p>
+    {% endif %}
+    <label for="item-priority">Priority</label>
+    <input id="item-priority" name="priority" type="number" step="1" value="{{ item.priority if mode == 'edit' else 0 }}" required>
+    <label for="item-due">Due date <span class="fg-muted">(optional)</span></label>
+    <input id="item-due" name="due" type="date" value="{{ item.due if mode == 'edit' and item.due else '' }}">
+    <div class="item-editor-actions">
+      <button type="submit">{% if mode == "edit" %}Save changes{% else %}Create {{ kind }}{% endif %}</button>
+      {% if mode == "edit" %}<a href="{{ project_url('/item/' ~ item.key) }}">Cancel</a>{% else %}<a href="{{ project_url('/table') }}">View items</a>{% endif %}
+    </div>
+    <p class="item-editor-status" role="status" aria-live="polite" hidden></p>
+  </form>
+{% endblock %}

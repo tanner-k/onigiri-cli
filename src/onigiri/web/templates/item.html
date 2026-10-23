@@ -18,6 +18,12 @@
       {% endif %}
     </p>
   </header>
+  <p class="item-actions">
+    <a href="{{ project_url('/item/' ~ item.key ~ '/edit') }}">Edit item</a>
+    {% if item.kind != 'task' %}
+      <a href="{{ project_url('/items/new?kind=' ~ {'project': 'epic', 'epic': 'story', 'story': 'task'}[item.kind] ~ '&parent=' ~ item.key) }}">Add child</a>
+    {% endif %}
+  </p>
 
   {% if item.test_target %}
     <p class="fg-muted">test target: {{ item.test_target }}</p>

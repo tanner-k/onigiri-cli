@@ -41,7 +41,7 @@ def test_no_vendored_file_phones_home() -> None:
 
 def test_goal_editor_posts_to_its_api_and_uses_shared_save_errors() -> None:
     script = (STATIC / "app.js").read_text(encoding="utf-8")
-    goal_handler = script.split("// The goal editor", maxsplit=1)[1].split("// Charts", maxsplit=1)[0]
+    goal_handler = script.split("// The goal editor", maxsplit=1)[1].split("// Item drafts", maxsplit=1)[0]
     assert 'querySelector(".goal-editor")' in script
     assert "/api/goals/${encodeURIComponent(form.dataset.slug)}" in script
     assert "Could not reach the server; the goal was not saved." in script

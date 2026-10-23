@@ -232,6 +232,88 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+// Item drafts stay in the form when a write is refused. A lost create response
+// has an unknown outcome: never retry it automatically or discard the draft.
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector(".item-editor");
+  if (!form) return;
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector(".item-editor-status");
+  let pending = false;
+
+  function report(message) {
+    status.textContent = message;
+    status.hidden = false;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    pending = true;
+    button.disabled = true;
+    report("Saving…");
+
+    const fields = new FormData(form);
+    const creating = form.dataset.mode === "create";
+    const payload = {
+      title: fields.get("title"),
+      body: fields.get("body"),
+      priority: Number(fields.get("priority")),
+      due: fields.get("due") || null,
+    };
+    if (creating) {
+      payload.kind = form.dataset.kind;
+      if (payload.kind === "project") {
+        payload.project_slug = fields.get("project_slug") || null;
+      } else {
+        payload.parent_key = fields.get("parent_key");
+      }
+    } else {
+      payload.expected_revision = Number(form.dataset.revision);
+      payload.status = fields.get("status");
+    }
+
+    let response;
+    try {
+      response = await fetch(
+        creating ? "/api/items" : `/api/items/${encodeURIComponent(form.dataset.key)}`,
+        { method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
+      );
+    } catch (_) {
+      report(creating
+        ? "The create result is unknown. Check View items before choosing Retry creation. Your draft is still here."
+        : "The save result is unknown. Check the item before trying again. Your draft is still here.");
+      if (creating) button.textContent = "Retry creation";
+      pending = false;
+      button.disabled = false;
+      return;
+    }
+
+    let result;
+    try { result = await response.json(); } catch (_) { result = null; }
+    if (response.ok && result && result.key) {
+      window.location.assign(`/item/${encodeURIComponent(result.key)}`);
+      return;
+    }
+
+    if (response.status >= 500 || !result || (creating && response.ok)) {
+      report(creating
+        ? "The create result is unknown. Check View items before choosing Retry creation. Your draft is still here."
+        : "The save result is unknown. Check the item before trying again. Your draft is still here.");
+      if (creating) button.textContent = "Retry creation";
+    } else if (result.error) {
+      report(`${result.error} Your draft is still here.`);
+    } else if (Array.isArray(result.detail)) {
+      report(`${result.detail.map((error) => error.msg).join("; ")} Your draft is still here.`);
+    } else {
+      report(`Save refused (${response.status}). Your draft is still here.`);
+    }
+    pending = false;
+    button.disabled = false;
+  });
+});
+
 // Charts: each is a <script type="application/json"> block beside an empty
 // container div. Read with JSON.parse — never eval, never interpolated into
 // a runnable script — because the spec's data.values can carry an actor

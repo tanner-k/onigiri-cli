@@ -85,3 +85,16 @@ ALL 3 ITEM HIERARCHY COLOR TASKS COMPLETE. Final whole-branch review next.
 Final whole-branch review (gpt-5.6-sol): ready to merge, no Critical, Important, or Minor findings.
 
 BRANCH COMPLETE. 628 passing, 95.63% coverage, git diff check clean. Controller browser QA passed Summary, Board, Table, and Item at 375px/1024px in light/dark with exact semantic colors, written kind cues, visible focus rings, no changed-content overflow, and no console errors.
+
+
+# Mac desktop build — dev from 5dcb167
+User authorized 2026-10-23: build Mac app with Claude; defer MCP; keep CLI/web/local server.
+Runtime: Claude implemented desktop/**, app.py, desktop tests and guard expectations.
+DB safety: complete and independently reviewed after source-writer transaction fix.
+Packaging: PyInstaller selected after py2app's uv-Python built-in zlib incompatibility; frozen CLI/web and mounted-DMG checks pass.
+Daily UI: complete and independently reviewed; uncertain create outcome retains draft and requires an explicit retry.
+Baseline: 1135 pass plus 2 sandbox loopback failures; escalated ICS rerun all 19 pass.
+User confirmed no Apple Developer identity yet: build/test locally first. Ad-hoc build only; public signing/notarization deferred.
+Native acceptance fixed Cancel-to-hide, duplicate View menu, fail-open native adapter, and WebKit cookie-clear race. Cancel/relaunch, Navigate menu, HTTPS browser handoff, blocked file link, second-launch focus, Quit/server cleanup, keyboard creation, and stale-edit draft retention checked with disposable stores.
+Whole-change review found external subresources bypassed navigation hooks. Claude added desktop-only CSP and real WebKit regression: five foreign vectors observed before, none after; preview/local assets/charts still render. Re-review approved, no Critical/Important findings remain.
+Final full suite: 1262 passed, 94.22% coverage. Node client behavior test and diff/shell checks pass. Final rebuilt app and mounted DMG verified. Frozen UI launch/preview/charts/Quit pass; zero cross-origin probe hits. All owned test servers stopped. Acceptance evidence: docs/reports/2026-10-23-desktop-local-acceptance.md.

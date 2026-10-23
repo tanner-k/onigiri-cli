@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import asdict
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from onigiri import docs
+from onigiri import docs, keys
 from onigiri import items as items_mod
 from onigiri.query import STATUSES
 from onigiri.web.app import get_writable_conn
@@ -28,6 +29,8 @@ class Move(BaseModel):
     empty column, or the top/bottom of one).
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     status: Literal[STATUSES]
     expected_revision: int
     after: str | None = None
@@ -36,6 +39,108 @@ class Move(BaseModel):
     claim_token: str | None = None
     override_claim: bool = False
     reason: str | None = None
+
+
+class ItemCreate(BaseModel):
+    """Fields a human can set when adding work; status starts in backlog."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal[items_mod.KINDS]
+    title: str
+    parent_key: str | None = None
+    project_slug: str | None = None
+    body: str = ""
+    priority: int = 0
+    due: date | None = None
+
+    @field_validator("title")
+    @classmethod
+    def required_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title is required")
+        return value.strip()
+
+    @field_validator("parent_key", "project_slug", mode="before")
+    @classmethod
+    def blank_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+
+class ItemEdit(BaseModel):
+    """A complete editor draft, guarded by the revision the page displayed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int
+    title: str
+    body: str
+    status: Literal[STATUSES]
+    priority: int
+    due: date | None
+
+    @field_validator("title")
+    @classmethod
+    def required_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title is required")
+        return value.strip()
+
+
+@router.post("/api/items")
+def create_item(edit: ItemCreate, conn: sqlite3.Connection = Depends(get_writable_conn)) -> JSONResponse:
+    if edit.kind == "project":
+        if edit.parent_key is not None:
+            return JSONResponse({"error": "projects cannot have a parent"}, status_code=422)
+        if edit.project_slug is not None and (
+            not edit.project_slug or not edit.project_slug.isascii()
+            or not edit.project_slug.isalnum() or not edit.project_slug[0].isalpha()
+        ):
+            return JSONResponse({"error": "project key must be letters and digits, starting with a letter"}, status_code=422)
+    else:
+        if edit.project_slug is not None:
+            return JSONResponse({"error": "only projects have a project key"}, status_code=422)
+        if edit.parent_key is None:
+            return JSONResponse({"error": f"{edit.kind} requires a parent"}, status_code=422)
+        parent = items_mod.get_item(conn, edit.parent_key)
+        if parent is None:
+            return JSONResponse({"error": f"no item with key {edit.parent_key!r}"}, status_code=404)
+        if parent.kind != items_mod.PARENT_KINDS[edit.kind]:
+            return JSONResponse({"error": f"{edit.kind} requires a {items_mod.PARENT_KINDS[edit.kind]} parent"}, status_code=422)
+    try:
+        project_slug = edit.project_slug
+        if edit.kind == "project" and project_slug is None:
+            project_slug = keys.slugify(edit.title).upper().replace("-", "")
+            if not project_slug[0].isalpha():
+                project_slug = "P" + project_slug
+        item = items_mod.create_item(
+            conn, kind=edit.kind, title=edit.title, parent_key=edit.parent_key,
+            project_slug=project_slug, body=edit.body, priority=edit.priority,
+            due=edit.due.isoformat() if edit.due else None, actor="human",
+        )
+    except (ValueError, sqlite3.IntegrityError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    return JSONResponse(asdict(item), status_code=201)
+
+
+@router.post("/api/items/{key}")
+def edit_item(key: str, edit: ItemEdit, conn: sqlite3.Connection = Depends(get_writable_conn)) -> JSONResponse:
+    try:
+        item = items_mod.update_item(
+            conn, key, title=edit.title, body=edit.body, status=edit.status,
+            priority=edit.priority, due=edit.due.isoformat() if edit.due else None,
+            clear_due=edit.due is None, expected_revision=edit.expected_revision,
+            actor="human",
+        )
+    except KeyError:
+        return JSONResponse({"error": f"no item with key {key!r}"}, status_code=404)
+    except (items_mod.DoneGateError, items_mod.ClaimError, items_mod.RevisionConflict) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    except (ValueError, sqlite3.IntegrityError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return JSONResponse(asdict(item))
 
 
 def _resolve_neighbor(

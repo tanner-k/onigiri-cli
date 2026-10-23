@@ -560,6 +560,41 @@ def item_view(
     )
 
 
+@router.get("/items/new", response_class=HTMLResponse)
+def item_create_view(
+    request: Request, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    """A new project or one valid child kind, with eligible parents only."""
+    kind = request.query_params.get("kind", "project")
+    if kind not in items_mod.KINDS:
+        kind = "project"
+    parent_kind = items_mod.PARENT_KINDS.get(kind)
+    parents = (
+        sorted(query.list_items(conn, kind=parent_kind, project=request.state.project, limit=-1),
+               key=lambda item: (item.path, item.key))
+        if parent_kind else []
+    )
+    requested_parent = request.query_params.get("parent")
+    selected_parent = requested_parent if any(p.key == requested_parent for p in parents) else None
+    return _page(request, "item_editor.html", {
+        "mode": "create", "kind": kind, "parent_kind": parent_kind,
+        "parents": parents, "selected_parent": selected_parent,
+        "statuses": query.STATUSES,
+    })
+
+
+@router.get("/item/{key}/edit", response_class=HTMLResponse)
+def item_edit_view(
+    request: Request, key: str, conn: sqlite3.Connection = Depends(get_conn)
+) -> HTMLResponse:
+    item = items_mod.get_item(conn, key)
+    if item is None or not _in_project(item, request.state.project):
+        return _page(request, "404.html", {"key": key}, status_code=404)
+    return _page(request, "item_editor.html", {
+        "mode": "edit", "item": item, "kind": item.kind, "statuses": query.STATUSES,
+    })
+
+
 @router.get("/notes", response_class=HTMLResponse)
 def notes_list(
     request: Request,
