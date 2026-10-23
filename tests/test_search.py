@@ -52,6 +52,16 @@ def test_search_snippets_a_title_only_note_match(conn: sqlite3.Connection) -> No
     assert "[design]" in search.search(conn, "design")[0].snippet
 
 
+def test_snippet_stays_on_one_line(conn: sqlite3.Connection) -> None:
+    """A body's line breaks would split one result row across several lines."""
+    docs.create_note(conn, title="Review", body="## Concerns\n\n`ruff`  is not\tinstalled", at=NOW)
+    items.create_item(conn, kind="project", title="Tools", body="ruff\nnot\r\ninstalled",
+                      project_slug="TOOL", at=NOW)
+    snippets = {h.kind: h.snippet for h in search.search(conn, "installed")}
+    assert snippets == {"note": "## Concerns `ruff` is not [installed]",
+                        "item": "ruff not [installed]"}
+
+
 def test_update_is_reflected(conn: sqlite3.Connection) -> None:
     _seed(conn)
     items.update_item(conn, "AUTH", expected_revision=items.require_item(conn, "AUTH").revision, body="now about SAML", at=NOW)
