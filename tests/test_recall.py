@@ -196,6 +196,36 @@ def test_live_memory_filter_applies_before_limit(conn, auth) -> None:
     assert [r.ident for r in recall.recall(conn, "AUTH", "godot", hit_limit=1).hits] == [live.slug]
 
 
+def _notes_with_retired_and_proposed_memories(conn, auth) -> dict[str, str]:
+    """Slugs of a plain note and four "godot" memory notes, by role."""
+    source = _story(conn, auth, "login flow")
+    plain = docs.create_note(conn, title="godot plain note", kind="decision", at=NOW)
+    old = _decision(conn, "godot old rule")
+    current = memory.replace(conn, old.slug, expected_revision=old.revision,
+                             title="godot new rule", excerpt="changed our mind", session="s2",
+                             at=NOW)
+    proposed = _proposal(conn, source, "godot proposed rule")
+    return {"plain": plain.slug, "old": old.slug, "current": current.slug,
+            "proposed": proposed.slug}
+
+
+def test_live_memory_filter_without_a_project_excludes_retired_notes(conn, auth) -> None:
+    slugs = _notes_with_retired_and_proposed_memories(conn, auth)
+
+    hits = {h.ident for h in search.search_text(conn, "godot", live_memory_only=True)}
+
+    assert hits == {slugs["plain"], slugs["current"]}
+
+
+def test_live_memory_filter_survives_a_store_without_memory(conn, auth) -> None:
+    slugs = _notes_with_retired_and_proposed_memories(conn, auth)
+    conn.execute("DROP TABLE memory")
+
+    hits = {h.ident for h in search.search_text(conn, "godot", live_memory_only=True)}
+
+    assert hits == set(slugs.values())
+
+
 def test_recall_counts_and_memory_line(conn, auth) -> None:
     empty = recall.render(recall.recall(conn, "AUTH"))
     assert empty.splitlines()[-1] == "Memory: 0 current, 0 pending"

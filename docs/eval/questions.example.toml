@@ -1,0 +1,41 @@
+# Labeled questions for measuring `oni recall`.
+#
+# One [[question]] table per question. The two below are fake: they show the
+# format and ask about a made-up AUTH project. Copy this file, delete them,
+# and write your own.
+#
+#   id       required  unique name for the question
+#   project  required  project key the question is asked in
+#   text     required  the question, as an agent would put it
+#   expect   required  item keys or note slugs; any one counts as the relevant
+#                      epic, story or note
+#   latest   optional  key of the latest relevant work; may be a task, which
+#                      recall reaches by expansion
+#   decision optional  slug of the current decision (superseded ones must not
+#                      come back)
+#   source   optional  where the labels came from; shown beside a miss, never
+#                      scored
+#
+# Every expect, latest and decision must be in the question's project, and a
+# decision must be a current memory.
+
+[[question]]
+id = "example-sessions"
+project = "AUTH"
+text = "How long do login sessions last, and why?"
+expect = ["AUTH-2", "session-lifetime"]
+latest = "AUTH-9"
+decision = "sessions-expire-after-24h"
+source = "ONI-3 planning notes"
+
+[[question]]
+id = "example-reset"
+project = "AUTH"
+text = "Where did password reset land?"
+expect = ["AUTH-5"]
+
+# ONI-53's questions go in a file you write yourself, not here. `oni eval
+# candidates` suggests questions from the calls `oni recall` logged (humans and
+# agents); `oni eval run questions.toml --snapshot snap.db` scores them and
+# writes a report under docs/reports/ in the working directory (--report to
+# choose the path).

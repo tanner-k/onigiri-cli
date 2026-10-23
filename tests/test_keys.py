@@ -34,6 +34,36 @@ def test_unique_slug_appends_suffix(conn: sqlite3.Connection) -> None:
     assert keys.unique_slug(conn, "goal", "Ship") == "ship-2"
 
 
+def _note(conn: sqlite3.Connection, slug: str) -> None:
+    conn.execute(
+        "INSERT INTO note (slug,title,created_at,updated_at) VALUES (?,?,?,?)",
+        (slug, slug, NOW, NOW),
+    )
+
+
+def test_unique_slug_caps_a_long_title_at_a_word_boundary(conn: sqlite3.Connection) -> None:
+    title = " ".join(["decision"] * 25)  # 200 characters
+
+    first = keys.unique_slug(conn, "note", title)
+    _note(conn, first)
+    second = keys.unique_slug(conn, "note", title)
+
+    assert first == "-".join(["decision"] * 9)  # 80 characters, ending on a whole word
+    assert len(first) <= 80 and not first.endswith("-")
+    assert second == f"{first}-2"
+
+
+def test_unique_slug_drops_a_word_the_cap_would_split(conn: sqlite3.Connection) -> None:
+    assert keys.unique_slug(conn, "note", "word " * 30) == "-".join(["word"] * 16)
+
+
+def test_unique_slug_cuts_one_long_word_and_keeps_an_80_character_slug(
+    conn: sqlite3.Connection,
+) -> None:
+    assert keys.unique_slug(conn, "note", "x" * 200) == "x" * 80
+    assert keys.unique_slug(conn, "note", "y" * 80) == "y" * 80
+
+
 def test_project_of() -> None:
     assert keys.project_of("AUTH") == "AUTH"
     assert keys.project_of("AUTH-42") == "AUTH"
