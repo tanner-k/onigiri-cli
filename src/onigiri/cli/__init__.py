@@ -14,7 +14,8 @@ from typing import Any
 
 from onigiri import config, db, export, junit, labels, repos
 from onigiri import items as items_mod  # `items` below is the cli.items submodule
-from onigiri.cli import admin, context, evaluate, items, memory, notes, reports, search, testing
+from onigiri.cli import (admin, context, evaluate, items, memory, notes, orient, reports,
+                         search, testing)
 from onigiri.cli.common import _d  # noqa: F401  (re-exported: tests call cli._d)
 from onigiri.cli.common import _emit_error
 
@@ -98,6 +99,7 @@ def _build_parser() -> argparse.ArgumentParser:
     testing.register(sub, common)
     reports.register(sub, common)
     admin.register(sub, common)
+    orient.register(sub, common)
     return p
 
 
@@ -125,7 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     args.json = _json_requested(argv)
     args.actor = _actor_requested(argv)
 
-    if args.cmd in ("doctor", "backup", "eval"):  # never open the real store
+    # These open no store here: doctor/backup/eval never touch the real one, and
+    # orient opens it itself, read-only, without creating or migrating it.
+    if args.cmd in ("doctor", "backup", "eval", "orient"):
         return args.func(args)
 
     path = config.db_path()

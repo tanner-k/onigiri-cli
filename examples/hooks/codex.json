@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x '/Users/you/.local/bin/oni' ] || '/Users/you/.local/bin/oni' orient --hook --host codex || true",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x '/Users/you/.local/bin/oni' ] || '/Users/you/.local/bin/oni' orient --hook --host codex || true",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -420,3 +420,37 @@ def _finish_schema(conn: sqlite3.Connection, version: int, *, locked: bool = Fal
     else:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
         conn.commit()
+    ensure_recall_trigger(conn, locked=locked)
+
+
+#: Added to ``recall_log`` after slice 1 shipped; must match schema.sql.
+RECALL_TRIGGER_COLUMN = "trigger TEXT CHECK (trigger IN ('session-start','first-prompt'))"
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def ensure_recall_trigger(conn: sqlite3.Connection, *, locked: bool = False) -> None:
+    """Give a store created before it the nullable ``recall_log.trigger`` column.
+
+    Additive and transactional, so no version bump and no pre-migration backup:
+    an older binary still inserts with its explicit column list. The check runs
+    again under the write lock, so concurrent openers add it exactly once.
+
+    Args:
+        locked: The caller already holds the write transaction.
+    """
+    if _has_column(conn, "recall_log", "trigger"):
+        return
+    if not locked:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _has_column(conn, "recall_log", "trigger"):
+            conn.execute(f"ALTER TABLE recall_log ADD COLUMN {RECALL_TRIGGER_COLUMN}")
+        if not locked:
+            conn.commit()
+    except Exception:
+        if not locked:
+            conn.rollback()
+        raise

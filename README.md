@@ -13,6 +13,9 @@ For the Mac desktop app, local DMG builds, and the bundled CLI, see
 [Onigiri for Mac](docs/desktop.md). The CLI and `oni serve` remain available
 independently and share the same SQLite store with the desktop app.
 
+For automatic project context at the start of local Claude Code and Codex
+sessions, see [session hooks](docs/session-hooks.md).
+
 ## Use
 
     oni add --kind project --title "My project" --slug PROJ

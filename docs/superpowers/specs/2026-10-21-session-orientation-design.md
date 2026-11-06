@@ -1,8 +1,23 @@
 # Onigiri-first sessions
 
 Date: 2026-10-21
-Status: **Direction approved in chat (2026-10-21). Building waits for the developer's go.** Nothing is built.
+Status: **Build and local installation authorized in chat (2026-11-05), for both Claude Code and Codex.**
 Builds on: `2026-10-19-scoped-retrieval-design.md` (recall, decision memory, `recall_log`).
+
+## Implementation update (2026-11-05)
+
+The developer requested: “Okay, let's build and set up those hooks for both
+Claude Code and Codex so each session automatically loads the right Onigiri
+project context. Coordinate with Claude on it.”
+
+This supersedes the build/installation hold and the original Codex deferral
+below. Current Codex supports native `~/.codex/hooks.json` with the same two
+events and JSON context envelope as Claude Code. Both adapters use
+`oni orient --hook --host claude|codex`, `startup|clear|compact`, and a two-second
+timeout. Normal host review remains in place. The shared instructions live in
+`docs/agent-context.md`; installation and verification are in
+`docs/session-hooks.md`. All project-selection and no-auto-tracking constraints
+remain in force. The sections below preserve the original approved design.
 
 ## Why
 
