@@ -47,7 +47,8 @@ standing-instruction block.
 | Installed resolver | Main checkout and dev worktree resolve ONI; a second registered repo resolves both linked projects; non-Git directory is quiet |
 | Claude native lifecycle | Actual SessionStart and UserPromptSubmit emitted correct Onigiri context and exited 0 while the desktop app was closed |
 | Claude model-visible check | The real Claude desktop session confirmed receipt of the live first-prompt recall and quoted its query; the separate fresh CLI model test was blocked by an invalid inherited API key |
-| Codex native activation | Pending verification: user reports approving both hooks, but a fresh native `hooks/list` still reports them untrusted |
+| Codex native activation | Both Onigiri hooks are enabled and trusted; fresh native `hooks/list` returns no errors or warnings |
+| Codex model-visible check | Fresh ephemeral read-only session exits 0 and quotes the injected project header, next task, decision titles and first-prompt record; zero tool calls |
 
 No credentials were changed to complete the Claude test, and no Codex trust hashes
 were fabricated. Both the controller and Claude ran fresh native CLI lifecycle
@@ -56,9 +57,19 @@ key, and a process without that key had no CLI login. The separate running Claud
 desktop session received the installed first-prompt context. Its pasted-content
 wrapper consumed three of the 16 query words; the remaining words came from the
 actual message. This does not affect repository selection, but wrapper terms can
-reduce the topical query budget. Codex model-visible verification remains pending
-until the persisted native trust state is confirmed. The normal desktop action is
-Review hooks → select the two Onigiri entries → Allow selected.
+reduce the topical query budget.
+
+Codex activation was completed after the user opened **Settings → Coding →
+Hooks** and trusted the two Onigiri entries. The controller's next live turn
+received the actual first-prompt recall as injected context. A separate native
+`codex exec --ephemeral --json --sandbox read-only` session then quoted the ONI
+header, Next and Decisions lines, and the recalled ONI-94 title without reading
+files or executing tools. The event stream contained only thread/turn start,
+one completed agent message and turn completion; this CLI stream did not expose
+per-hook lifecycle events. Successful exact recall establishes model-visible
+startup and first-prompt delivery, alongside the persisted trust-state check.
+The existing Ponytail hook approvals were left unchanged. Unrelated existing
+MCP authentication errors appeared on stderr but did not prevent completion.
 
 The review fixes cover long-prompt overflow retaining matches, all five long
 decision titles appearing, reverse and sibling no-origin worktree resolution,
@@ -101,5 +112,6 @@ the prior app is retained separately.
 Local evidence retained during integration: final pytest log and JUnit XML,
 packaged-build log, installed orientation results, independent review, and native
 Claude event output under `/tmp/onigiri-session-*` and
-`/tmp/onigiri-claude-native-smoke.jsonl`. Those scratch files are not required for
-operation and are not committed with project data.
+`/tmp/onigiri-claude-native-smoke.jsonl`. The Codex acceptance stream and answer
+are `/tmp/oni-codex-smoke.jsonl` and `/tmp/oni-codex-smoke-answer.txt`. Those
+scratch files are not required for operation and are not committed with project data.

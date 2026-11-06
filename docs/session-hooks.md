@@ -45,8 +45,11 @@ lock timeout. Hook logging is best effort: `trigger` records `session-start` or
    `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, preserving existing instructions.
    That file is the maintained source: propagate future changes to both copies.
 5. Inspect the exact commands in each host's native hook UI. For Codex, use
-   `/hooks`, the composer’s **Review hooks**, or **Settings → Hooks**, and follow
-   normal trust review. Never fabricate or copy trust hashes. Changed hook
+   `/hooks` in the CLI, the composer’s **Review hooks**, or
+   **Settings → Coding → Hooks** in the desktop app. In settings, select the
+   **Local** host, then **From Config → User config**, and click **Trust** beside
+   each Onigiri entry. The composer banner is not required. Follow normal trust
+   review; never fabricate or copy trust hashes. Changed hook
    commands or executable behavior may require review again.
 
 See the official [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks)
