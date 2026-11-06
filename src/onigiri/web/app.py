@@ -19,7 +19,9 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -29,6 +31,9 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from onigiri import config, db, ics
+
+if TYPE_CHECKING:
+    from onigiri.agent_sessions import SessionManager
 
 HERE = Path(__file__).parent
 TEMPLATES = HERE / "templates"
@@ -233,7 +238,9 @@ def _open(*, read_only: bool) -> sqlite3.Connection:
     serve`` — outlives a newer ``oni`` that migrates the store. Without this
     check its old SQL runs against the new schema, reads and writes alike.
     """
-    conn = db.connect(config.db_path(), read_only=read_only)
+    # FastAPI may enter a sync dependency, run the handler and close it on
+    # different workers. This connection still belongs to exactly one request.
+    conn = db.connect(config.db_path(), read_only=read_only, check_same_thread=False)
     try:
         db.validate_schema_version(conn)
     except RuntimeError as exc:
@@ -265,16 +272,30 @@ def get_writable_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def create_app(*, desktop: DesktopSession | None = None) -> FastAPI:
+def create_app(
+    *, desktop: DesktopSession | None = None, agent_sessions: SessionManager | None = None,
+) -> FastAPI:
     """Build the app. Import-time side effects would break the CLI's startup.
 
     Args:
         desktop: The desktop window's session. ``None`` — what ``oni serve``
             passes — leaves the app open to any loopback browser, as before.
     """
-    from onigiri.web import api, views
+    from onigiri.web import api, session_api, views
 
-    application = FastAPI(title="Onigiri", docs_url="/api/docs")
+    if agent_sessions is not None and desktop is None:
+        raise ValueError("Agent terminals require an authenticated desktop session")
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        try:
+            yield
+        finally:
+            if agent_sessions is not None:
+                agent_sessions.shutdown()
+
+    application = FastAPI(title="Onigiri", docs_url="/api/docs", lifespan=lifespan)
+    application.state.agent_sessions = agent_sessions
     # The last middleware added runs first: Host, desktop session, write rules.
     application.add_middleware(MutationGuard)
     if desktop is not None:
@@ -307,6 +328,7 @@ def create_app(*, desktop: DesktopSession | None = None) -> FastAPI:
         return PlainTextResponse(message, status_code=503)
 
     application.include_router(api.router)
+    application.include_router(session_api.router)
     return application
 
 

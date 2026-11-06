@@ -27,12 +27,16 @@ def _check_sqlite_version() -> None:
         )
 
 
-def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
+def connect(
+    path: Path | str, *, read_only: bool = False, check_same_thread: bool = True,
+) -> sqlite3.Connection:
     """Open the database with the pragmas Onigiri depends on.
 
     Args:
         path: Database file path.
         read_only: Open read-only. Used for anything executing user-authored SQL.
+        check_same_thread: Disable only when a request's sequential work can move
+            between worker threads. The connection must not be shared by requests.
 
     Returns:
         A connection with ``row_factory`` set to :class:`sqlite3.Row`.
@@ -40,9 +44,10 @@ def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
     _check_sqlite_version()
     path = Path(path)
     if read_only:
-        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True,
+                               check_same_thread=check_same_thread)
     else:
-        conn = sqlite3.connect(path)
+        conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     # foreign_keys defaults OFF and is per-connection; the cascade guarantee
     # silently does not exist without this.

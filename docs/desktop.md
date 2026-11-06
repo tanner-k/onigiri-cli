@@ -32,6 +32,55 @@ Save edits before quitting: this first local build has no unsaved-change prompt.
 Saved work persists in SQLite; window size, route, and display preferences are
 not restored across app launches. Navigate → Reload refreshes the current view.
 
+## Agent terminals and product planning
+
+Open **Sessions** in the desktop app, **Agent sessions** on an item, or
+**Product planning** on a project.
+Choose Claude Code or Codex, an attachment, and its registered checkout (or an
+existing Git worktree). The CLI must already be installed and signed in. The
+terminal uses that agent's normal interactive interface, including its own
+permission prompts. No API keys are copied into Onigiri.
+
+Sessions can attach to any hierarchy level:
+
+- **Project:** the Product planning buttons open a place for direction,
+  priorities, discovery, and backlog planning across releases.
+- **Epic:** release planning and coordination across stories.
+- **Story:** a feature conversation that can continue across several tasks.
+- **Task:** a focused unit of implementation or investigation.
+
+Use the opening request to describe what you want the agent to do. Current
+scope, ancestors, child work, and decision memory are supplied as context.
+The terminal panel supports typing, paste, ANSI output, and resizing. Hide it
+or navigate to another Onigiri page without stopping the agent. **Reconnect**
+reattaches to the existing process; it does not start another one.
+
+**Current task focus** records which descendant task the session is associated
+with. Tell the agent in the terminal when you want to change what it is doing;
+changing this field does not inject commands into an active conversation. The
+agent still claims and updates each task through the ordinary Onigiri workflow.
+Attaching to a story or epic does not claim its children, and an agent exiting
+does not mark work complete.
+
+**Stop agent** ends that owned process. **Resume conversation** starts the same
+agent conversation using its saved native ID and refreshes the Onigiri context.
+Closing the Mac window hides it and keeps sessions running. Command-Q asks for
+confirmation if sessions are active: Cancel keeps them running; Stop and Quit
+ends them before shutting down the private server. After reopening, use Sessions
+to resume saved conversations. A resumed conversation preserves its history;
+interrupted shell commands may need restarting. Onigiri does not automatically
+resume agents or run them after quitting.
+
+Session metadata is stored in the existing SQLite store. Terminal scrollback
+is bounded and held in memory; the agent maintains its conversation history in
+its own normal storage. After a crash, previous running entries are shown as
+interrupted. Process lifecycle is reported directly: **running** means the CLI
+is open, including when it is waiting for your input.
+
+The terminal endpoints require the desktop's per-launch cookie and same-origin
+writes. Ordinary `oni serve` continues to provide the planning interface without
+the ability to launch or interact with agent processes.
+
 ## CLI and browser access
 
 Existing Python installations continue to work:

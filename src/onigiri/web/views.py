@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BeforeValidator
 
@@ -81,7 +81,7 @@ def project_context(request: Request, conn: sqlite3.Connection, project: query.P
         "project_action": path,
         # Changing projects leaves any previous subtree behind.
         "project_filters": [(name, value) for name, value in request.query_params.multi_items()
-                            if name not in {"project", "under"}],
+                            if name not in {"project", "under", "scope"}],
         "history_filters": [(name, value) for name, value in request.query_params.multi_items()
                             if name != "show_closed"],
     }
@@ -109,6 +109,24 @@ def _in_project(item: Item, project: query.ProjectScope) -> bool:
 
 
 router = APIRouter(dependencies=[Depends(_project_context)])
+
+
+@router.get("/sessions", response_class=HTMLResponse)
+def sessions_page(request: Request, scope: str | None = None,
+                  conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
+    """Launch at any hierarchy level and return to the desktop's saved sessions."""
+    from onigiri.web.session_api import session_options
+
+    if request.app.state.agent_sessions is None:
+        raise HTTPException(404, "Agent terminals are available in the desktop app")
+    if scope:
+        item = items_mod.get_item(conn, scope)
+        if item is None or not _in_project(item, request.state.project):
+            return _page(request, "404.html", {"key": scope}, status_code=404)
+    return _page(request, "sessions.html", {
+        "session_items": session_options(conn, project=request.state.project),
+        "initial_scope": scope or "",
+    })
 
 DASHBOARD_LABELS = {
     "total": "tasks",

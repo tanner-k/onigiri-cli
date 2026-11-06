@@ -1,0 +1,23 @@
+<aside id="terminal-drawer" class="terminal-drawer" aria-label="Agent terminal" hidden>
+  <header class="terminal-toolbar">
+    <div><strong id="terminal-title">Agent session</strong> <span id="terminal-status" class="label"></span></div>
+    <div class="terminal-actions">
+      <button type="button" id="terminal-reconnect">Reconnect</button>
+      <button type="button" id="terminal-resume" hidden>Resume conversation</button>
+      <button type="button" id="terminal-stop" hidden>Stop agent</button>
+      <button type="button" id="terminal-close" aria-label="Hide terminal">Hide</button>
+    </div>
+  </header>
+  <p id="terminal-attachment" class="terminal-meta"></p>
+  <form id="terminal-focus" class="terminal-focus">
+    <label for="terminal-height">Terminal height</label>
+    <input id="terminal-height" type="range" min="20" max="65" step="5" value="40" aria-label="Terminal height as a percentage of the window">
+    <label for="terminal-task">Current task focus</label>
+    <select id="terminal-task" name="task_key"><option value="">No task selected</option></select>
+    <button type="submit">Set focus</button>
+  </form>
+  <p id="terminal-message" class="session-message" role="status" aria-live="polite"></p>
+  <div id="terminal-screen" class="terminal-screen" aria-label="Interactive agent terminal"></div>
+  <p class="terminal-help">Hiding this panel or navigating keeps the agent running. Stop ends the process; resume reopens its saved conversation when available.</p>
+</aside>
+<button id="terminal-reopen" class="terminal-reopen" type="button" hidden>Show agent terminal</button>

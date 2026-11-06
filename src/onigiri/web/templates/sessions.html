@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — Agent sessions{% endblock %}
+{% block content %}
+<section id="sessions-page" data-scope="{{ initial_scope or '' }}" data-projects='{{ project_keys|tojson }}'>
+  <header class="sessions-heading"><div><h1>Agent sessions</h1><p>Plan the product or work on an epic, story, or task with Claude Code or Codex.</p></div><button type="button" id="sessions-refresh">Refresh sessions</button></header>
+  <section class="session-planning" aria-labelledby="planning-title">
+    <h2 id="planning-title">Product planning</h2>
+    <p>Keep an ongoing conversation attached to the project. Select a task focus as the work becomes concrete.</p>
+    <div class="planning-projects">
+      {% for row in session_items if row.kind == 'project' %}<button type="button" class="planning-project" data-planning-scope="{{ row.key }}">{{ row.title }} <small>{{ row.key }}</small></button>{% else %}<p class="fg-muted">No projects in this view.</p>{% endfor %}
+    </div>
+  </section>
+  <section class="session-launch-panel" aria-labelledby="launch-title">
+    <h2 id="launch-title">Start a session</h2>
+    <form id="session-launch" class="session-launch">
+      <label>Attachment<select name="item_key" id="session-attachment" required>{% for row in session_items %}<option value="{{ row.key }}" {% if row.key == initial_scope %}selected{% endif %}>{{ row.key }} · {{ row.kind }} · {{ row.title }}</option>{% endfor %}</select></label>
+      <label>Agent<select name="provider" id="session-provider" required disabled><option value="">Checking installed agents…</option></select></label>
+      <label class="session-wide">Working directory<input name="cwd" id="session-cwd" placeholder="Registered project checkout" autocomplete="off" required></label>
+      <label class="session-wide">Opening request <span class="fg-muted">(optional)</span><textarea name="prompt" rows="3" placeholder="What would you like to work through?"></textarea></label>
+      <p id="session-provider-help" class="session-wide fg-muted"></p>
+      <button type="submit" id="session-start" disabled>Start session</button>
+      <p id="session-launch-message" class="session-message" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+  <section aria-labelledby="saved-title">
+    <div class="sessions-heading"><h2 id="saved-title">Active and saved sessions</h2><label>Show scope<select id="session-scope"><option value="">{{ "Selected projects" if project_keys else "All projects" }}</option>{% for row in session_items %}<option value="{{ row.key }}" {% if row.key == initial_scope %}selected{% endif %}>{{ row.key }} · {{ row.title }}</option>{% endfor %}</select></label></div>
+    <p id="session-list-message" class="session-message" role="status" aria-live="polite">Loading sessions…</p>
+    <div id="session-list" class="session-list"></div>
+  </section>
+</section>
+<script id="session-options" type="application/json">{{ session_items|tojson }}</script>
+{% endblock %}

@@ -248,3 +248,20 @@ CREATE TABLE IF NOT EXISTS memory (
   CHECK (source_type != 'chat' OR session IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_project ON memory(project_id, state);
+
+-- App-owned terminal registry; native provider IDs are separate from task claims.
+CREATE TABLE IF NOT EXISTS agent_session (
+  id TEXT PRIMARY KEY,
+  item_key TEXT NOT NULL REFERENCES item(key) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+  cwd TEXT NOT NULL,
+  native_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('running','stopped','exited','failed','interrupted')),
+  task_key TEXT REFERENCES item(key) ON DELETE SET NULL,
+  tasks TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  exit_code INTEGER,
+  error TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS agent_session_scope ON agent_session(item_key);

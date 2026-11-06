@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
 
 HARNESS = r"""
 import json, sys, types
-import WebKit
+import AppKit, WebKit
 from webview.platforms.cocoa import BrowserView
 from onigiri.desktop import _cocoa, runtime
 
@@ -33,7 +33,7 @@ ORIGIN = "http://127.0.0.1:50123"
 opened, loaded = [], []
 runtime.webbrowser.open = opened.append
 desktop = runtime.Desktop(types.SimpleNamespace(load_url=loaded.append))
-desktop.server = types.SimpleNamespace(url=ORIGIN)
+desktop.server = types.SimpleNamespace(url=ORIGIN, stop=lambda: None)
 assert _cocoa.install(desktop)
 
 
@@ -100,6 +100,37 @@ result["loaded"] = loaded
 result["sign_in_waits_for_clear"] = desktop.before_sign_in is _cocoa.clear_website_data
 # Swapping WebKitHost would recurse: its methods call super(BrowserView.WebKitHost, self).
 result["webkit_host_untouched"] = BrowserView.WebKitHost.__name__ == "WebKitHost"
+
+# Native quit must not call pywebview's worker-only confirmation dialog:
+# it posts to this main thread and waits, so that path would deadlock.
+prompts, stops = [], []
+active = [1]
+desktop.agent_sessions = types.SimpleNamespace(
+    active_count=lambda: active[0], shutdown=lambda: stops.append("agents"))
+desktop.hide_on_close = True
+desktop.window.hide = lambda: None
+desktop.window.create_confirmation_dialog = lambda *args: (_ for _ in ()).throw(
+    AssertionError("worker-only confirmation called on native quit"))
+answer = [False]
+display = BrowserView.display_confirmation_dialog
+BrowserView.display_confirmation_dialog = staticmethod(
+    lambda first, second, message: prompts.append([first, second, message]) or answer[0])
+app_delegate = BrowserView._shared_app_delegate
+instances = BrowserView.instances.copy()
+BrowserView.instances.clear()  # no actual windows to ask the superclass to close
+result["quit_cancel"] = app_delegate.applicationShouldTerminate_(BrowserView.app)
+result["native_cancel"] = AppKit.NSTerminateCancel
+result["cancel_preserves_sessions"] = not stops and not desktop._quitting
+result["cancel_still_hides"] = desktop.on_closing() is False
+answer[0] = True
+result["quit_confirm"] = app_delegate.applicationShouldTerminate_(BrowserView.app)
+result["native_now"] = AppKit.NSTerminateNow
+result["confirm_really_closes"] = desktop.on_closing() is None
+app_delegate.applicationWillTerminate_(None)
+result["quit_stops"] = stops
+result["quit_prompts"] = prompts
+BrowserView.display_confirmation_dialog = staticmethod(display)
+BrowserView.instances.update(instances)
 
 # --- clear_website_data, on a throwaway in-memory store ----------------------
 import threading, time
@@ -174,6 +205,24 @@ def outcome(tmp_path_factory: pytest.TempPathFactory) -> dict[str, object]:
 def test_pywebview_builds_onigiris_delegates(outcome: dict[str, object]) -> None:
     assert outcome["delegate_is_ours"]
     assert outcome["app_delegate_is_ours"]
+
+
+def test_native_quit_cancel_preserves_sessions_and_can_still_hide(
+    outcome: dict[str, object],
+) -> None:
+    assert outcome["quit_cancel"] == outcome["native_cancel"]
+    assert outcome["cancel_preserves_sessions"]
+    assert outcome["cancel_still_hides"]
+
+
+def test_native_quit_confirmation_stops_owned_agents(
+    outcome: dict[str, object],
+) -> None:
+    assert outcome["quit_confirm"] == outcome["native_now"]
+    assert outcome["confirm_really_closes"]
+    assert outcome["quit_stops"] == ["agents"]
+    assert len(outcome["quit_prompts"]) == 2
+    assert all(prompt[:2] == ["Stop and Quit", "Cancel"] for prompt in outcome["quit_prompts"])
 
 
 def test_the_apps_own_origin_and_srcdoc_are_allowed(outcome: dict[str, object]) -> None:

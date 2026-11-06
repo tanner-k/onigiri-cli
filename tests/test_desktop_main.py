@@ -99,10 +99,14 @@ def test_main_opens_the_window_signs_in_and_cleans_up(
     # Stand-in for the macOS hooks installing; their real behavior is
     # covered in test_desktop_cocoa.py.
     monkeypatch.setattr(desktop_pkg, "_install_native", lambda desktop: None)
+    sessions: list[object] = []
 
     def gui_loop(boot: Callable[[], None]) -> None:
         boot()
         window = webview.windows[0]
+        (on_closing,) = window.events.closing.handlers
+        assert on_closing.__self__.agent_sessions is not None
+        sessions.append(on_closing.__self__.agent_sessions)
         # A second launch while the app runs focuses this window.
         assert SingleInstance(home).notify()
         assert window.became_visible.wait(5)
@@ -119,6 +123,8 @@ def test_main_opens_the_window_signs_in_and_cleans_up(
     assert webview.start_options["private_mode"] is False
     on_closing = window.events.closing.handlers[0]
     assert on_closing.__self__.hide_on_close
+    assert on_closing.__self__.agent_sessions is None
+    assert sessions[0].active_count() == 0
     # pywebview already supplies a View menu; a second one would duplicate it.
     assert webview.start_options["menu"] == [
         ("menu", "Navigate", [("action", "Reload", on_closing.__self__.reload)])

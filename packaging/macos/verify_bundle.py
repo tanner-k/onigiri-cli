@@ -87,8 +87,10 @@ def verify(app: Path) -> None:
                             log.seek(0)
                             raise RuntimeError(f'Bundled oni serve did not start: {log.read()}')
                         time.sleep(.1)
-                with opener.open(f'http://127.0.0.1:{port}/static/app.js', timeout=2) as response:
-                    assert response.status == 200 and len(response.read()) > 100
+                for asset in ('app.js', 'sessions.js', 'sessions.css', 'vendor/xterm.js',
+                              'vendor/xterm.css', 'vendor/addon-fit.js'):
+                    with opener.open(f'http://127.0.0.1:{port}/static/{asset}', timeout=2) as response:
+                        assert response.status == 200 and len(response.read()) > 100
             finally:
                 server.terminate()
                 try:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import threading
 
+import AppKit
 import Foundation
 import objc
 import WebKit
@@ -99,8 +100,8 @@ class OnigiriBrowserDelegate(BrowserView.BrowserDelegate):  # type: ignore[misc]
 class OnigiriAppDelegate(BrowserView.AppDelegate):  # type: ignore[misc]
     def applicationShouldTerminate_(self, app):  # type: ignore[no-untyped-def]
         # Cmd+Q, Dock › Quit, logout: closing must not turn into hiding.
-        if _desktop is not None:
-            _desktop.will_quit()
+        if _desktop is not None and not _desktop.will_quit():
+            return AppKit.NSTerminateCancel
         return objc.super(OnigiriAppDelegate, self).applicationShouldTerminate_(app)
 
     @objc.typedSelector(b"Z@:@Z")
@@ -123,4 +124,8 @@ def install(desktop: Desktop) -> bool:
     BrowserView._shared_app_delegate = OnigiriAppDelegate.alloc().init()
     BrowserView.BrowserDelegate = OnigiriBrowserDelegate
     desktop.before_sign_in = clear_website_data
+    # pywebview's public dialog posts to the main thread, then waits for it.
+    desktop.confirm_quit = lambda title, message: BrowserView.display_confirmation_dialog(
+        "Stop and Quit", "Cancel", message
+    )
     return True

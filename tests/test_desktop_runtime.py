@@ -9,7 +9,10 @@ from __future__ import annotations
 import http.client
 import socket
 import sqlite3
+import sys
+import types
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -214,6 +217,196 @@ def test_navigation_policy(url: str, action: str) -> None:
 
 
 # --- Close hides, quit stops only the owned server ---------------------------
+
+
+class FakeAgentSessions:
+    def __init__(self, *, active: int = 1) -> None:
+        self.active = active
+        self.stops = 0
+
+    def active_count(self) -> int:
+        return self.active
+
+    def shutdown(self) -> None:
+        self.stops += 1
+        self.active = 0
+
+
+def test_agent_sessions_are_not_created_before_boot(desktop: runtime.Desktop) -> None:
+    assert desktop.agent_sessions is None
+
+
+def test_cancelling_quit_keeps_agents_and_hide_behavior(
+    desktop: runtime.Desktop, window: FakeWindow,
+) -> None:
+    agents = FakeAgentSessions(active=2)
+    desktop.agent_sessions = agents
+    desktop.hide_on_close = True
+    window.confirm = False
+
+    assert desktop.will_quit() is False
+    assert agents.active_count() == 2
+    assert agents.stops == 0
+    assert desktop.on_closing() is False
+    assert window.hidden == 1
+    assert "2" in window.prompts[0]
+    assert "stop" in window.prompts[0].lower()
+    assert "resume" in window.prompts[0].lower()
+
+
+def test_confirmed_quit_closes_then_shutdown_stops_agents(
+    desktop: runtime.Desktop, window: FakeWindow,
+) -> None:
+    agents = FakeAgentSessions()
+    desktop.agent_sessions = agents
+    desktop.hide_on_close = True
+
+    assert desktop.will_quit() is True
+    assert desktop.on_closing() is None
+    assert window.hidden == 0
+    desktop.shutdown()
+    desktop.shutdown()
+    assert agents.stops == 1
+
+
+def test_quit_without_active_agents_needs_no_confirmation(
+    desktop: runtime.Desktop, window: FakeWindow,
+) -> None:
+    desktop.agent_sessions = FakeAgentSessions(active=0)
+    window.confirm = False
+    assert desktop.will_quit() is True
+    assert window.prompts == []
+
+
+def test_native_quit_confirmation_avoids_the_worker_only_window_dialog(
+    desktop: runtime.Desktop, window: FakeWindow,
+) -> None:
+    desktop.agent_sessions = FakeAgentSessions()
+    prompts: list[tuple[str, str]] = []
+    desktop.confirm_quit = lambda title, message: prompts.append((title, message)) or False
+    assert desktop.will_quit() is False
+    assert len(prompts) == 1
+    assert window.prompts == []
+
+
+def test_shutdown_stops_agents_before_the_server_and_is_idempotent(
+    desktop: runtime.Desktop,
+) -> None:
+    stopped: list[str] = []
+    desktop.agent_sessions = types.SimpleNamespace(shutdown=lambda: stopped.append("agents"))
+    desktop.server = types.SimpleNamespace(stop=lambda: stopped.append("server"))
+    desktop.shutdown()
+    desktop.shutdown()
+    assert stopped == ["agents", "server"]
+
+
+def test_agent_shutdown_failure_still_stops_the_server_and_can_retry(
+    desktop: runtime.Desktop,
+) -> None:
+    stopped: list[str] = []
+
+    def stop_agents() -> None:
+        stopped.append("agents")
+        if len(stopped) == 1:
+            raise RuntimeError("shutdown interrupted")
+
+    desktop.agent_sessions = types.SimpleNamespace(shutdown=stop_agents)
+    desktop.server = types.SimpleNamespace(stop=lambda: stopped.append("server"))
+    with pytest.raises(RuntimeError, match="shutdown interrupted"):
+        desktop.shutdown()
+    assert desktop.server is None
+    assert desktop.agent_sessions is not None
+    desktop.shutdown()
+    assert desktop.agent_sessions is None
+    assert stopped == ["agents", "server", "agents"]
+
+
+def test_shutdown_while_boot_waits_for_webkit_cannot_start_agents_later(
+    desktop: runtime.Desktop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _make_store()
+    desktop.before_sign_in = desktop.shutdown
+    created: list[Path] = []
+    monkeypatch.setitem(sys.modules, "onigiri.agent_sessions", types.SimpleNamespace(
+        SessionManager=lambda path: created.append(path)))
+    desktop.boot()
+    assert created == []
+    assert desktop.server is None
+
+
+def test_hiding_and_navigating_preserve_agent_processes(
+    desktop: runtime.Desktop, window: FakeWindow,
+) -> None:
+    agents = FakeAgentSessions()
+    desktop.agent_sessions = agents
+    desktop.hide_on_close = True
+    desktop.server = types.SimpleNamespace(url=ORIGIN, stop=lambda: None)
+    assert desktop.admit_navigation(ORIGIN + "/sessions", user_click=True)
+    assert desktop.on_closing() is False
+    assert agents.active_count() == 1
+    assert agents.stops == 0
+    assert window.prompts == []
+
+
+def test_boot_initializes_sessions_after_schema_and_passes_them_to_the_app(
+    desktop: runtime.Desktop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _make_store()
+    agents = FakeAgentSessions(active=0)
+    paths: list[Path] = []
+    apps: list[dict[str, object]] = []
+
+    def manager(path: Path) -> FakeAgentSessions:
+        with closing(sqlite3.connect(path)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        paths.append(path)
+        return agents
+
+    monkeypatch.setitem(
+        sys.modules, "onigiri.agent_sessions", types.SimpleNamespace(SessionManager=manager)
+    )
+    create_app = runtime.create_app
+    monkeypatch.setattr(runtime, "create_app", lambda **kwargs: (
+        apps.append(kwargs) or create_app(desktop=kwargs["desktop"])
+    ))
+    desktop.boot()
+    assert paths == [config.db_path()]
+    assert apps == [{"desktop": desktop.session, "agent_sessions": agents}]
+    assert desktop.agent_sessions is agents
+
+
+def test_failed_startup_stops_sessions_and_retry_gets_a_fresh_manager(
+    desktop: runtime.Desktop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _make_store()
+    managers: list[FakeAgentSessions] = []
+
+    def manager(path: Path) -> FakeAgentSessions:
+        agents = FakeAgentSessions(active=0)
+        managers.append(agents)
+        return agents
+
+    monkeypatch.setitem(
+        sys.modules, "onigiri.agent_sessions", types.SimpleNamespace(SessionManager=manager)
+    )
+    create_app = runtime.create_app
+    monkeypatch.setattr(runtime, "create_app", lambda **kwargs: create_app(desktop=kwargs["desktop"]))
+    wait_ready = ManagedServer.wait_ready
+
+    def fail(*args: object) -> None:
+        raise ServerError("not ready")
+
+    monkeypatch.setattr(ManagedServer, "wait_ready", fail)
+    desktop.boot()
+    assert managers[0].stops == 1
+    assert desktop.agent_sessions is None
+    assert desktop.server is None
+
+    monkeypatch.setattr(ManagedServer, "wait_ready", wait_ready)
+    desktop.boot()
+    assert len(managers) == 2
+    assert desktop.agent_sessions is managers[1]
+    assert desktop.server is not None
 
 
 def test_closing_hides_the_window_when_the_app_can_be_reopened(

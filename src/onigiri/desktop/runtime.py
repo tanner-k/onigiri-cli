@@ -12,12 +12,15 @@ import threading
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 from urllib.parse import urlsplit
 
 from onigiri import config, db
 from onigiri.desktop.server import ManagedServer
 from onigiri.web.app import DesktopSession, create_app
+
+if TYPE_CHECKING:
+    from onigiri.agent_sessions import SessionManager
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +99,9 @@ class Desktop:
         self.window = window
         self.session = DesktopSession()
         self.server: ManagedServer | None = None
+        self.agent_sessions: SessionManager | None = None
+        #: Native quit runs on the main thread; pywebview's dialog waits for it.
+        self.confirm_quit: Callable[[str, str], bool] | None = None
         #: Set by the native layer once it can bring a hidden window back.
         self.hide_on_close = False
         #: Why the window cannot be made safe; boot then shows it and starts
@@ -106,6 +112,7 @@ class Desktop:
         self.before_sign_in: Callable[[], None] | None = None
         self._quitting = False
         self._booting = threading.Lock()
+        self._lifecycle = threading.RLock()
 
     # --- startup -------------------------------------------------------------
 
@@ -123,6 +130,8 @@ class Desktop:
             self._booting.release()
 
     def _boot(self) -> None:
+        if self._quitting:
+            return
         store = config.home() / "onigiri.db"
         if self.refusal is not None:
             self.window.load_html(
@@ -147,16 +156,27 @@ class Desktop:
                 db.init_schema(conn)
             finally:
                 conn.close()
-            if self.server is None:
-                self.server = ManagedServer(create_app(desktop=self.session))
-                self.server.start()
-            self.server.wait_ready(READY_TIMEOUT)
+            with self._lifecycle:
+                if self._quitting:
+                    return
+                if self.agent_sessions is None:
+                    from onigiri.agent_sessions import SessionManager
+
+                    self.agent_sessions = SessionManager(config.db_path())
+                if self.server is None:
+                    self.server = ManagedServer(create_app(
+                        desktop=self.session, agent_sessions=self.agent_sessions
+                    ))
+                    self.server.start()
+                self.server.wait_ready(READY_TIMEOUT)
+                server = self.server
         except Exception as exc:
             log.exception("desktop startup failed")
-            self._stop_server()
+            self._stop_resources()
             self.window.load_html(error_page(exc, store), base_uri=LOCAL_BASE)
             return
-        self.window.load_url(self.server.url + self.session.bootstrap_path())
+        if not self._quitting:
+            self.window.load_url(server.url + self.session.bootstrap_path())
 
     def reload(self) -> threading.Thread | None:
         """Navigate › Reload: retry a failed startup, or reload the current page."""
@@ -206,9 +226,23 @@ class Desktop:
             return False
         return None
 
-    def will_quit(self) -> None:
-        """The app is quitting: the next close must really close."""
+    def will_quit(self) -> bool:
+        """Confirm stopping active agents; cancellation keeps the app running."""
+        if self._quitting:
+            return True
+        active = self.agent_sessions.active_count() if self.agent_sessions is not None else 0
+        if active:
+            confirm = self.confirm_quit or self.window.create_confirmation_dialog
+            if not confirm(
+                "Stop agents and quit Onigiri?",
+                f"{active} active agent session(s) will stop when Onigiri quits. "
+                "Saved conversations stay available in Sessions; resume them "
+                "after reopening Onigiri. Sessions without a saved conversation "
+                "ID cannot be resumed.\n\nCancel keeps the sessions running.",
+            ):
+                return False
         self._quitting = True
+        return True
 
     def show(self) -> None:
         """Dock reopen or a second launch: bring the window back.
@@ -227,12 +261,22 @@ class Desktop:
             finally:
                 conn.close()
         except Exception as exc:  # RuntimeError (schema) or sqlite3.Error (gone)
-            self._stop_server()
+            self._stop_resources()
             self.window.load_html(error_page(exc, store), base_uri=LOCAL_BASE)
 
     def shutdown(self) -> None:
-        """Stop the server this app owns. Safe to call repeatedly."""
-        self._stop_server()
+        """Stop owned agents before their server. Safe to call repeatedly."""
+        self._quitting = True
+        self._stop_resources()
+
+    def _stop_resources(self) -> None:
+        with self._lifecycle:
+            try:
+                if self.agent_sessions is not None:
+                    self.agent_sessions.shutdown()
+                    self.agent_sessions = None
+            finally:
+                self._stop_server()
 
     def _stop_server(self) -> None:
         if self.server is not None:
