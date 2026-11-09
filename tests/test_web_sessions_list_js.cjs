@@ -22,7 +22,7 @@ const window={document:{
   addEventListener(name,fn){if(name==='DOMContentLoaded')callbacks.push(fn);else(events[name]||=[]).push(fn);},querySelectorAll(){return[];},
   createElement(tag){return element(Symbol(tag));},
 },addEventListener(){}};
-let lifecycle='running';
+let lifecycle='running', sessionProvider='codex';
 const context={window,document:window.document,console,
   localStorage:{getItem(){return null;},setItem(){}},
   Option:class{constructor(text,value){this.textContent=text;this.value=value;}},
@@ -31,7 +31,7 @@ const context={window,document:window.document,console,
     requests.push(url);let data;
     if(url.endsWith('/capabilities'))data={providers:[{id:'codex',label:'Codex',available:true,reason:'Using bundled CLI'}]};
     else if(url.includes('/options?')){const key=decodeURIComponent(url.split('scope=')[1]);data={items:[{key,kind:'project',path:key,title:'Product',repo_path:'/tmp/demo'}]};}
-    else data={sessions:url.endsWith('scope=DEMO-3')?[]:[{id:'one',provider:'codex',item_key:'DEMO',item_title:'Product',status:lifecycle,cwd:'/tmp/demo',can_resume:lifecycle!=='running'}]};
+    else data={sessions:url.endsWith('scope=DEMO-3')?[]:[{id:'one',provider:sessionProvider,item_key:'DEMO',item_title:'Product',status:lifecycle,cwd:'/tmp/demo',can_resume:lifecycle!=='running'}]};
     return{ok:true,status:200,json:async()=>data};
   },
 };
@@ -55,8 +55,11 @@ vm.runInNewContext(fs.readFileSync('src/onigiri/web/static/sessions.js','utf8'),
   assert.notEqual(element('session-list').children[0],initialCard,'Details save forces a fresh Sessions list render without replacing its controls');
   const before=requests.length;window.document.hidden=true;intervals[0]();await tick();
   assert.equal(requests.length,before,'hidden pages skip background list refresh');
-  window.document.hidden=false;lifecycle='stopped';intervals[0]();await tick();
+  window.document.hidden=false;lifecycle='stopped';sessionProvider='shell';intervals[0]();await tick();
   assert.match(element('session-list').children[0].children[1].textContent,/stopped/,'periodic refresh shows actual process lifecycle');
+  assert.match(element('session-list').children[0].children[1].textContent,/Shell/);
+  assert.ok(element('session-list').children[0].children.some(node=>node.textContent==='Open new shell'));
+  assert.ok(!element('session-list').children[0].children.some(node=>node.textContent==='Resume conversation'));
   element('session-scope').value='DEMO-3';element('session-scope').events.change();await tick();
   assert.equal(requests.at(-1),'/api/sessions?scope=DEMO-3');
   assert.equal(element('session-list').children.length,0);

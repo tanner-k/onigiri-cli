@@ -13,7 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -351,6 +351,34 @@ def _migrate_v2_to_v3(conn: sqlite3.Connection, *, locked: bool = False) -> None
         raise
 
 
+def _migrate_v3_to_v4(conn: sqlite3.Connection, *, locked: bool = False) -> None:
+    """Allow shell terminals while retaining agent IDs and launch ordering."""
+    if not _begin_at(conn, 3, locked=locked):
+        return
+    try:
+        has_sessions = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session'"
+        ).fetchone() is not None
+        if has_sessions:
+            conn.execute("ALTER TABLE agent_session RENAME TO agent_session_v3")
+            conn.execute("DROP INDEX IF EXISTS agent_session_scope")
+        _schema_in_transaction(conn)
+        if has_sessions:
+            columns = "id,item_key,provider,cwd,native_id,status,task_key,tasks,created_at,updated_at,exit_code,error"
+            conn.execute(
+                f"INSERT INTO agent_session (rowid,{columns}) "
+                f"SELECT rowid,{columns} FROM agent_session_v3"
+            )
+            conn.execute("DROP TABLE agent_session_v3")
+        conn.execute("PRAGMA user_version = 4")
+        if not locked:
+            conn.commit()
+    except Exception:
+        if not locked:
+            conn.rollback()
+        raise
+
+
 def _schema_in_transaction(conn: sqlite3.Connection) -> None:
     """Run the idempotent schema DDL without executescript's implicit commit."""
     statement = ""
@@ -420,6 +448,9 @@ def _finish_schema(conn: sqlite3.Connection, version: int, *, locked: bool = Fal
         version = _user_version(conn)
     if version == 2:
         _migrate_v2_to_v3(conn, locked=locked)
+        version = _user_version(conn)
+    if version == 3:
+        _migrate_v3_to_v4(conn, locked=locked)
     if locked:
         _schema_in_transaction(conn)
     else:

@@ -289,9 +289,9 @@ def _capture_backup(source, destination, outcome: list[Exception]) -> None:
         outcome.append(exc)
 
 
-def test_existing_v3_store_gains_recall_log_table(conn: sqlite3.Connection) -> None:
+def test_existing_store_gains_recall_log_table(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE recall_log")
     conn.commit()
     db.init_schema(conn)
     assert conn.execute("SELECT count(*) FROM recall_log").fetchone()[0] == 0
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION

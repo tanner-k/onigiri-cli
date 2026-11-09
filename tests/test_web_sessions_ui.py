@@ -62,6 +62,10 @@ def test_session_page_has_safe_scoped_launch_and_saved_sessions(session_ui, tmp_
     assert 'name="cwd"' in html
     assert "Current task focus" in html
     assert "Attachment" in html
+    assert "Open with" in html
+    assert 'id="session-prompt-field"' in html
+    assert 'id="session-prompt"' in html
+    assert "remembered" in html.lower()
     assert "Product planning" in html
 
 

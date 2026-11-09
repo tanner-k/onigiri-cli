@@ -18,7 +18,7 @@
   <p class="item-actions">
     {% if pane|default(false) %}<a data-workspace-full-page href="{{ project_url('/item/' ~ item.key) }}">Open full page</a>{% endif %}
     {% if request.app.state.agent_sessions|default(none) %}
-      <a href="{{ project_url('/sessions?scope=' ~ item.key) }}"{% if pane|default(false) %} data-session-launch="{{ item.key }}"{% endif %}>{{ "Product planning" if item.kind == "project" else ("Start agent" if pane|default(false) else "Agent sessions") }}</a>
+      <a href="{{ project_url('/sessions?scope=' ~ item.key) }}"{% if pane|default(false) %} data-session-launch="{{ item.key }}"{% endif %}>{{ "Product planning" if item.kind == "project" else ("Open terminal" if pane|default(false) else "Terminal sessions") }}</a>
     {% endif %}
     <a href="{{ project_url('/item/' ~ item.key ~ '/edit') }}"{% if pane|default(false) %} data-workspace-edit="{{ item.key }}"{% endif %}>Edit item</a>
     {% if item.kind != 'task' %}

@@ -124,7 +124,7 @@ def test_fresh_schema_failure_rolls_back_and_can_restart(
 
     monkeypatch.setattr(db, "SCHEMA_PATH", current_schema)
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     conn.close()
 
 
@@ -175,7 +175,7 @@ def test_migrates_v0_schema_data_and_parentless_tasks_once(
 
     db.init_schema(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone() is None
     deleted = conn.execute(
         "SELECT field,new,actor FROM event WHERE item_key = 'INBOX-1'"
@@ -344,7 +344,7 @@ def test_migrates_v1_items_to_claim_and_revision_columns(conn: sqlite3.Connectio
         "SELECT revision,claim_owner,claim_session,claim_token,claim_expires_at FROM item WHERE key = 'AUTH'"
     ).fetchone()
     assert tuple(row) == (1, None, None, None, None)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     db.init_schema(conn)
     assert conn.execute("SELECT count(*) FROM item WHERE key = 'AUTH'").fetchone()[0] == 1
 
@@ -363,7 +363,7 @@ def test_migrates_v2_items_to_nullable_check_evidence(conn: sqlite3.Connection) 
 
     row = conn.execute("SELECT last_check FROM item WHERE key = 'AUTH'").fetchone()
     assert row["last_check"] is None
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def test_v2_store_gets_current_tables_on_first_open(conn: sqlite3.Connection) -> None:
@@ -377,11 +377,11 @@ def test_v2_store_gets_current_tables_on_first_open(conn: sqlite3.Connection) ->
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"memory", "recall_log"} <= tables
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def _make_old_store(path, version: int) -> None:
-    """Build a store at schema 1 or 2 by stripping newer columns off a v3 one."""
+    """Build a store at schema 1 or 2 by stripping newer columns off the current one."""
     conn = db.connect(path)
     try:
         db.init_schema(conn)

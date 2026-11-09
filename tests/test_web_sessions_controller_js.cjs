@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const events = {}, timers = new Map(), requests = [], identities = [], terminals = [];
-let nextTimer = 0, fits = 0;
+let nextTimer = 0, fits = 0, createFails = false;
+const confirmations = [];
 const nodes = new Map();
 function element(id) {
   if (!nodes.has(id)) nodes.set(id, {
@@ -16,8 +17,9 @@ function element(id) {
   });
   return nodes.get(id);
 }
-const session = {id:'one',item_key:'OLD-3',project_key:'CURRENT',item_title:'Product',provider:'claude',cwd:'/tmp',status:'running',task_key:null};
+let session = {id:'one',item_key:'OLD-3',project_key:'CURRENT',item_title:'Product',provider:'claude',cwd:'/tmp',status:'running',task_key:null};
 const window = {
+  confirm(message) { confirmations.push(message); return false; },
   document: {
     hidden:false, body:{style:{},classList:{toggle(){}}}, getElementById(id) { return id === 'sessions-page' ? null : element(id); },
     addEventListener(name,callback) { (events[name] ||= []).push(callback); },
@@ -45,7 +47,10 @@ const context = {
     if(url.includes('/options?')) { const scope=decodeURIComponent(url.split('scope=')[1]);data={items:[{key:scope,kind:'story',path:'OTHER/'+scope,title:'Other item',repo_path:'/tmp/other'},{key:'OLD-4',kind:'task',path:'CURRENT/OLD-4',title:'Focus task'}]}; }
     else if(url.endsWith('/capabilities')) data={providers:[{id:'claude',label:'Claude Code',available:true}]};
     else if(url.includes('/output?')) data={data:url.includes('after=0')?'ready':' next',cursor:5,session:{...session}};
-    else if(url==='/api/sessions' && options.method==='POST') data={...session,id:'two',item_key:'OTHER',project_key:'OTHER'};
+    else if(url==='/api/sessions' && options.method==='POST') {
+      if(createFails)return {ok:false,status:503,json:async()=>({error:'Create response lost'})};
+      data={...session,...JSON.parse(options.body),id:session.id==='one'?'two':'three',project_key:'OTHER',status:'running'};session={...data};
+    }
     else data={...session};
     if(url.endsWith('/focus')) { session.task_key=JSON.parse(options.body).task_key;data={...session}; }
     return {ok:true,status:200,json:async()=>data};
@@ -88,5 +93,27 @@ vm.runInNewContext(fs.readFileSync('src/onigiri/web/static/sessions.js','utf8'),
   const creates=requests.filter(request=>request.url==='/api/sessions'&&request.options.method==='POST');
   assert.equal(creates.length,1,'explicit Start launches exactly once');
   assert.equal(JSON.parse(creates[0].options.body).item_key,'OTHER');
+  session={...session,provider:'shell',item_key:'OLD-3',project_key:'CURRENT',cwd:'/tmp/prior-worktree',task_key:'OLD-4',status:'exited',can_resume:false};
+  await element('terminal-reconnect').events.click();await tick();
+  assert.equal(element('terminal-title').textContent,'Shell · OLD-3');
+  assert.equal(element('terminal-resume').hidden,false);
+  assert.equal(element('terminal-resume').textContent,'Open new shell');
+  assert.match(element('terminal-message').textContent,/fresh shell.*launch directory/);
+  assert.equal(element('terminal-stop').textContent,'Stop shell');
+  const beforeReopen=requests.length;
+  const reopen=element('terminal-resume').events.click();await element('terminal-resume').events.click();await reopen;await tick();
+  const shellCreates=requests.slice(beforeReopen).filter(request=>request.url==='/api/sessions'&&request.options.method==='POST');
+  assert.equal(shellCreates.length,1,'Open new shell is serialized and creates exactly once');
+  assert.deepEqual(JSON.parse(shellCreates[0].options.body),{item_key:'OLD-3',provider:'shell',cwd:'/tmp/prior-worktree',task_key:'OLD-4',prompt:''});
+  assert.ok(!requests.slice(beforeReopen).some(request=>request.url.endsWith('/resume')),'shell reopening never claims conversation resume');
+  assert.equal(element('terminal-status').textContent,'running');
+  assert.equal(element('terminal-resume').hidden,true);
+  const beforeCancel=requests.length;await element('terminal-stop').events.click();
+  assert.match(confirmations.at(-1),/shell and its running commands/);
+  assert.equal(requests.length,beforeCancel,'cancelling Stop keeps the shell running');
+  session={...session,status:'stopped'};await element('terminal-reconnect').events.click();await tick();createFails=true;
+  await element('terminal-resume').events.click();
+  assert.match(element('terminal-message').textContent,/Check saved sessions before retrying/,'uncertain reopen does not invite blind duplicate creation');
+  assert.equal(element('terminal-resume').disabled,false);
   console.log('workspace session continuity, cursor, focus, identity, scoped launch and explicit Start: passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

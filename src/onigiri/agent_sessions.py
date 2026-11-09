@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import select
 import shutil
 import signal
@@ -24,7 +25,7 @@ from onigiri import db, events, keys, repos
 
 OUTPUT_LIMIT = 512 * 1024
 INPUT_LIMIT = 65536
-PROVIDERS = {'claude': 'Claude Code', 'codex': 'Codex'}
+PROVIDERS = {'claude': 'Claude Code', 'codex': 'Codex', 'shell': 'Shell'}
 
 
 def process_environment(executable: str | None = None, *, home: Path | None = None) -> dict[str, str]:
@@ -51,6 +52,16 @@ def process_environment(executable: str | None = None, *, home: Path | None = No
 
 def discover(provider: str) -> str | None:
     """Finder-launched apps don't inherit an interactive shell's PATH."""
+    if provider == 'shell':
+        try:
+            configured = pwd.getpwuid(os.getuid()).pw_shell
+        except KeyError:
+            configured = ''
+        for candidate in (configured, '/bin/zsh' if sys.platform == 'darwin' else '/bin/sh'):
+            path = Path(candidate)
+            if path.is_absolute() and path.is_file() and os.access(path, os.X_OK):
+                return str(path)
+        return None
     found = shutil.which(provider, path=process_environment()['PATH'])
     if provider != 'codex':
         return found
@@ -76,9 +87,10 @@ def _controlling_terminal() -> None:
 
 
 class _Terminal:
-    def __init__(self, process: subprocess.Popen, fd: int):
+    def __init__(self, process: subprocess.Popen, fd: int, *, shell: bool = False):
         self.process = process
         self.fd = fd
+        self.shell = shell
         self.data = ''
         self.base = 0
         self.cursor = 0
@@ -106,7 +118,8 @@ class SessionManager:
         with self._connection() as conn:
             db.init_schema(conn)
             for row in conn.execute("SELECT * FROM agent_session WHERE status='running'").fetchall():
-                self._update(conn, row['id'], status='interrupted', error='The app stopped before this terminal exited. Resume the saved conversation.')
+                action = 'Open a new shell.' if row['provider'] == 'shell' else 'Resume the saved conversation.'
+                self._update(conn, row['id'], status='interrupted', error='The app stopped before this terminal exited. ' + action)
 
     @contextmanager
     def _connection(self):
@@ -124,12 +137,17 @@ class SessionManager:
             executable = discover(key)
             reason = None
             if not executable:
-                reason = f'{label} is not installed. Install and sign in to its CLI first.'
+                reason = ('No executable login shell is available.' if key == 'shell'
+                          else f'{label} is not installed. Install and sign in to its CLI first.')
+            elif key == 'shell':
+                reason = f'Opens {executable}. Commands return to this shell when they finish.'
             elif 'ChatGPT.app/' in executable:
                 reason = 'Using the compatible Codex CLI bundled with ChatGPT.'
             providers.append({'id': key, 'label': label, 'available': executable is not None,
                               'reason': reason, 'executable': executable})
-        return {'providers': providers}
+        with self._lock, self._connection() as conn:
+            latest = conn.execute('SELECT provider FROM agent_session ORDER BY created_at DESC, rowid DESC LIMIT 1').fetchone()
+        return {'providers': providers, 'preferred_provider': latest['provider'] if latest else None}
 
     def _row(self, conn, ident):
         row = conn.execute('SELECT s.*, i.title AS item_title, i.kind AS item_kind, i.path AS scope_path FROM agent_session s JOIN item i ON i.key=s.item_key WHERE s.id=?', (ident,)).fetchone()
@@ -141,7 +159,7 @@ class SessionManager:
         result = dict(row)
         result['project_key'] = result.pop('scope_path').split('/')[0]
         result['tasks'] = json.loads(result['tasks'])
-        result['can_resume'] = bool(result['native_id']) and result['status'] != 'running'
+        result['can_resume'] = result['provider'] != 'shell' and bool(result['native_id']) and result['status'] != 'running'
         return result
 
     def _update(self, conn, ident, **values):
@@ -217,6 +235,8 @@ class SessionManager:
             raise ValueError('Unknown provider.')
         if not isinstance(prompt, str) or len(prompt.encode()) > INPUT_LIMIT:
             raise ValueError('Prompt must be text of at most 65536 bytes.')
+        if provider == 'shell' and prompt:
+            raise ValueError('Opening requests are not supported for a shell. Enter commands in the terminal after opening it.')
         with self._lock, self._connection() as conn:
             self._require_open()
             scope = self._item(conn, item_key)
@@ -225,8 +245,8 @@ class SessionManager:
             selected = self._cwd(conn, item_key, cwd)
             ident, now = str(uuid4()), keys.now()
             session = {'id': ident, 'item_key': item_key, 'provider': provider, 'cwd': selected, 'task_key': task_key}
-            context = self._context(conn, session)
-            native_id = self._native_id(provider, selected, context)
+            context = '' if provider == 'shell' else self._context(conn, session)
+            native_id = None if provider == 'shell' else self._native_id(provider, selected, context)
             conn.execute('INSERT INTO agent_session (id,item_key,provider,cwd,native_id,status,task_key,tasks,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
                          (ident, item_key, provider, selected, native_id, 'interrupted', task_key, json.dumps([task_key] if task_key else []), now, now))
             events.record(conn, item_key=item_key, field='agent_session.create', new=json.dumps({'id': ident, 'provider': provider, 'native_id': native_id, 'cwd': selected, 'task_key': task_key}), actor='agent:desktop')
@@ -305,6 +325,8 @@ class SessionManager:
         executable = discover(session['provider'])
         if not executable:
             raise RuntimeError(f"{PROVIDERS[session['provider']]} CLI is unavailable.")
+        if session['provider'] == 'shell':
+            return [executable, '-i']
         if session['provider'] == 'claude':
             return [executable, '--resume' if resume else '--session-id', session['native_id'], '--append-system-prompt', context] + ([f'Current Onigiri context refreshed:\n{context}\nContinue this conversation in the selected scope.'] if resume else [])
         if resume:
@@ -328,10 +350,14 @@ class SessionManager:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
             env = process_environment(argv[0], home=self.path.parent)
             env.update(TERM='xterm-256color', COLORTERM='truecolor')
-            process = subprocess.Popen(argv, cwd=session['cwd'], env=env, stdin=slave, stdout=slave, stderr=slave,
+            executable = argv[0]
+            if session['provider'] == 'shell':
+                # Leading '-' selects login mode across sh, zsh, bash, and csh.
+                argv = ['-' + Path(executable).name, *argv[1:]]
+            process = subprocess.Popen(argv, executable=executable, cwd=session['cwd'], env=env, stdin=slave, stdout=slave, stderr=slave,
                                        start_new_session=True, preexec_fn=_controlling_terminal, close_fds=True)
             os.set_blocking(master, False)
-            terminal = _Terminal(process, master)
+            terminal = _Terminal(process, master, shell=session['provider'] == 'shell')
             previous = self._terminals.get(ident)
             if previous:
                 terminal.base = terminal.cursor = previous.cursor + 1
@@ -343,10 +369,15 @@ class SessionManager:
             terminal.thread.start()
         except Exception as exc:
             if terminal is not None:
-                self._signal(terminal, signal.SIGKILL)
-                terminal.process.wait(timeout=1)
-                os.close(terminal.fd)
-                self._terminals.pop(ident, None)
+                try:
+                    self._signal(terminal, signal.SIGKILL)
+                except RuntimeError as cleanup:
+                    self._signal_group(terminal, signal.SIGKILL)
+                    exc = RuntimeError(f'{exc}; {cleanup}')
+                finally:
+                    terminal.process.wait(timeout=1)
+                    os.close(terminal.fd)
+                    self._terminals.pop(ident, None)
             self._update(conn, ident, status='failed', error=str(exc)[:2000])
             conn.commit()
             raise RuntimeError(f'Could not launch terminal: {exc}') from exc
@@ -394,7 +425,12 @@ class SessionManager:
                     break
         finally:
             # A CLI can exit while child processes retain the PTY; clean the owned group.
-            self._signal(terminal, signal.SIGKILL)
+            cleanup_error = None
+            try:
+                self._signal(terminal, signal.SIGKILL)
+            except RuntimeError as exc:
+                cleanup_error = str(exc)
+                self._signal_group(terminal, signal.SIGKILL)
             terminal.process.wait()
             with self._lock:
                 terminal.append(decoder.decode(b'', final=True))
@@ -404,7 +440,9 @@ class SessionManager:
             while True:
                 try:
                     with self._connection() as conn:
-                        self._update(conn, ident, status='stopped' if terminal.stopping else ('exited' if terminal.process.returncode == 0 else 'failed'), exit_code=terminal.process.returncode)
+                        status = ('failed' if cleanup_error else 'stopped' if terminal.stopping
+                                  else 'exited' if terminal.process.returncode == 0 else 'failed')
+                        self._update(conn, ident, status=status, exit_code=terminal.process.returncode, error=cleanup_error)
                     break
                 except KeyError:
                     break  # The user deleted this scope while its terminal was open.
@@ -414,6 +452,39 @@ class SessionManager:
                     time.sleep(.05)
 
     def _signal(self, terminal, sig):
+        if terminal.shell:
+            # Interactive jobs use separate groups, but keep the shell's owned SID.
+            try:
+                listing = subprocess.run(['/bin/ps', '-axo', 'pid=,stat='], capture_output=True,
+                                         text=True, check=True, timeout=.5)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise RuntimeError('Could not enumerate shell jobs; stopping them could not be confirmed.') from exc
+            groups = {}
+            for line in listing.stdout.splitlines():
+                fields = line.split()
+                if len(fields) != 2 or not fields[0].isdigit():
+                    raise RuntimeError('Could not enumerate shell jobs: unexpected process information.')
+                pid = int(fields[0])
+                if fields[1].startswith('Z'):
+                    continue
+                try:
+                    if os.getsid(pid) == terminal.process.pid:
+                        group = os.getpgid(pid)
+                        if group != terminal.process.pid:
+                            groups[group] = pid
+                except ProcessLookupError:
+                    continue
+            for group, member in groups.items():
+                try:
+                    if os.getsid(member) == terminal.process.pid and os.getpgid(member) == group:
+                        os.killpg(group, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError as exc:
+                    raise RuntimeError('Could not stop one of the shell jobs because permission was denied.') from exc
+        self._signal_group(terminal, sig)
+
+    def _signal_group(self, terminal, sig):
         try:
             os.killpg(terminal.process.pid, sig)
         except ProcessLookupError:
@@ -436,7 +507,7 @@ class SessionManager:
             terminal = self._terminals.get(session_id)
             if session['status'] == 'running' or (terminal and terminal.thread.is_alive()):
                 raise RuntimeError('This session is already running or stopping.')
-            if not session['native_id']:
+            if session['provider'] == 'shell' or not session['native_id']:
                 raise RuntimeError('This session has no recorded provider conversation ID.')
             self._cwd(conn, session['item_key'], session['cwd'])
             context = self._context(conn, session)
@@ -449,10 +520,19 @@ class SessionManager:
             terminal = self._terminals.get(session_id)
             if terminal and terminal.thread.is_alive():
                 terminal.stopping = True
-                self._signal(terminal, signal.SIGTERM)
+                try:
+                    self._signal(terminal, signal.SIGTERM)
+                except RuntimeError:
+                    terminal.stopping = False
+                    raise
         if terminal and terminal.thread.is_alive():
             terminal.thread.join(.4)
-            self._signal(terminal, signal.SIGKILL)
+            try:
+                self._signal(terminal, signal.SIGKILL)
+            except RuntimeError:
+                with self._lock:
+                    terminal.stopping = False
+                raise
             terminal.thread.join(.6)
         return self.get(session_id)
 
@@ -507,19 +587,28 @@ class SessionManager:
 
     def shutdown(self):
         self._closing.set()
+        errors = []
+        def stop_terminal(terminal, sig):
+            try:
+                self._signal(terminal, sig)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+                self._signal_group(terminal, sig)
         with self._lock:
             self._closed = True
             terminals = list(self._terminals.values())
             for terminal in terminals:
                 if terminal.thread.is_alive():
                     terminal.stopping = True
-                    self._signal(terminal, signal.SIGTERM)
+                    stop_terminal(terminal, signal.SIGTERM)
         deadline = time.monotonic() + .4
         for terminal in terminals:
             terminal.thread.join(max(0, deadline - time.monotonic()))
         for terminal in terminals:
             if terminal.thread.is_alive():
-                self._signal(terminal, signal.SIGKILL)
+                stop_terminal(terminal, signal.SIGKILL)
         deadline = time.monotonic() + 1
         for terminal in terminals:
             terminal.thread.join(max(0, deadline - time.monotonic()))
+        if errors:
+            raise RuntimeError('; '.join(dict.fromkeys(errors)))

@@ -43,14 +43,25 @@ Saved work persists in SQLite. Layout preferences survive navigation during the
 current app session, but window size, route, and display preferences are not
 restored across app launches. Unsaved drafts are not persisted to disk.
 
-## Agent terminals and product planning
+## Terminals and product planning
 
-Open **Sessions** in the desktop app, **Start agent** on an item, or
+Open **Sessions** in the desktop app, **Open terminal** on an item, or
 **Product planning** on a project.
-Choose Claude Code or Codex, an attachment, and its registered checkout (or an
-existing Git worktree). The CLI must already be installed and signed in. The
-terminal uses that agent's normal interactive interface, including its own
-permission prompts. No API keys are copied into Onigiri.
+Under **Open with**, choose **Claude Code**, **Codex**, or **Shell**, an attachment,
+and its registered checkout (or an existing Git worktree). Onigiri remembers the
+last type you launch for new terminals, including after restarting the app. You
+can change the selection before starting another terminal. If that type is no
+longer available, the form explains its fallback to an available type.
+
+Claude Code and Codex must already be installed and signed in. Their terminals
+use the normal interactive interface, including the agent's own permission
+prompts. No API keys are copied into Onigiri.
+
+**Shell** opens your configured login shell in the selected directory. Run
+commands such as Git, tests, `claude`, or `codex`; exiting a child command returns
+you to the same shell. The opening request field is only for managed agent
+sessions. Manually launched agents use their own context and conversation
+controls; Onigiri does not capture their conversation IDs for managed resume.
 
 Sessions can attach to any hierarchy level:
 
@@ -60,10 +71,10 @@ Sessions can attach to any hierarchy level:
 - **Story:** a feature conversation that can continue across several tasks.
 - **Task:** a focused unit of implementation or investigation.
 
-Use the opening request to describe what you want the agent to do. Current
+For a managed agent, use the opening request to describe what you want it to do. Current
 scope, ancestors, child work, and decision memory are supplied as context.
 The terminal panel supports typing, paste, ANSI output, and resizing. Hide it
-or navigate to another Onigiri page without stopping the agent. **Reconnect**
+or navigate to another Onigiri page without stopping the terminal. **Reconnect**
 reattaches to the existing process; it does not start another one.
 
 **Current task focus** records which descendant task the session is associated
@@ -73,7 +84,12 @@ agent still claims and updates each task through the ordinary Onigiri workflow.
 Attaching to a story or epic does not claim its children, and an agent exiting
 does not mark work complete.
 
-**Stop agent** ends that owned process. **Resume conversation** starts the same
+**Stop agent** ends that owned process. **Stop shell** ends the shell and its
+foreground/background jobs. After `exit` or Stop shell, **Open new shell** creates
+a fresh shell with the previous attachment, launch directory, and task focus.
+It does not restore jobs, environment changes, or a later directory change.
+
+**Resume conversation** starts the same
 agent conversation using its saved native ID and refreshes the Onigiri context.
 Closing the Mac window hides it and keeps sessions running. Command-Q asks for
 confirmation if sessions are active: Cancel keeps them running; Stop and Quit
@@ -90,7 +106,7 @@ is open, including when it is waiting for your input.
 
 The terminal endpoints require the desktop's per-launch cookie and same-origin
 writes. Ordinary `oni serve` continues to provide the planning interface without
-the ability to launch or interact with agent processes.
+the ability to launch or interact with terminal processes.
 
 ## CLI and browser access
 

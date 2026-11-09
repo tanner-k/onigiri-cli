@@ -142,7 +142,8 @@ def test_output_is_literal_json_and_never_cached(client, manager):
 
 
 @pytest.mark.parametrize("path,body", [
-    ("/api/sessions", {"item_key": "APP", "provider": "shell"}),
+    ("/api/sessions", {"item_key": "APP", "provider": "unknown"}),
+    ("/api/sessions", {"item_key": "APP", "provider": "shell", "prompt": "touch unexpected"}),
     ("/api/sessions", {"item_key": "APP", "provider": "claude", "command": "rm"}),
     ("/api/sessions/run-1/input", {"data": "x" * 65537}),
     ("/api/sessions/run-1/resize", {"cols": 0, "rows": 20}),
@@ -214,3 +215,9 @@ def test_request_connection_can_enter_and_exit_on_different_workers(manager, rea
     with ThreadPoolExecutor(max_workers=1) as worker:
         assert worker.submit(lambda: connection.execute("SELECT key FROM item WHERE key='APP'").fetchone()[0]).result() == "APP"
         worker.submit(connection.close).result()
+
+
+def test_shell_launch_has_same_authenticated_explicit_transport(client, manager):
+    response = client.post('/api/sessions', json={'item_key': 'APP', 'provider': 'shell'}, headers={'Origin': ORIGIN})
+    assert response.status_code == 201
+    assert manager.calls[-1] == ('create', 'APP', 'shell', {'cwd': None, 'prompt': '', 'task_key': None})

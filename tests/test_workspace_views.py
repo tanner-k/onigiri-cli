@@ -87,7 +87,7 @@ def test_fragment_session_actions_keep_inspected_scope_and_require_desktop(clien
     tree = _tree(store)
     assert 'data-session-launch' not in client.get(f'/workspace/items/{tree["t1"]}').json()["html"]
     client.app.state.agent_sessions = object()
-    for key, label in ((tree["p"], "Product planning"), (tree["t1"], "Start agent")):
+    for key, label in ((tree["p"], "Product planning"), (tree["t1"], "Open terminal")):
         html = unescape(client.get(f'/workspace/items/{key}').json()["html"])
         assert f'href="/sessions?scope={key}&project={tree["p"]}" data-session-launch="{key}">{label}</a>' in html
 

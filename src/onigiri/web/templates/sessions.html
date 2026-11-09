@@ -1,8 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Onigiri — Agent sessions{% endblock %}
+{% block title %}Onigiri — Sessions{% endblock %}
 {% block content %}
 <section id="sessions-page" data-scope="{{ initial_scope or '' }}" data-projects='{{ project_keys|tojson }}'>
-  <header class="sessions-heading"><div><h1>Agent sessions</h1><p>Plan the product or work on an epic, story, or task with Claude Code or Codex.</p></div><button type="button" id="sessions-refresh">Refresh sessions</button></header>
+  <header class="sessions-heading"><div><h1>Sessions</h1><p>Open a shell, or plan and work with Claude Code or Codex, attached to a project, epic, story, or task.</p></div><button type="button" id="sessions-refresh">Refresh sessions</button></header>
   <section class="session-planning" aria-labelledby="planning-title">
     <h2 id="planning-title">Product planning</h2>
     <p>Keep an ongoing conversation attached to the project. Select a task focus as the work becomes concrete.</p>
@@ -10,7 +10,7 @@
       {% for row in session_items if row.kind == 'project' %}<button type="button" class="planning-project" data-planning-scope="{{ row.key }}">{{ row.title }} <small>{{ row.key }}</small></button>{% else %}<p class="fg-muted">No projects in this view.</p>{% endfor %}
     </div>
   </section>
-  <p class="fg-muted">Choose Product planning above or open an item to start an agent in the Terminal pane.</p>
+  <p class="fg-muted">Choose Product planning above or open an item to choose a shell or agent in the Terminal pane.</p>
   <section aria-labelledby="saved-title">
     <div class="sessions-heading"><h2 id="saved-title">Active and saved sessions</h2><label>Show scope<select id="session-scope"><option value="">{{ "Selected projects" if project_keys else "All projects" }}</option>{% for row in session_items %}<option value="{{ row.key }}" {% if row.key == initial_scope %}selected{% endif %}>{{ row.key }} · {{ row.title }}</option>{% endfor %}</select></label></div>
     <p id="session-list-message" class="session-message" role="status" aria-live="polite">Loading sessions…</p>

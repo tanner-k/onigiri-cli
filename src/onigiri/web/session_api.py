@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from onigiri import items, query, repos
 from onigiri.web.app import get_conn
@@ -30,10 +30,16 @@ class Body(BaseModel):
 
 class Launch(Body):
     item_key: str = Field(min_length=1, max_length=128)
-    provider: Literal["claude", "codex"]
+    provider: Literal["claude", "codex", "shell"]
     cwd: str | None = Field(default=None, max_length=4096)
     prompt: str = Field(default="", max_length=16000)
     task_key: str | None = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def shell_has_no_opening_request(self):
+        if self.provider == 'shell' and self.prompt:
+            raise ValueError('Opening requests are not supported for a shell.')
+        return self
 
 
 class Input(Body):

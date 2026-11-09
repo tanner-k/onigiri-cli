@@ -253,7 +253,7 @@ CREATE INDEX IF NOT EXISTS memory_project ON memory(project_id, state);
 CREATE TABLE IF NOT EXISTS agent_session (
   id TEXT PRIMARY KEY,
   item_key TEXT NOT NULL REFERENCES item(key) ON DELETE CASCADE,
-  provider TEXT NOT NULL CHECK (provider IN ('claude','codex')),
+  provider TEXT NOT NULL CHECK (provider IN ('claude','codex','shell')),
   cwd TEXT NOT NULL,
   native_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('running','stopped','exited','failed','interrupted')),

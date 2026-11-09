@@ -232,18 +232,18 @@ class Desktop:
         return None
 
     def will_quit(self) -> bool:
-        """Confirm stopping active agents; cancellation keeps the app running."""
+        """Confirm stopping active terminals; cancellation keeps the app running."""
         if self._quitting:
             return True
         active = self.agent_sessions.active_count() if self.agent_sessions is not None else 0
         if active:
             confirm = self.confirm_quit or self.window.create_confirmation_dialog
             if not confirm(
-                "Stop agents and quit Onigiri?",
-                f"{active} active agent session(s) will stop when Onigiri quits. "
-                "Saved conversations stay available in Sessions; resume them "
-                "after reopening Onigiri. Sessions without a saved conversation "
-                "ID cannot be resumed.\n\nCancel keeps the sessions running.",
+                "Stop terminals and quit Onigiri?",
+                f"{active} active terminal session(s) and their commands will stop "
+                "when Onigiri quits. Saved agent conversations can be resumed from "
+                "Sessions. Shells reopen fresh; running commands and shell state "
+                "are not restored.\n\nCancel keeps all terminals running.",
             ):
                 return False
         self._quitting = True

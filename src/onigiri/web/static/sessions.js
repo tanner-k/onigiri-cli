@@ -88,7 +88,8 @@
     let terminal, fitAddon, resizeObserver, selected, connecting = 0, lifecyclePending = false, focusDirty = false;
     let paneVisible = !$('workspace-pane')?.hidden && !$('workspace-terminal')?.hidden;
     let launchMode = false, launchScope = null, launchExplicit = false, inspectedKey = null, launchGeneration = 0, launchPending = false, showingLaunch = false;
-    let launchItems = [], availableProvider = false, optionsReady = false;
+    let launchItems = [], providerOptions = [], launchProvider = null, providerFallback = '', availableProvider = false, optionsReady = false;
+    const providerLabel = id => ({claude:'Claude Code',codex:'Codex',shell:'Shell'}[id] || id);
     let listGeneration = 0, lastList = null;
     const storageKey = 'onigiri.agent-session';
     const stored = (value) => { try { if (value === undefined) return localStorage.getItem(storageKey); localStorage.setItem(storageKey, JSON.stringify(value)); } catch (_) { /* Private browsing may disable storage. */ } return null; };
@@ -119,19 +120,26 @@
       $('terminal-return').hidden = !selected;
     }
     function publishIdentity(session) {
-      root.OnigiriWorkspace?.setTerminalIdentity({project_key: session.project_key, title: `${session.provider === 'claude' ? 'Claude Code' : 'Codex'} · ${session.item_key}`, status: session.status});
+      root.OnigiriWorkspace?.setTerminalIdentity({project_key: session.project_key, title: `${providerLabel(session.provider)} · ${session.item_key}`, status: session.status});
     }
     function updateSession(session) {
       if (!session || !selected || session.id !== selected.id) return;
       selected = session;
-      $('terminal-title').textContent = `${session.provider === 'claude' ? 'Claude Code' : 'Codex'} · ${session.item_key}`;
+      $('terminal-title').textContent = `${providerLabel(session.provider)} · ${session.item_key}`;
       $('terminal-status').textContent = session.status;
       $('terminal-attachment').textContent = `Project: ${session.project_key || ''} · Attachment: ${session.item_key} · ${session.item_title} · ${session.cwd}`;
       $('terminal-stop').hidden = session.status !== 'running';
-      $('terminal-resume').hidden = session.status === 'running' || !session.can_resume;
+      const shell = session.provider === 'shell';
+      $('terminal-stop').textContent = shell ? 'Stop shell' : 'Stop agent';
+      $('terminal-return').textContent = shell ? 'Return to shell' : 'Return to agent';
+      $('terminal-resume').textContent = shell ? 'Open new shell' : 'Resume conversation';
+      $('terminal-resume').hidden = session.status === 'running' || (!shell && !session.can_resume);
+      $('terminal-help').textContent = shell
+        ? 'Hiding this pane keeps the shell running. Exiting an agent returns to the shell prompt. Stop closes the shell and its commands; Open new shell starts fresh in its original launch directory.'
+        : 'Hiding this pane or navigating keeps the agent running. Stop ends the process; resume reopens its saved conversation when available.';
       if (!focusDirty) $('terminal-task').value = session.task_key || '';
       if (session.error) message($('terminal-message'), session.error, true);
-      else if (session.status !== 'running') message($('terminal-message'), session.can_resume ? 'Process stopped. Resume reopens this saved conversation.' : 'Process ended. No resumable conversation ID was recorded.');
+      else if (session.status !== 'running') message($('terminal-message'), shell ? 'Shell ended. Open new shell starts a fresh shell in the original launch directory; previous jobs and environment are not restored.' : session.can_resume ? 'Process stopped. Resume reopens this saved conversation.' : 'Process ended. No resumable conversation ID was recorded.');
       terminal?.options && (terminal.options.disableStdin = session.status !== 'running');
       publishIdentity(session);
     }
@@ -218,23 +226,31 @@
     root.addEventListener('resize', resize);
     root.addEventListener('pagehide', () => { ++connecting; transport.close(); disposeTerminal(); });
     root.addEventListener('pageshow', event => { if (event.persisted && selected) connect(selected.id, {reveal: false}); });
-    async function lifecycle(action, id) {
-      if (lifecyclePending) return;
-      if (action === 'stop' && !root.confirm('Stop this agent process? You can resume later if its conversation ID has been recorded.')) return;
+    async function lifecycle(action, id, shell = false) {
+      if (lifecyclePending || launchPending) return;
+      if (action === 'stop' && !root.confirm(shell ? 'Stop this shell and its running commands? You can open a fresh shell afterward.' : 'Stop this agent process? You can resume later if its conversation ID has been recorded.')) return;
       lifecyclePending = true;
       $('terminal-stop').disabled = $('terminal-resume').disabled = true;
+      updateStart();
       try {
-        const session = await request(`/api/sessions/${encodeURIComponent(id)}/${action}`, {});
-        if (action === 'resume') await connect(session.id);
+        let session;
+        if (action === 'reopen') {
+          const previous = await request(`/api/sessions/${encodeURIComponent(id)}`);
+          if (previous.provider !== 'shell') throw new Error('Only a shell can be reopened this way.');
+          session = await request('/api/sessions', {item_key:previous.item_key,provider:'shell',cwd:previous.cwd,task_key:previous.task_key || null,prompt:''});
+          launchProvider = 'shell';
+        } else session = await request(`/api/sessions/${encodeURIComponent(id)}/${action}`, {});
+        if (action === 'resume' || action === 'reopen') await connect(session.id);
         else if (selected?.id === id) updateSession(session);
         if (page) await loadList();
       } catch (error) {
-        message($('terminal-message'), error.message, true);
-        if (page) message($('session-list-message'), error.message, true);
-      } finally { lifecyclePending = false; $('terminal-stop').disabled = $('terminal-resume').disabled = false; }
+        const notice = error.message + (action === 'reopen' ? ' Check saved sessions before retrying.' : '');
+        message($('terminal-message'), notice, true);
+        if (page) message($('session-list-message'), notice, true);
+      } finally { lifecyclePending = false; $('terminal-stop').disabled = $('terminal-resume').disabled = false; updateStart(); }
     }
-    $('terminal-stop').addEventListener('click', () => selected && lifecycle('stop', selected.id));
-    $('terminal-resume').addEventListener('click', () => selected && lifecycle('resume', selected.id));
+    $('terminal-stop').addEventListener('click', () => selected && lifecycle('stop', selected.id, selected.provider === 'shell'));
+    $('terminal-resume').addEventListener('click', () => selected && lifecycle(selected.provider === 'shell' ? 'reopen' : 'resume', selected.id));
     $('terminal-task').addEventListener('change', () => { focusDirty = true; });
     $('terminal-focus').addEventListener('submit', async event => {
       event.preventDefault();
@@ -271,17 +287,31 @@
           const color = root.OnigiriWorkspace?.projectColor(session.project_key);
           if (color !== undefined) card.classList.add(`project-color-${color}`);
           const title = document.createElement('h3'); title.textContent = `${session.item_key} · ${session.item_title}`;
-          const meta = document.createElement('p'); meta.textContent = `${session.project_key || ''} · ${session.provider === 'claude' ? 'Claude Code' : 'Codex'} · ${session.status} · Current task focus: ${session.task_key || 'none'}`;
+          const meta = document.createElement('p'); meta.textContent = `${session.project_key || ''} · ${providerLabel(session.provider)} · ${session.status} · Current task focus: ${session.task_key || 'none'}`;
           const cwd = document.createElement('p'); cwd.className = 'fg-muted'; cwd.textContent = session.cwd;
           card.append(title, meta, cwd, button('Open terminal', () => connect(session.id)));
-          if (session.status === 'running') card.append(button('Stop agent', () => lifecycle('stop', session.id)));
+          if (session.status === 'running') card.append(button(session.provider === 'shell' ? 'Stop shell' : 'Stop agent', () => lifecycle('stop', session.id, session.provider === 'shell')));
+          else if (session.provider === 'shell') card.append(button('Open new shell', () => lifecycle('reopen', session.id)));
           else if (session.can_resume) card.append(button('Resume conversation', () => lifecycle('resume', session.id)));
           if (session.error) { const error = document.createElement('p'); error.className = 'session-error'; error.textContent = session.error; card.append(error); }
           list.append(card);
         }
       } catch (error) { if (generation === listGeneration) message($('session-list-message'), error.message, true); }
     }
-    function updateStart() { start.disabled = launchPending || !optionsReady || !availableProvider || !attachment.value; }
+    function updateStart() { start.disabled = launchPending || lifecyclePending || !optionsReady || !availableProvider || !attachment.value; }
+    function providerChanged() {
+      const shell = provider.value === 'shell';
+      availableProvider = providerOptions.some(option => option.id === provider.value && option.available);
+      $('session-prompt-field').hidden = shell;
+      $('session-prompt').disabled = shell;
+      start.textContent = shell ? 'Open shell' : 'Start session';
+      const notices = providerOptions.filter(option => option.reason || !option.available).map(option => `${option.label}: ${option.reason || 'unavailable'}`);
+      if (providerFallback) notices.unshift(providerFallback);
+      if (shell) notices.push('A regular shell stays open after commands exit. Run Claude Code or Codex here when you need them.');
+      $('session-provider-help').textContent = notices.join(' · ');
+      updateStart();
+    }
+    provider.addEventListener('change', () => { launchProvider = provider.value; providerFallback = ''; providerChanged(); });
     function attachmentChanged() {
       const item = launchItems.find(item => item.key === attachment.value);
       $('session-cwd').value = item?.repo_path || '';
@@ -303,7 +333,7 @@
         showingLaunch = false;
       }
       updateStart();
-      message($('session-launch-message'), 'Loading attachment and agents…');
+      message($('session-launch-message'), 'Loading attachment and terminal options…');
       try {
         const [options, capabilities] = await Promise.all([request(`/api/sessions/options?scope=${encodeURIComponent(key)}`), request('/api/sessions/capabilities')]);
         if (generation !== launchGeneration) return;
@@ -316,15 +346,17 @@
           root.OnigiriWorkspace?.setTerminalIdentity({project_key: item?.path.split('/')[0], title: key, status: 'Ready to start'});
         }
         optionsReady = true;
+        providerOptions = capabilities.providers;
+        const preferred = launchProvider || capabilities.preferred_provider;
+        const available = providerOptions.find(option => option.id === preferred && option.available) || providerOptions.find(option => option.available);
         provider.replaceChildren();
-        for (const agent of capabilities.providers) { const option = new Option(`${agent.label}${agent.available ? '' : ' (unavailable)'}`, agent.id); option.disabled = !agent.available; provider.add(option); }
-        const available = capabilities.providers.find(agent => agent.available);
-        availableProvider = !!available;
+        for (const entry of providerOptions) { const option = new Option(`${entry.label}${entry.available ? '' : ' (unavailable)'}`, entry.id); option.disabled = !entry.available; provider.add(option); }
         provider.disabled = !available;
-        if (available) provider.value = available.id;
-        $('session-provider-help').textContent = capabilities.providers.filter(agent => agent.reason || !agent.available).map(agent => `${agent.label}: ${agent.reason || 'not installed'}`).join(' · ');
+        provider.value = available?.id || '';
+        providerFallback = preferred && available && preferred !== available.id ? `${providerLabel(preferred)} is unavailable. Using ${available.label} for this launch.` : '';
+        providerChanged();
         attachmentChanged();
-        message($('session-launch-message'), available ? '' : 'Install Claude Code or Codex, then relaunch Onigiri to start a session.', !available);
+        message($('session-launch-message'), available ? '' : 'No terminal type is available. Check your shell or install Claude Code or Codex, then relaunch Onigiri.', !available);
       } catch (error) {
         if (generation === launchGeneration) { updateStart(); message($('session-launch-message'), error.message, true); }
       }
@@ -347,13 +379,15 @@
     });
     $('session-launch').addEventListener('submit', async event => {
       event.preventDefault();
-      if (start.disabled || launchPending) return;
+      if (start.disabled || launchPending || lifecyclePending) return;
       const data = new FormData(event.target);
       launchPending = true;
       updateStart();
-      message($('session-launch-message'), 'Starting agent…');
+      message($('session-launch-message'), provider.value === 'shell' ? 'Opening shell…' : 'Starting agent…');
       try {
-        const session = await request('/api/sessions', {item_key: data.get('item_key'), provider: data.get('provider'), cwd: data.get('cwd'), prompt: data.get('prompt')});
+        const launchType = data.get('provider');
+        const session = await request('/api/sessions', {item_key: data.get('item_key'), provider: launchType, cwd: data.get('cwd'), prompt: launchType === 'shell' ? '' : data.get('prompt') || ''});
+        launchProvider = launchType;
         message($('session-launch-message'), 'Session started.');
         await connect(session.id);
         if (page) await loadList();
