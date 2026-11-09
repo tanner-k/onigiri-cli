@@ -115,3 +115,17 @@ Claude event output under `/tmp/onigiri-session-*` and
 `/tmp/onigiri-claude-native-smoke.jsonl`. The Codex acceptance stream and answer
 are `/tmp/oni-codex-smoke.jsonl` and `/tmp/oni-codex-smoke-answer.txt`. Those
 scratch files are not required for operation and are not committed with project data.
+
+## Identifying labels — November 8
+
+At the user's request, both host configurations and the reusable templates now
+set `statusMessage` to **Onigiri — Session context** for SessionStart and
+**Onigiri — First-prompt recall** for UserPromptSubmit. Commands, matchers,
+timeouts and unrelated settings are unchanged. No application rebuild is needed.
+
+Codex's native `hooks/list` confirms both labels with no errors or warnings.
+Changing this metadata changes the trusted definition hash, so the previously
+trusted Onigiri entries are now marked `modified` and need normal user trust
+review again before running. Existing trust records were not edited. Prior
+configuration files are saved in the private backup directory
+`~/.local/share/onigiri/backups/hook-labels-20261109T064220Z`.
