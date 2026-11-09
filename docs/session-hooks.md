@@ -52,6 +52,12 @@ lock timeout. Hook logging is best effort: `trigger` records `session-start` or
    review; never fabricate or copy trust hashes. Changed hook
    commands or executable behavior may require review again.
 
+The templates label the handlers **Onigiri — Session context** and
+**Onigiri — First-prompt recall** through `statusMessage`. Codex uses this field
+as the settings-row label; Claude Code shows it while the handler runs. Codex
+includes this metadata in its trusted definition, so adding or changing a label
+requires trusting that hook again through the normal UI.
+
 See the official [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks)
 and [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks)
 for host settings and review behavior.
