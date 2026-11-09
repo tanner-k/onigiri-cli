@@ -69,12 +69,31 @@ both OpenAI and Anthropic. The tests below ran only after that approval.
   Exit code 0; the stream contained thread start, turn start, one agent message, and
   turn completion. Zero tool calls. This establishes model-visible startup and
   first-prompt delivery through the installed hooks.
-- **Claude:** a fresh native print session with tools disabled emitted successful
+- **Claude, initial API-key test:** a fresh native print session emitted successful
   `SessionStart` and `UserPromptSubmit` hook responses, each exit code 0, containing
   769 and 2,094 characters of actual Onigiri context respectively. Its subsequent
   model request failed with the pre-existing `Invalid API key · Fix external API
-  key` error. Native hook execution and payload delivery passed; a successful
-  Claude model answer is not claimed. No credentials were changed.
+  key` error. Native hook execution and payload delivery passed; this initial run
+  did not produce a successful model answer. No credentials were changed.
+- **Claude, OAuth retest at 20:03 UTC:** after the user signed in, the installed
+  CLI reported `loggedIn: true`, `authMethod: claude.ai`, and a Pro subscription.
+  API-key, auth-token, base-URL, provider, and nested-host overrides were removed
+  only from the test process. Native session metadata reported `apiKeySource: none`.
+  Both Onigiri hooks returned successful, nonempty context: 697 characters for
+  `SessionStart` and 2,172 for `UserPromptSubmit`. The model completed one turn
+  successfully (exit 0, `is_error: false`) and quoted the actual project header,
+  full Next and Decisions lines, and recalled ONI-94 key/title. Automated exact
+  comparisons and independent review passed. Built-in tools were disabled; MCP
+  tools remained advertised, but the event stream contains zero tool calls.
+  The inherited stdin also supplied the Python harness, which the model explicitly
+  declined to execute. This limits the run's input isolation, not the verified
+  hook-payload matches.
+- **Claude, stricter follow-up at 20:05 UTC:** stdin was closed and an empty strict
+  MCP configuration left zero tools advertised. OAuth and both native hooks again
+  passed, but the model request hit the subscription session limit (reported reset
+  4:40pm America/Denver), so this follow-up has no successful model-answer claim.
+  The successful OAuth answer above is retained separately from this limited run.
+  No saved credentials, hook configuration, or application source were changed.
 
 Evidence files remain local under `/tmp/onigiri-pr15-*`; provider event streams
 and live recalled content are not committed. Native Shell Preview's separate
