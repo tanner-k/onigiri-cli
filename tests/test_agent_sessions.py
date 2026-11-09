@@ -88,6 +88,20 @@ def test_scope_registry_events_and_focus(manager, store):
         assert conn.execute("SELECT claim_owner FROM item WHERE key=?", (hierarchy[-1],)).fetchone()[0] is None
 
 
+def test_session_project_identity_follows_attachment_ancestry_after_move(manager, store):
+    path, _, hierarchy, other = store
+    session = manager.create(hierarchy[-1], 'claude')
+    assert session['project_key'] == 'APP'
+    with closing(db.connect(path)) as conn:
+        epic = items.require_item(conn, hierarchy[1])
+        items.move_item(conn, epic.key, other, expected_revision=epic.revision,
+                        actor='agent:test')
+    assert manager.get(session['id'])['project_key'] == 'OTHER'
+    assert manager.output(session['id'])['session']['project_key'] == 'OTHER'
+    assert manager.list('OTHER')[0]['project_key'] == 'OTHER'
+    assert manager.get(session['id'])['item_key'] == hierarchy[-1]
+
+
 def test_real_controlling_pty_input_resize_unicode_and_cursor(manager):
     session = manager.create('APP', 'claude')
     ident = session['id']

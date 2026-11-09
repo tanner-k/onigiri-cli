@@ -43,7 +43,7 @@ def test_rendered_page_fingerprints_first_party_assets(
     """A running server must point browsers at changed app assets."""
     static = tmp_path / "static"
     static.mkdir()
-    assets = ("app.css", "app.js")
+    assets = ("app.css", "app.js", "workspace.css", "workspace.js")
     for name in assets:
         (static / name).write_text(name, encoding="utf-8")
     monkeypatch.setattr(web_app, "STATIC", static)

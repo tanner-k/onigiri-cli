@@ -1,7 +1,6 @@
 # Onigiri workspace panes
 
-Status: proposed consolidated design for user review. The choices called out
-below are approved; the remaining interaction rules are recommended defaults.
+Status: approved by Tanner on 2026-11-08, with authorization to build and test.
 Tracked scope: ONI-141 / ONI-143. Existing implementation: `6fda6b0` on
 `codex/embedded-agent-sessions`.
 

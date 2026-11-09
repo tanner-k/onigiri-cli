@@ -26,14 +26,16 @@ def test_ordinary_server_does_not_offer_terminal_controls(session_ui):
     assert "/static/sessions.js" not in html
 
 
-def test_desktop_has_global_drawer_and_item_scope_launch(session_ui):
+def test_desktop_has_global_terminal_launch_and_item_scope(session_ui):
     app, client = session_ui
     app.state.agent_sessions = object()
     html = client.get("/item/PLAN").text
     assert 'id="terminal-drawer"' in html
     assert 'href="/sessions?scope=PLAN"' in html
     assert "Product planning" in html
-    assert 'id="terminal-height" type="range"' in html
+    assert 'id="session-launch"' in html
+    assert 'id="terminal-height"' not in html
+    assert 'id="terminal-reopen"' not in html
     for asset in ("sessions.js", "sessions.css", "vendor/xterm.js", "vendor/xterm.css", "vendor/addon-fit.js"):
         assert f"/static/{asset}" in html
         response = client.get(f"/static/{asset}")
@@ -54,6 +56,7 @@ def test_session_page_has_safe_scoped_launch_and_saved_sessions(session_ui, tmp_
     )
     assert "Product &lt;planning&gt;" in html
     assert 'id="session-launch"' in html
+    assert html.count('id="session-launch"') == 1
     assert 'id="session-list"' in html
     assert 'name="item_key"' in html
     assert 'name="cwd"' in html

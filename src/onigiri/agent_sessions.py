@@ -132,13 +132,14 @@ class SessionManager:
         return {'providers': providers}
 
     def _row(self, conn, ident):
-        row = conn.execute('SELECT s.*, i.title AS item_title, i.kind AS item_kind FROM agent_session s JOIN item i ON i.key=s.item_key WHERE s.id=?', (ident,)).fetchone()
+        row = conn.execute('SELECT s.*, i.title AS item_title, i.kind AS item_kind, i.path AS scope_path FROM agent_session s JOIN item i ON i.key=s.item_key WHERE s.id=?', (ident,)).fetchone()
         if row is None:
             raise KeyError(ident)
         return row
 
     def _json(self, row):
         result = dict(row)
+        result['project_key'] = result.pop('scope_path').split('/')[0]
         result['tasks'] = json.loads(result['tasks'])
         result['can_resume'] = bool(result['native_id']) and result['status'] != 'running'
         return result
@@ -209,7 +210,7 @@ class SessionManager:
         with self._lock, self._connection() as conn:
             rows = conn.execute('SELECT s.*,i.title AS item_title,i.kind AS item_kind,i.path AS scope_path FROM agent_session s JOIN item i ON i.key=s.item_key ORDER BY s.created_at,s.id').fetchall()
             prefix = self._item(conn, scope)['path'] if scope else None
-            return [self._json({key: row[key] for key in row.keys() if key != 'scope_path'}) for row in rows if prefix is None or row['scope_path'] == prefix or row['scope_path'].startswith(prefix + '/')]
+            return [self._json(row) for row in rows if prefix is None or row['scope_path'] == prefix or row['scope_path'].startswith(prefix + '/')]
 
     def create(self, item_key, provider, *, cwd=None, prompt='', task_key=None):
         if provider not in PROVIDERS:

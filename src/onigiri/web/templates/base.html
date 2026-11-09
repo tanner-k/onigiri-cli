@@ -9,72 +9,82 @@
   <link rel="stylesheet" href="/static/vendor/xterm.css">
   <link rel="stylesheet" href="/static/sessions.css?v={{ asset_version('sessions.css') }}">
   {% endif %}
+  <link rel="stylesheet" href="/static/workspace.css?v={{ asset_version('workspace.css') }}">
 </head>
 <body>
-  <header class="project-bar" aria-label="View filters">
-    <details class="project-filters" open>
-      <summary class="filter-toggle">
-        <span class="filters-hide">Hide filters</span><span class="filters-show">Show filters</span>
-        <span class="project-hint">— {{ project_keys|join(', ') if project_keys else 'All projects' }} · {% if show_closed %}Full history{% else %}Older closed tasks hidden{% endif %}</span>
-      </summary>
-      <div class="filter-panel">
-    <form action="{{ project_action }}" method="get" class="project-filter auto-filter">
-      <fieldset class="project-choices">
-        <legend>Projects <span class="project-hint">— select any to focus your view</span></legend>
-        <div class="project-chips">
-        {% for project in all_projects %}
-          <label class="project-chip">
-            <input type="checkbox" name="project" value="{{ project.key }}" aria-describedby="filter-behavior filter-status" {% if project.key in project_keys %}checked{% endif %}>
-            <span>{{ project.title }} <small>{{ project.key }}</small></span>
-          </label>
-        {% endfor %}
-        </div>
-      </fieldset>
-      {% for name, value in project_filters %}
-        <input type="hidden" name="{{ name }}" value="{{ value }}">
-      {% endfor %}
-      <button type="submit" class="filter-apply">Apply projects</button>
-    </form>
-    <div class="view-filter-options">
-      <form action="{{ project_action }}" method="get" class="history-filter auto-filter">
-        {% for name, value in history_filters %}
-          <input type="hidden" name="{{ name }}" value="{{ value }}">
-        {% endfor %}
-        <label><input type="checkbox" name="show_closed" value="1" aria-describedby="filter-behavior filter-status" {% if show_closed %}checked{% endif %}> Show older completed and dropped tasks</label>
-        <button type="submit" class="filter-apply">Apply history filter</button>
+  <div class="workspace-shell">
+    <header class="workspace-toolbar">
+      <button id="workspace-sidebar-toggle" class="workspace-control" type="button" aria-label="Toggle sidebar" aria-controls="workspace-sidebar" aria-expanded="true" hidden>☰</button>
+      <a class="workspace-brand" href="{{ project_url('/') }}">Onigiri</a>
+      <span class="workspace-filter-summary">{{ project_keys|join(', ') if project_keys else 'All projects' }} · {% if show_closed %}Full history{% else %}Last 7 days + open work{% endif %}</span>
+      <button id="workspace-pane-toggle" class="workspace-control" type="button" aria-controls="workspace-pane" aria-expanded="false" hidden>Show pane</button>
+    </header>
+    <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Navigation and filters">
+      <form action="/table" method="get" class="search workspace-search">
+        {% include "scope_fields.html" %}
+        <label for="workspace-search">Search</label>
+        <input id="workspace-search" type="search" name="q" placeholder="Search items" value="{{ q or '' }}">
       </form>
-      <form action="{{ project_action }}" method="get">
-        {% if board_group == "epic" %}<input type="hidden" name="group" value="epic">{% endif %}
-        <button type="submit" class="clear-filters">Clear filters</button>
-      </form>
-      <span id="filter-behavior" class="project-hint" hidden>Filters update immediately.</span>
-      <span id="filter-status" class="project-hint" role="status" aria-live="polite">{% if not project_keys %}All projects.{% else %}{{ project_keys|length }} project{% if project_keys|length != 1 %}s{% endif %} selected.{% endif %} {% if not show_closed %}Tasks closed more than 7 days ago are hidden.{% else %}All task history is shown.{% endif %} Counts reflect visible work.</span>
-    </div>
-      </div>
-    </details>
-  </header>
-  <nav aria-label="Main navigation">
-    <a href="{{ project_url('/') }}">Summary</a>
-    <a href="{{ project_url('/table') }}">Table</a>
-    <a href="{{ project_url('/board') }}">Board</a>
-    <a href="{{ project_url('/hierarchy') }}">Hierarchy</a>
-    <a href="{{ project_url('/items/new') }}">New item</a>
-    <a href="{{ project_url('/notes') }}">Notes</a>
-    <a href="{{ project_url('/goals') }}">Goals</a>
-    <a href="{{ project_url('/charts') }}">Charts</a>
-    {% if request.app.state.agent_sessions|default(none) %}<a href="{{ project_url('/sessions') }}">Sessions</a>{% endif %}
-    <form action="/table" method="get" class="search">
-      {% include "scope_fields.html" %}
-      <input type="search" name="q" placeholder="Search" value="{{ q or '' }}">
-    </form>
-  </nav>
-  <main>
-    <div id="toast" role="status" aria-live="polite" hidden></div>
-    {% block content %}{% endblock %}
-  </main>
+      <nav class="workspace-navigation" aria-label="Main navigation">
+        <span class="workspace-section-label">Workspace</span>
+        {% for path, title in [('/', 'Summary'), ('/board', 'Board'), ('/table', 'Table'), ('/hierarchy', 'Hierarchy')] %}
+        <a href="{{ project_url(path) }}" {% if request.url.path == path %}aria-current="page"{% endif %}>{{ title }}</a>
+        {% endfor %}
+        {% if request.app.state.agent_sessions|default(none) %}<a href="{{ project_url('/sessions') }}" {% if request.url.path == '/sessions' %}aria-current="page"{% endif %}>Sessions</a>{% endif %}
+        <span class="workspace-section-label">Resources</span>
+        {% for path, title in [('/notes', 'Notes'), ('/goals', 'Goals'), ('/charts', 'Charts')] %}
+        <a href="{{ project_url(path) }}" {% if request.url.path.startswith(path) %}aria-current="page"{% endif %}>{{ title }}</a>
+        {% endfor %}
+        <a class="workspace-new" href="{{ project_url('/items/new') }}">+ New item</a>
+      </nav>
+      <section class="project-bar" aria-label="View filters">
+        <details class="project-filters" open>
+          <summary class="filter-toggle">Projects and history <span class="project-hint">{{ project_keys|join(', ') if project_keys else 'All projects' }}</span></summary>
+          <div class="filter-panel">
+            <form action="{{ project_action }}" method="get" class="project-filter auto-filter">
+              <fieldset class="project-choices">
+                <legend>Projects</legend>
+                <p class="project-hint">Check to filter. Select a name to inspect.</p>
+                <div class="workspace-project-list">
+                {% for project in all_projects %}
+                  <div class="workspace-project-row">
+                    <input type="checkbox" name="project" value="{{ project.key }}" aria-label="Filter center to {{ project.title }} ({{ project.key }})" aria-describedby="filter-behavior filter-status" {% if project.key in project_keys %}checked{% endif %}>
+                    <a href="/item/{{ project.key|urlencode }}?project={{ project.key|urlencode }}{% if show_closed %}&amp;show_closed=1{% endif %}" data-inspect="{{ project.key }}" class="project-color-{{ project_color(project.key) }}">
+                      <span class="project-marker" aria-hidden="true"></span><span>{{ project.title }} <small>{{ project.key }}</small></span>
+                    </a>
+                  </div>
+                {% endfor %}
+                </div>
+              </fieldset>
+              {% for name, value in project_filters %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+              <button type="submit" class="filter-apply">Apply projects</button>
+            </form>
+            <div class="view-filter-options">
+              <form action="{{ project_action }}" method="get" class="history-filter auto-filter">
+                {% for name, value in history_filters %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+                <label><input type="checkbox" name="show_closed" value="1" aria-describedby="filter-behavior filter-status" {% if show_closed %}checked{% endif %}> Show older completed and dropped tasks</label>
+                <button type="submit" class="filter-apply">Apply history filter</button>
+              </form>
+              <form action="{{ project_action }}" method="get">
+                {% if board_group == "epic" %}<input type="hidden" name="group" value="epic">{% endif %}
+                <button type="submit" class="clear-filters">All projects / Clear filters</button>
+              </form>
+              <span id="filter-behavior" class="project-hint" hidden>Filters update immediately.</span>
+              <span id="filter-status" class="project-hint" role="status" aria-live="polite">{% if not project_keys %}All projects.{% else %}{{ project_keys|length }} project{% if project_keys|length != 1 %}s{% endif %} selected.{% endif %} {% if not show_closed %}Tasks closed more than 7 days ago are hidden.{% else %}All task history is shown.{% endif %} Counts reflect visible work.</span>
+            </div>
+          </div>
+        </details>
+      </section>
+    </aside>
+    <main id="workspace-main">
+      <div id="toast" role="status" aria-live="polite" hidden></div>
+      {% block content %}{% endblock %}
+    </main>
+    {% include "workspace.html" %}
+  </div>
   <script src="/static/app.js?v={{ asset_version('app.js') }}"></script>
+  <script src="/static/workspace.js?v={{ asset_version('workspace.js') }}"></script>
   {% if request.app.state.agent_sessions|default(none) %}
-    {% include "terminal.html" %}
     <script src="/static/vendor/xterm.js"></script>
     <script src="/static/vendor/addon-fit.js"></script>
     <script src="/static/sessions.js?v={{ asset_version('sessions.js') }}"></script>

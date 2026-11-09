@@ -1,0 +1,141 @@
+  <p class="ancestry">
+    {% for ancestor in ancestors %}
+      <a href="{{ project_url('/item/' ~ ancestor.key) }}">{{ ancestor.key }}</a> /
+    {% endfor %}
+    {{ item.key }}
+  </p>
+
+  <header class="item-header kind kind-{{ item.kind }}">
+    <h1>{{ item.title }}</h1>
+    <p>
+      <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
+      <span class="label">{{ item.status }}</span>
+      {% if item.test_target %}
+        <span class="label">test: {{ item.test_status }}</span>
+      {% endif %}
+    </p>
+  </header>
+  <p class="item-actions">
+    {% if pane|default(false) %}<a data-workspace-full-page href="{{ project_url('/item/' ~ item.key) }}">Open full page</a>{% endif %}
+    {% if request.app.state.agent_sessions|default(none) %}
+      <a href="{{ project_url('/sessions?scope=' ~ item.key) }}"{% if pane|default(false) %} data-session-launch="{{ item.key }}"{% endif %}>{{ "Product planning" if item.kind == "project" else ("Start agent" if pane|default(false) else "Agent sessions") }}</a>
+    {% endif %}
+    <a href="{{ project_url('/item/' ~ item.key ~ '/edit') }}"{% if pane|default(false) %} data-workspace-edit="{{ item.key }}"{% endif %}>Edit item</a>
+    {% if item.kind != 'task' %}
+      <a href="{{ project_url('/items/new?kind=' ~ {'project': 'epic', 'epic': 'story', 'story': 'task'}[item.kind] ~ '&parent=' ~ item.key) }}">Add child</a>
+    {% endif %}
+  </p>
+
+  {% if item.test_target %}
+    <p class="fg-muted">test target: {{ item.test_target }}</p>
+  {% endif %}
+
+  {% if pane|default(false) %}
+  <details class="item-section" id="{{ id_prefix }}context" open>
+    <summary>Context</summary>
+  {% else %}
+  <section id="context" class="dashboard-context">
+    <h2>Context</h2>
+  {% endif %}
+    <p>
+      {% if item_meta["owner"] %}<span>Owner: {{ item_meta["owner"] }}</span>{% endif %}
+      {% if item_meta["session"] %}<span>Session: {{ item_meta["session"] }}</span>{% endif %}
+      <span title="{{ item_meta["updated_at"] }}">Updated {{ item_meta["age"] }}</span>
+      {% if item_meta["evidence"] %}
+        <span title="{{ item_meta["evidence_reason"] }}">Evidence: {{ item_meta["evidence"] }}</span>
+      {% endif %}
+    </p>
+    <p>
+      {% for name, count in scope_overview["rollup"].items() %}
+        <span class="count count-{{ name }}">{{ dashboard_labels.get(name, name.replace("_", " ")) }}: {{ count }}</span>
+      {% endfor %}
+    </p>
+    {% if scope_overview["has_exceptions"] %}<h3>Needs attention</h3>{% endif %}
+    {% for name, page in scope_overview["exceptions"].items() %}
+      {% if page["items"] %}
+        <div class="dashboard-overview">
+          <strong>{{ dashboard_labels.get(name, name.replace("_", " ")) }} ({{ page["items"]|length }})</strong>
+          {% for row in page["items"] %}
+            <a href="{{ project_url('/item/' ~ row["key"] ~ '#context') }}">{{ row["key"] }}</a>
+            {% if row.get("owner") %}<span>Owner: {{ row["owner"] }}</span>{% endif %}
+            {% if row.get("session") %}<span>Session: {{ row["session"] }}</span>{% endif %}
+            {% if row.get("updated_at") %}<span>Updated: {{ row["updated_at"] }}</span>{% endif %}
+            {% if row.get("reason") %}<span>{{ row["reason"] }}</span>{% endif %}
+            {% if row.get("blocker") %}
+              <span>blocked by <a href="{{ blocker_url(row["blocker"]["key"]) }}">{{ row["blocker"]["key"] }}</a></span>
+            {% endif %}
+            {% if row.get("note") %}
+              <a href="{{ project_url('/notes/' ~ row["note"]["slug"]) }}">{{ row["note"]["title"] }}</a>
+            {% endif %}
+          {% endfor %}
+          {% if page["truncated"] %}<span class="fg-muted">more in scope</span>{% endif %}
+        </div>
+      {% endif %}
+    {% endfor %}
+  {% if pane|default(false) %}</details>{% else %}</section>{% endif %}
+
+  {% if item_labels %}
+    <p>
+      {% for lbl in item_labels %}
+        <span class="label">{{ lbl.name }}</span>
+      {% endfor %}
+    </p>
+  {% endif %}
+
+  {# The body is untrusted (a voice capture writes it). Rendered as escaped
+     plain text rather than parsed markdown: `marked` does not sanitize, and
+     this view has no sanitizer vendored. Jinja's autoescape plus
+     white-space: pre-wrap keeps line breaks without touching innerHTML. #}
+  {% if pane|default(false) %}<details class="item-section" open><summary>Description</summary>{% endif %}
+  <pre class="item-body">{{ item.body }}</pre>
+  {% if pane|default(false) %}</details>{% endif %}
+
+  {% if pane|default(false) %}<details class="item-section" open><summary>Children</summary>{% else %}<h2>Children</h2>{% endif %}
+  {% if children %}
+    <ul class="item-children">
+      {% for child in children %}
+        <li class="kind kind-{{ child.kind }}">
+          <a href="{{ project_url('/item/' ~ child.key) }}">{{ child.key }}</a>
+          {{ child.title }}
+          <span class="label kind-badge kind-{{ child.kind }}">{{ child.kind }}</span>
+          <span class="label">{{ child.status }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="fg-muted">No children.</p>
+  {% endif %}
+  {% if pane|default(false) %}</details>{% endif %}
+
+  {% if pane|default(false) %}<details class="item-section"><summary>History</summary>{% else %}<h2>History</h2>{% endif %}
+  {% if history %}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Field</th>
+          <th>Old</th>
+          <th>New</th>
+          <th>Actor</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for event in history %}
+          <tr>
+            <td>{{ event.ts }}</td>
+            <td>{{ event.field }}</td>
+            <td>{{ event.old or "" }}</td>
+            <td>{{ event.new or "" }}</td>
+            <td>
+              <span class="actor {{ 'actor-agent' if event.actor.startswith('agent') else 'actor-human' }}">
+                {{ event.actor }}
+              </span>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="fg-muted">No history.</p>
+  {% endif %}
+  {% if pane|default(false) %}</details>{% endif %}

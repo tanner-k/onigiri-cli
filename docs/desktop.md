@@ -28,13 +28,24 @@ completion checks apply. A conflicting edit keeps your draft so you can review
 the latest stored version. A failed create with an uncertain response is not
 retried automatically; inspect the work list before submitting again.
 
-Save edits before quitting: this first local build has no unsaved-change prompt.
-Saved work persists in SQLite; window size, route, and display preferences are
-not restored across app launches. Navigate → Reload refreshes the current view.
+The sidebar contains navigation, search, project filters, and history controls.
+Select a project name or item to inspect it in the right pane without changing
+the center's filters. Details supports editing and expansion; Terminal keeps its
+selected agent when you inspect other work. Project accents identify each tab's
+project independently. Use the top-right button to show or hide the pane, or
+drag its divider to resize it.
+
+An item draft survives tab changes, hiding, resizing, and expansion. Navigation,
+native Quit, and Navigate → Reload ask you to save, discard, or cancel before
+leaving a dirty editor. Choosing Discard during Quit takes effect only when you
+finish quitting; cancelling the later active-agent warning keeps the draft.
+Saved work persists in SQLite. Layout preferences survive navigation during the
+current app session, but window size, route, and display preferences are not
+restored across app launches. Unsaved drafts are not persisted to disk.
 
 ## Agent terminals and product planning
 
-Open **Sessions** in the desktop app, **Agent sessions** on an item, or
+Open **Sessions** in the desktop app, **Start agent** on an item, or
 **Product planning** on a project.
 Choose Claude Code or Codex, an attachment, and its registered checkout (or an
 existing Git worktree). The CLI must already be installed and signed in. The

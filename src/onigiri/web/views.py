@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BeforeValidator
 
 from onigiri import brief, config, docs, events, links as links_mod
@@ -33,6 +33,11 @@ class UnknownProject(Exception):
     def __init__(self, key: str) -> None:
         super().__init__(f"Unknown project: {key}")
         self.key = key
+
+
+def project_color(key: str) -> int:
+    """Stable project accent; keep the browser's code-point sum in sync."""
+    return sum(map(ord, key)) % 8
 
 
 def project_context(request: Request, conn: sqlite3.Connection, project: query.ProjectScope) -> dict:
@@ -74,6 +79,7 @@ def project_context(request: Request, conn: sqlite3.Connection, project: query.P
         "all_projects": sorted(query.list_items(conn, kind="project", limit=-1),
                                key=lambda item: (item.title.lower(), item.key)),
         "project_keys": selected_keys,
+        "project_color": project_color,
         "show_closed": show_closed,
         "scope_fields": scope_fields,
         "project_url": project_url,
@@ -88,7 +94,10 @@ def project_context(request: Request, conn: sqlite3.Connection, project: query.P
 
 
 def _project_context(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> None:
-    project = list(dict.fromkeys(key for key in request.query_params.getlist("project") if key))
+    # Pane inspection has its own item scope, even if the center URL is stale.
+    project = [] if request.url.path.startswith("/workspace/items/") else list(
+        dict.fromkeys(key for key in request.query_params.getlist("project") if key)
+    )
     request.state.project = project
     request.state.closed_before = (
         None if request.query_params.get("show_closed") == "1" else
@@ -555,27 +564,48 @@ def item_view(
             request, "404.html", {"key": key}, status_code=404
         )
 
-    # `path` is the `/`-joined key chain from root to self, so the ancestor
-    # keys are everything but the last segment — no recursive parent walk.
-    ancestor_keys = item.path.split("/")[:-1]
-    ancestors = [items_mod.require_item(conn, k) for k in ancestor_keys]
+    return _page(request, "item.html", _item_context(conn, item, request.state.closed_before))
 
-    return _page(
-        request, "item.html",
-        {
-            "item": item,
-            "ancestors": ancestors,
-            "children": [child for child in items_mod.children(conn, key)
-                         if query.item_visible(conn, child, request.state.closed_before)],
-            "item_labels": labels.for_ident(conn, key, type_="item"),
-            "history": events.for_item(conn, key),
-            "item_meta": _dashboard_meta(conn, item),
-            "scope_overview": _scope_overview(
-                conn, key, None if item.kind == "task" else request.state.closed_before,
-            ),
-            "dashboard_labels": DASHBOARD_LABELS,
-        },
-    )
+
+def _item_context(conn: sqlite3.Connection, item: Item, closed_before: str | None) -> dict:
+    """Shared detail data for the full page and the independently scoped pane."""
+    return {
+        "item": item,
+        "ancestors": [items_mod.require_item(conn, key) for key in item.path.split("/")[:-1]],
+        "children": [child for child in items_mod.children(conn, item.key)
+                     if query.item_visible(conn, child, closed_before)],
+        "item_labels": labels.for_ident(conn, item.key, type_="item"),
+        "history": events.for_item(conn, item.key),
+        "item_meta": _dashboard_meta(conn, item),
+        "scope_overview": _scope_overview(
+            conn, item.key, None if item.kind == "task" else closed_before,
+        ),
+        "dashboard_labels": DASHBOARD_LABELS,
+    }
+
+
+@router.get("/workspace/items/{key}", response_class=JSONResponse)
+def workspace_item(
+    request: Request, key: str, conn: sqlite3.Connection = Depends(get_conn),
+) -> JSONResponse:
+    item = items_mod.get_item(conn, key)
+    if item is None:
+        raise HTTPException(404, "This item is unavailable.")
+    project = items_mod.require_item(conn, item.path.split("/")[0])
+    editing = request.query_params.get("edit") == "1"
+    context = {
+        **project_context(request, conn, project.key),
+        "request": request, "item": item, "pane": True, "id_prefix": "workspace-",
+        "mode": "edit", "kind": item.kind, "statuses": query.STATUSES,
+    }
+    if not editing:
+        context.update(_item_context(conn, item, request.state.closed_before))
+    html = templates.get_template("item_editor_content.html" if editing else "item_content.html").render(context)
+    return JSONResponse({
+        "key": item.key, "title": item.title,
+        "project_key": project.key, "project_title": project.title,
+        "project_color": project_color(project.key), "html": html,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/items/new", response_class=HTMLResponse)

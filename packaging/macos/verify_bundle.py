@@ -87,10 +87,14 @@ def verify(app: Path) -> None:
                             log.seek(0)
                             raise RuntimeError(f'Bundled oni serve did not start: {log.read()}')
                         time.sleep(.1)
-                for asset in ('app.js', 'sessions.js', 'sessions.css', 'vendor/xterm.js',
+                for asset in ('app.js', 'workspace.js', 'workspace.css', 'sessions.js', 'sessions.css', 'vendor/xterm.js',
                               'vendor/xterm.css', 'vendor/addon-fit.js'):
                     with opener.open(f'http://127.0.0.1:{port}/static/{asset}', timeout=2) as response:
                         assert response.status == 200 and len(response.read()) > 100
+                with opener.open(f'http://127.0.0.1:{port}/workspace/items/VERIFY?edit=1', timeout=2) as response:
+                    fragment = json.load(response)
+                    assert fragment['key'] == fragment['project_key'] == 'VERIFY'
+                    assert 'item-editor' in fragment['html']
             finally:
                 server.terminate()
                 try:

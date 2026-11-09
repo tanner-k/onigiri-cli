@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-const callbacks=[],intervals=[],requests=[],nodes=new Map();
+const callbacks=[],intervals=[],requests=[],nodes=new Map(),events={};
 function element(id) {
   if(!nodes.has(id))nodes.set(id,{
     id,dataset:{},value:'',textContent:'',hidden:false,disabled:false,children:[],options:[],events:{},style:{},
@@ -15,11 +15,11 @@ function element(id) {
   return nodes.get(id);
 }
 element('sessions-page').dataset.projects='["DEMO","OTHER"]';
-element('session-options').textContent=JSON.stringify([{key:'DEMO',repo_path:'/tmp/demo'},{key:'OTHER',repo_path:'/tmp/other'}]);
+element('sessions-page').dataset.scope='DEMO';
 element('session-attachment').value='DEMO';
 const window={document:{
   hidden:false,body:{style:{},classList:{toggle(){}}},getElementById:element,
-  addEventListener(name,fn){if(name==='DOMContentLoaded')callbacks.push(fn);},querySelectorAll(){return[];},
+  addEventListener(name,fn){if(name==='DOMContentLoaded')callbacks.push(fn);else(events[name]||=[]).push(fn);},querySelectorAll(){return[];},
   createElement(tag){return element(Symbol(tag));},
 },addEventListener(){}};
 let lifecycle='running';
@@ -30,6 +30,7 @@ const context={window,document:window.document,console,
   fetch:async(url)=>{
     requests.push(url);let data;
     if(url.endsWith('/capabilities'))data={providers:[{id:'codex',label:'Codex',available:true,reason:'Using bundled CLI'}]};
+    else if(url.includes('/options?')){const key=decodeURIComponent(url.split('scope=')[1]);data={items:[{key,kind:'project',path:key,title:'Product',repo_path:'/tmp/demo'}]};}
     else data={sessions:url.endsWith('scope=DEMO-3')?[]:[{id:'one',provider:'codex',item_key:'DEMO',item_title:'Product',status:lifecycle,cwd:'/tmp/demo',can_resume:lifecycle!=='running'}]};
     return{ok:true,status:200,json:async()=>data};
   },
@@ -43,9 +44,15 @@ vm.runInNewContext(fs.readFileSync('src/onigiri/web/static/sessions.js','utf8'),
   assert.equal(element('session-list').children.length,1,'duplicate sessions merge by durable identity');
   assert.match(element('session-provider-help').textContent,/Using bundled CLI/,'available provider compatibility notices are visible');
   assert.equal(element('session-start').disabled,false);
+  for(const callback of events['onigiri:item-selection']||[])callback({detail:{key:'RESTORED'}});
+  await tick();
+  assert.equal(element('session-attachment').value,'DEMO','restored inspector cannot retarget the explicit Sessions URL launch scope');
   const initialCard=element('session-list').children[0];
   intervals[0]();await tick();
   assert.equal(element('session-list').children[0],initialCard,'unchanged polling preserves keyboard focus and DOM nodes');
+  for(const callback of events['onigiri:center-refreshed']||[])callback({detail:{root:element('workspace-main')}});
+  await tick();
+  assert.notEqual(element('session-list').children[0],initialCard,'Details save forces a fresh Sessions list render without replacing its controls');
   const before=requests.length;window.document.hidden=true;intervals[0]();await tick();
   assert.equal(requests.length,before,'hidden pages skip background list refresh');
   window.document.hidden=false;lifecycle='stopped';intervals[0]();await tick();

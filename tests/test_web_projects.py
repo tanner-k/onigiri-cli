@@ -27,12 +27,12 @@ def test_project_hides_other_work_and_all_projects_restores_it(client, projects,
     response = client.get(route, params={"project": first["p"]})
     assert response.status_code == 200
     body = response.text
-    assert 'class="project-chips"' in body
+    assert 'class="workspace-project-list"' in body
     assert re.search(r'<input[^>]*name="project"[^>]*value="ONI"[^>]* checked', body)
     assert "Onigiri Project" in body
     assert first["t1"] in body
     assert other["t1"] not in body
-    assert "Other Project" not in body.split("<main>")[1]
+    assert "Other Project" not in body.split('<main id="workspace-main">')[1].split("</main>")[0]
     assert other["t1"] in client.get(route, params={"project": ""}).text
 
 
@@ -90,7 +90,7 @@ def test_notes_and_goals_follow_links_in_both_directions(client, store, projects
     for route, keep, hide in (("/notes", "Memo ONI", "Memo OTHER"),
                               ("/goals", "Outcome ONI", "Outcome OTHER"),
                               ("/", "Outcome ONI", "Outcome OTHER")):
-        body = client.get(route, params={"project": "ONI"}).text.split("<main>")[1]
+        body = client.get(route, params={"project": "ONI"}).text.split('<main id="workspace-main">')[1].split("</main>")[0]
         assert keep in body
         assert hide not in body
         assert "Unlinked" not in body
@@ -184,7 +184,7 @@ def test_project_picker_has_no_200_project_limit(client, store):
     for n in range(201):
         items.create_item(store, kind="project", title=f"Project {n}", project_slug=f"P{n}")
     body = client.get("/table?project=P99").text
-    assert body.count('class="project-chip"') == 201
+    assert body.count('class="workspace-project-row"') == 201
 
 
 def test_project_prefix_is_not_another_projects_scope(client, store, projects):

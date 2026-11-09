@@ -102,6 +102,8 @@ class Desktop:
         self.agent_sessions: SessionManager | None = None
         #: Native quit runs on the main thread; pywebview's dialog waits for it.
         self.confirm_quit: Callable[[str, str], bool] | None = None
+        #: Native WebKit resolves the dirty-editor prompt without blocking its loop.
+        self.request_reload: Callable[[], None] | None = None
         #: Set by the native layer once it can bring a hidden window back.
         self.hide_on_close = False
         #: Why the window cannot be made safe; boot then shows it and starts
@@ -181,7 +183,10 @@ class Desktop:
     def reload(self) -> threading.Thread | None:
         """Navigate › Reload: retry a failed startup, or reload the current page."""
         if self.server is not None:
-            self.window.evaluate_js("window.location.reload()")
+            if self.request_reload is not None:
+                self.request_reload()
+            else:
+                self.window.evaluate_js("window.location.reload()")
             return None
         retry = threading.Thread(target=self.boot, name="onigiri-desktop-boot", daemon=True)
         retry.start()

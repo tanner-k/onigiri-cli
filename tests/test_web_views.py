@@ -815,15 +815,10 @@ def test_global_navigation_orders_goals_between_notes_and_charts(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     body = client.get("/").text
-    links = [
-        'href="/">Summary',
-        'href="/table">Table',
-        'href="/board">Board',
-        'href="/notes">Notes',
-        'href="/goals">Goals',
-        'href="/charts">Charts',
-    ]
-    assert [body.index(link) for link in links] == sorted(body.index(link) for link in links)
+    links = [("/", "Summary"), ("/board", "Board"), ("/table", "Table"),
+             ("/notes", "Notes"), ("/goals", "Goals"), ("/charts", "Charts")]
+    positions = [re.search(f'href="{path}"[^>]*>{label}</a>', body).start() for path, label in links]
+    assert positions == sorted(positions)
 
 
 def test_goals_list_renders_and_filters_by_status(

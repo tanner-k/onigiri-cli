@@ -196,6 +196,18 @@ def test_reload_when_running_reloads_the_page(
     assert window.scripts == ["window.location.reload()"]
 
 
+def test_reload_uses_native_draft_gate_when_installed(
+    desktop: runtime.Desktop, window: FakeWindow
+) -> None:
+    _make_store()
+    desktop.boot()
+    requested = []
+    desktop.request_reload = lambda: requested.append("reload")
+    assert desktop.reload() is None
+    assert requested == ["reload"]
+    assert window.scripts == []
+
+
 # --- Navigation stays on the app's own origin --------------------------------
 
 ORIGIN = "http://127.0.0.1:50123"

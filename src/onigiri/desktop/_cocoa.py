@@ -19,6 +19,7 @@ imports it, on the main thread, before ``webview.start``.
 
 from __future__ import annotations
 
+import logging
 import threading
 
 import AppKit
@@ -31,6 +32,9 @@ from webview.platforms.cocoa import BrowserView
 from onigiri.desktop.runtime import Desktop
 
 _desktop: Desktop | None = None
+_quit_pending = False
+_reload_pending = False
+log = logging.getLogger(__name__)
 
 CLEAR_TIMEOUT = 10.0
 
@@ -70,6 +74,47 @@ def _clicked(action) -> bool:  # type: ignore[no-untyped-def]
     return action.navigationType() == WebKit.WKNavigationTypeLinkActivated
 
 
+def _native_view(desktop: Desktop):  # type: ignore[no-untyped-def]
+    return next((instance.webview for instance in BrowserView.instances.values()
+                 if instance.pywebview_window is desktop.window), None)
+
+
+def _request_editor_leave(view, reason, complete) -> None:  # type: ignore[no-untyped-def]
+    """Await the page's draft dialog on WebKit's event loop, never a blocking bridge."""
+    def resolved(result, error):  # type: ignore[no-untyped-def]
+        if error is not None:
+            log.warning("could not resolve editor before %s: %s", reason, error)
+        complete(error is None and result is True)
+
+    try:
+        view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler_(
+            "return window.OnigiriWorkspace "
+            "? await window.OnigiriWorkspace.requestLeave(reason) : true;",
+            {"reason": reason}, None, WebKit.WKContentWorld.pageWorld(), resolved,
+        )
+    except Exception:
+        log.exception("could not ask editor before %s", reason)
+        complete(False)
+
+
+def _reload(desktop: Desktop) -> None:
+    global _reload_pending
+    if _reload_pending or _quit_pending or desktop._quitting:
+        return
+    view = _native_view(desktop)
+    if view is None:
+        return
+    _reload_pending = True
+
+    def finish(allowed: bool) -> None:
+        global _reload_pending
+        _reload_pending = False
+        if allowed and not desktop._quitting:
+            view.evaluateJavaScript_completionHandler_("window.location.reload()", lambda *_: None)
+
+    _request_editor_leave(view, "reload", finish)
+
+
 class OnigiriBrowserDelegate(BrowserView.BrowserDelegate):  # type: ignore[misc]
     def webView_decidePolicyForNavigationAction_decisionHandler_(  # type: ignore[no-untyped-def]
         self, webview, action, handler
@@ -100,6 +145,33 @@ class OnigiriBrowserDelegate(BrowserView.BrowserDelegate):  # type: ignore[misc]
 class OnigiriAppDelegate(BrowserView.AppDelegate):  # type: ignore[misc]
     def applicationShouldTerminate_(self, app):  # type: ignore[no-untyped-def]
         # Cmd+Q, Dock › Quit, logout: closing must not turn into hiding.
+        global _quit_pending
+        if _quit_pending:
+            return AppKit.NSTerminateLater
+        if _reload_pending:
+            return AppKit.NSTerminateCancel
+        desktop = _desktop
+        view = _native_view(desktop) if desktop is not None else None
+        if view is not None and not desktop._quitting:
+            _quit_pending = True
+
+            def finish(allowed: bool) -> None:
+                global _quit_pending
+                approved = False
+                try:
+                    if allowed and desktop.will_quit():
+                        approved = objc.super(OnigiriAppDelegate, self).applicationShouldTerminate_(app) == AppKit.NSTerminateNow
+                        if not approved:
+                            desktop._quitting = False
+                except Exception:
+                    desktop._quitting = False
+                    log.exception("native quit confirmation failed")
+                finally:
+                    _quit_pending = False
+                    app.replyToApplicationShouldTerminate_(approved)
+
+            _request_editor_leave(view, "quit", finish)
+            return AppKit.NSTerminateLater
         if _desktop is not None and not _desktop.will_quit():
             return AppKit.NSTerminateCancel
         return objc.super(OnigiriAppDelegate, self).applicationShouldTerminate_(app)
@@ -119,11 +191,13 @@ class OnigiriAppDelegate(BrowserView.AppDelegate):  # type: ignore[misc]
 
 def install(desktop: Desktop) -> bool:
     """Make pywebview build Onigiri's delegates for ``desktop``'s window."""
-    global _desktop
+    global _desktop, _quit_pending, _reload_pending
     _desktop = desktop
+    _quit_pending = _reload_pending = False
     BrowserView._shared_app_delegate = OnigiriAppDelegate.alloc().init()
     BrowserView.BrowserDelegate = OnigiriBrowserDelegate
     desktop.before_sign_in = clear_website_data
+    desktop.request_reload = lambda: AppHelper.callAfter(_reload, desktop)
     # pywebview's public dialog posts to the main thread, then waits for it.
     desktop.confirm_quit = lambda title, message: BrowserView.display_confirmation_dialog(
         "Stop and Quit", "Cancel", message
