@@ -21,6 +21,8 @@ def shell_store(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(shell_home))
     monkeypatch.setenv('ZDOTDIR', str(shell_home))
     monkeypatch.setenv('HISTFILE', str(shell_home / 'history'))
+    monkeypatch.delenv('ENV', raising=False)
+    monkeypatch.delenv('BASH_ENV', raising=False)
     path = tmp_path / 'shell.db'
     repo = tmp_path / 'repo with spaces'
     repo.mkdir()
@@ -36,10 +38,17 @@ def shell_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def shell_manager(shell_store, monkeypatch):
+def shell_executable():
+    # Keep zsh coverage on macOS and exercise the POSIX fallback on Linux.
+    return next(shell for shell in ('/bin/zsh', '/bin/sh')
+                if Path(shell).is_file() and os.access(shell, os.X_OK))
+
+
+@pytest.fixture
+def shell_manager(shell_store, shell_executable, monkeypatch):
     # Normal login/interactive shell with disposable per-user startup files.
     original = agent_sessions.discover
-    monkeypatch.setattr(agent_sessions, 'discover', lambda provider: '/bin/zsh' if provider == 'shell' else original(provider))
+    monkeypatch.setattr(agent_sessions, 'discover', lambda provider: shell_executable if provider == 'shell' else original(provider))
     manager = agent_sessions.SessionManager(shell_store[0])
     yield manager
     manager.shutdown()
@@ -101,8 +110,8 @@ def test_shell_rejects_opening_prompt_before_any_process_or_row(shell_manager):
     assert shell_manager.active_count() == 0
 
 
-def test_preferred_provider_uses_latest_created_session_and_survives_restart(shell_manager, shell_store, monkeypatch):
-    monkeypatch.setattr(agent_sessions, 'discover', lambda provider: '/bin/zsh' if provider == 'shell' else None)
+def test_preferred_provider_uses_latest_created_session_and_survives_restart(shell_manager, shell_store, shell_executable, monkeypatch):
+    monkeypatch.setattr(agent_sessions, 'discover', lambda provider: shell_executable if provider == 'shell' else None)
     assert shell_manager.capabilities()['preferred_provider'] is None
     session = shell_manager.create('APP', 'shell')
     shell_manager.stop(session['id'])
@@ -117,22 +126,28 @@ def test_preferred_provider_uses_latest_created_session_and_survives_restart(she
         capabilities = reopened.capabilities()
         assert capabilities['preferred_provider'] == 'claude'
         shell = next(p for p in capabilities['providers'] if p['id'] == 'shell')
-        assert shell['available'] and shell['executable'] == '/bin/zsh'
+        assert shell['available'] and shell['executable'] == shell_executable
     finally:
         reopened.shutdown()
 
 
-def test_shell_discovery_uses_account_shell_and_falls_back(monkeypatch, tmp_path):
+@pytest.mark.parametrize(('platform', 'fallback'), [('darwin', '/bin/zsh'), ('linux', '/bin/sh')])
+def test_shell_discovery_uses_account_shell_and_falls_back(monkeypatch, tmp_path, platform, fallback):
     import pwd
+    monkeypatch.setattr(agent_sessions, 'sys', SimpleNamespace(platform=platform, executable=sys.executable))
+    # Test both platform defaults even when one is absent on the test host.
+    real_is_file, real_access = Path.is_file, os.access
+    monkeypatch.setattr(Path, 'is_file', lambda path: str(path) == fallback or real_is_file(path))
+    monkeypatch.setattr(os, 'access', lambda path, mode: str(path) == fallback or real_access(path, mode))
     configured = tmp_path / 'custom-shell'
     configured.write_text('#!/bin/sh\nexec /bin/sh "$@"\n')
     configured.chmod(0o700)
     monkeypatch.setattr(pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_shell=str(configured)))
     assert agent_sessions.discover('shell') == str(configured)
     monkeypatch.setattr(pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_shell='relative-shell'))
-    assert agent_sessions.discover('shell') == '/bin/zsh'
+    assert agent_sessions.discover('shell') == fallback
     monkeypatch.setattr(pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_shell=str(tmp_path)))
-    assert agent_sessions.discover('shell') == '/bin/zsh'
+    assert agent_sessions.discover('shell') == fallback
     monkeypatch.setattr(agent_sessions.os, 'access', lambda *args: False)
     assert agent_sessions.discover('shell') is None
 
