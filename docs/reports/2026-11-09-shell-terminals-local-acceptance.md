@@ -70,7 +70,7 @@ No Claude/Codex request or provider trust prompt was used.
   observed; Chrome reported only a form-field naming advisory.
 - The disposable browser tab and server were closed after verification.
 
-## Packaged preview and limitation
+## Packaged preview and native acceptance
 
 The local build completed, and both the app and read-only mounted DMG passed the
 bundled CLI, web/assets, hooks, and schema4 self-checks. Strict ad-hoc signatures
@@ -89,13 +89,34 @@ Shell Preview uses bundle ID `io.onigiri.shell-preview` and the isolated
 directory. Its absolute store path ties this preview to this worktree. The
 previous Workspace Preview and installed app were preserved.
 
-**Packaged native click-through was blocked:** the computer-control tool reported
-that the Mac was locked and could not unlock it. Consequently the native selector,
-quit/cancel, and reopen flow are not claimed as manually verified for this build.
-They have automated runtime/real-WebKit and real-PTY coverage, with the browser
-observations above. The preview store is deliberately still schema3, confirmed
-read-only through its bundled `oni doctor`, so first native launch exercises the
-ordinary migration and backup path. User local acceptance remains outstanding.
+The initial native check was blocked by the locked Mac. After the user unlocked
+it, native acceptance completed on November 9 using the unchanged `bfb659b` build:
+
+- First launch migrated the preview store to schema4. The bundled `oni doctor`
+  confirmed current schema and accessible sample repositories. The schema3 backup
+  passed an integrity check; all ten original item keys survived. Strict signature
+  verification was repeated successfully.
+- **Open with → Shell** removed the opening request and launched the configured
+  zsh in PLAY's repository. A child `/bin/sh` exited with code 7 and returned to the same
+  prompt, where a disposable `sleep 300` background job was started.
+- Command-Q displayed the terminal-specific warning. **Cancel** retained shell
+  PID 54570, the probe variable, and background job PID 54647; subsequent commands
+  and `jobs -l` confirmed all three.
+- **Stop and Quit** exited the app, shell, and background job. Independent process
+  checks found neither PID alive. The saved session was stopped without an error.
+- Reopening displayed the saved stopped session without launching it. The new
+  session form still selected Shell. **Open new shell** created a distinct session
+  and PID 54825 in the original directory; the probe variable was unset and there
+  were no jobs, confirming fresh shell state.
+- Typing `exit` ended that shell with exit code 0 and exposed **Open new shell** again.
+  Independent read-only registry checks confirmed two distinct Shell rows, one
+  stopped and one exited, both attached to PLAY with null conversation IDs. All
+  three test PIDs were absent and there were zero running sessions.
+
+The preview is left open on the launch form with Shell selected, ready for user
+testing. No production code changed during this follow-up, so the earlier full
+suite was not repeated. Only acceptance documentation and tracker evidence were
+updated; integration remains a separate user decision.
 
 Manually started Claude/Codex commands use their own context and resume controls;
 Onigiri does not capture their conversation IDs. Deliberately detached daemons

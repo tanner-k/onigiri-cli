@@ -71,7 +71,8 @@ Files: desktop/runtime.py and native tests, desktop docs, acceptance report.
 - [x] Build/verify a distinct local shell preview; preserve old preview/live store.
 - [x] Record limitations and exact evidence, commit, update task and release claim.
 
-Native click-through is pending because the Mac was locked. Browser acceptance,
-automated native/PTY tests, and packaged build verification passed. See
-`docs/reports/2026-11-09-shell-terminals-local-acceptance.md` for exact evidence
-and the remaining user acceptance step.
+Native acceptance completed after the Mac was unlocked: launch, child return,
+quit cancellation, confirmed shutdown/job cleanup, remembered Shell selection
+after restart, fresh-shell creation, and explicit exit passed. Browser acceptance,
+automated native/PTY tests, and packaged build verification also passed. See
+`docs/reports/2026-11-09-shell-terminals-local-acceptance.md` for exact evidence.
