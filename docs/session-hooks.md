@@ -32,6 +32,9 @@ lock timeout. Hook logging is best effort: `trigger` records `session-start` or
 1. Update the installed Onigiri CLI to a version with `oni orient --hook --host`
    support before enabling hooks. Back up existing configuration and instruction
    files before editing them.
+   Update the desktop app and installed CLI together when the store schema changes.
+   Hooks call the configured absolute CLI path; the app's bundled CLI on `PATH`
+   cannot replace it. An older CLI may quietly omit context for a newer store.
 2. Replace **both** occurrences of `/Users/you/.local/bin/oni` in each handler
    with the absolute path of your installed executable. Keep shell quoting;
    the `[ ! -x '…' ] || '…' … || true` wrapper makes a missing executable
