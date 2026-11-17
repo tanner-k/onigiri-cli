@@ -208,6 +208,9 @@ CREATE TRIGGER IF NOT EXISTS note_fts_upd AFTER UPDATE ON note BEGIN
 END;
 
 -- No SCHEMA_VERSION bump: a v3 store re-runs this file on every write open, so the table appears without one.
+-- trigger: the hook that made the call, NULL for a direct one; kept apart from actor. A store
+-- created before the column gains it from db.ensure_recall_trigger, also with no bump.
+-- (Comments stay outside the CREATE: SQLite rewrites that text on ALTER TABLE DROP COLUMN.)
 CREATE TABLE IF NOT EXISTS recall_log (
   id       INTEGER PRIMARY KEY,
   ts       TEXT NOT NULL,
@@ -217,7 +220,8 @@ CREATE TABLE IF NOT EXISTS recall_log (
   anchor   TEXT,
   query    TEXT,
   returned TEXT NOT NULL,
-  chars    INTEGER NOT NULL
+  chars    INTEGER NOT NULL,
+  trigger  TEXT CHECK (trigger IN ('session-start','first-prompt'))
 ) STRICT;
 
 -- A memory is metadata over one note (statement = title, rationale = body).
@@ -244,3 +248,20 @@ CREATE TABLE IF NOT EXISTS memory (
   CHECK (source_type != 'chat' OR session IS NOT NULL)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS memory_project ON memory(project_id, state);
+
+-- App-owned terminal registry; native provider IDs are separate from task claims.
+CREATE TABLE IF NOT EXISTS agent_session (
+  id TEXT PRIMARY KEY,
+  item_key TEXT NOT NULL REFERENCES item(key) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('claude','codex','shell')),
+  cwd TEXT NOT NULL,
+  native_id TEXT,
+  status TEXT NOT NULL CHECK (status IN ('running','stopped','exited','failed','interrupted')),
+  task_key TEXT REFERENCES item(key) ON DELETE SET NULL,
+  tasks TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  exit_code INTEGER,
+  error TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS agent_session_scope ON agent_session(item_key);

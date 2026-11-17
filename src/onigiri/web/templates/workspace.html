@@ -1,0 +1,34 @@
+<div id="workspace-divider" class="workspace-divider" role="separator" aria-label="Resize details and terminal pane" aria-orientation="vertical" aria-controls="workspace-pane" aria-valuemin="320" aria-valuemax="1000" aria-valuenow="440" tabindex="0" hidden></div>
+<aside id="workspace-pane" class="workspace-pane" aria-label="Details and agent workspace" hidden>
+  <header class="workspace-pane-header">
+    <div role="tablist" aria-label="Workspace pane">
+      <button type="button" id="workspace-details-tab" role="tab" aria-selected="true" aria-controls="workspace-details" tabindex="0">Details <span id="workspace-details-identity" class="workspace-identity"></span><span id="workspace-draft-indicator" hidden> · Unsaved</span></button>
+      {% if request.app.state.agent_sessions|default(none) %}
+      <button type="button" id="workspace-terminal-tab" role="tab" aria-selected="false" aria-controls="workspace-terminal" tabindex="-1">Terminal <span id="workspace-terminal-identity" class="workspace-identity"></span></button>
+      {% endif %}
+    </div>
+    <div class="workspace-pane-actions">
+      <button type="button" id="workspace-expand" class="workspace-control" aria-label="Expand details" aria-pressed="false">Expand</button>
+      <button type="button" id="workspace-close" class="workspace-control" aria-label="Hide workspace pane">×</button>
+    </div>
+  </header>
+  <section id="workspace-details" role="tabpanel" aria-labelledby="workspace-details-tab" tabindex="0">
+    <p id="workspace-outside" class="workspace-notice" hidden>Outside current view</p>
+    <p id="workspace-message" class="workspace-notice" role="status" aria-live="polite" hidden></p>
+    <div id="workspace-detail-content"><h2>Details</h2><p class="fg-muted">Select a project or item to inspect its details here.</p></div>
+  </section>
+  {% if request.app.state.agent_sessions|default(none) %}
+  <section id="workspace-terminal" role="tabpanel" aria-labelledby="workspace-terminal-tab" hidden>
+    {% include "terminal.html" %}
+  </section>
+  {% endif %}
+</aside>
+<dialog id="workspace-leave-dialog" aria-labelledby="workspace-leave-title" aria-describedby="workspace-leave-description">
+  <h2 id="workspace-leave-title">Unsaved changes</h2>
+  <p id="workspace-leave-description">Save your changes before leaving this item?</p>
+  <div class="workspace-dialog-actions">
+    <button type="button" data-draft-action="cancel" autofocus>Cancel</button>
+    <button type="button" data-draft-action="discard">Discard</button>
+    <button type="button" data-draft-action="save">Save changes</button>
+  </div>
+</dialog>

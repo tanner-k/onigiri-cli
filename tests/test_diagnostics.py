@@ -48,7 +48,10 @@ def test_doctor_reports_a_missing_store_without_creating_it(tmp_path, monkeypatc
     assert not (tmp_path / "home").exists()
 
 
-@pytest.mark.parametrize(("version", "status"), [(2, "older"), (4, "newer")])
+@pytest.mark.parametrize(
+    ("version", "status"),
+    [(db.SCHEMA_VERSION - 1, "older"), (db.SCHEMA_VERSION + 1, "newer")],
+)
 def test_doctor_reports_noncurrent_store_without_modifying_it(
     tmp_path, monkeypatch, capsys, version: int, status: str
 ) -> None:
@@ -208,7 +211,7 @@ def test_doctor_reports_repository_access_permissions(tmp_path, monkeypatch, cap
     assert repository["accessible"] is False
 
 
-@pytest.mark.parametrize("version", [2, 4])
+@pytest.mark.parametrize("version", [db.SCHEMA_VERSION - 1, db.SCHEMA_VERSION + 1])
 def test_doctor_explains_when_schema_prevents_repository_inspection(
     tmp_path, monkeypatch, capsys, version: int
 ) -> None:

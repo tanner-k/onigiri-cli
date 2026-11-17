@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "statusMessage": "Onigiri — Session context",
+            "command": "[ ! -x '/Users/you/.local/bin/oni' ] || '/Users/you/.local/bin/oni' orient --hook --host codex || true",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "statusMessage": "Onigiri — First-prompt recall",
+            "command": "[ ! -x '/Users/you/.local/bin/oni' ] || '/Users/you/.local/bin/oni' orient --hook --host codex || true",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

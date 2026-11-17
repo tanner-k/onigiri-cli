@@ -9,6 +9,13 @@ Pieces of work are gathered, shaped, and held together into something complete.
 
     uv sync
 
+For the Mac desktop app, local DMG builds, and the bundled CLI, see
+[Onigiri for Mac](docs/desktop.md). The CLI and `oni serve` remain available
+independently and share the same SQLite store with the desktop app.
+
+For automatic project context at the start of local Claude Code and Codex
+sessions, see [session hooks](docs/session-hooks.md).
+
 ## Use
 
     oni add --kind project --title "My project" --slug PROJ
@@ -273,7 +280,7 @@ Link and label record references can be explicit: `item:KEY`, `note:slug`, or
 `goal:slug` (goals do not take labels). Bare references remain accepted only
 when exactly one record type matches; use typed syntax when slugs overlap.
 
-Server-rendered, no build step, loopback only. There is no login — the
-security model is the loopback bind plus a `Host` header check, not an
-account — and the board refuses to drag a task to Done while its test is
-red, same as the CLI. See [docs/web.md](docs/web.md).
+Server-rendered, no frontend build step, loopback only. The standalone server
+checks Host and write-request Origin headers and accepts mutations as JSON.
+The desktop app adds its own per-launch session. The board and editors retain
+the CLI's revision, claim, and completion checks. See [docs/web.md](docs/web.md).

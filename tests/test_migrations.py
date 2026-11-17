@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 
 import pytest
 
@@ -123,7 +124,7 @@ def test_fresh_schema_failure_rolls_back_and_can_restart(
 
     monkeypatch.setattr(db, "SCHEMA_PATH", current_schema)
     db.init_schema(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     conn.close()
 
 
@@ -174,7 +175,7 @@ def test_migrates_v0_schema_data_and_parentless_tasks_once(
 
     db.init_schema(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     assert conn.execute("SELECT 1 FROM item WHERE key = 'INBOX-1'").fetchone() is None
     deleted = conn.execute(
         "SELECT field,new,actor FROM event WHERE item_key = 'INBOX-1'"
@@ -343,7 +344,7 @@ def test_migrates_v1_items_to_claim_and_revision_columns(conn: sqlite3.Connectio
         "SELECT revision,claim_owner,claim_session,claim_token,claim_expires_at FROM item WHERE key = 'AUTH'"
     ).fetchone()
     assert tuple(row) == (1, None, None, None, None)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     db.init_schema(conn)
     assert conn.execute("SELECT count(*) FROM item WHERE key = 'AUTH'").fetchone()[0] == 1
 
@@ -362,7 +363,7 @@ def test_migrates_v2_items_to_nullable_check_evidence(conn: sqlite3.Connection) 
 
     row = conn.execute("SELECT last_check FROM item WHERE key = 'AUTH'").fetchone()
     assert row["last_check"] is None
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def test_v2_store_gets_current_tables_on_first_open(conn: sqlite3.Connection) -> None:
@@ -376,11 +377,11 @@ def test_v2_store_gets_current_tables_on_first_open(conn: sqlite3.Connection) ->
 
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"memory", "recall_log"} <= tables
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def _make_old_store(path, version: int) -> None:
-    """Build a store at schema 1 or 2 by stripping newer columns off a v3 one."""
+    """Build a store at schema 1 or 2 by stripping newer columns off the current one."""
     conn = db.connect(path)
     try:
         db.init_schema(conn)
@@ -396,6 +397,166 @@ def _make_old_store(path, version: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_store_migration_keeps_validated_pre_migration_backup(tmp_path, version: int) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, version)
+
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+    backups = list(tmp_path.glob("old.db.pre-migration-*.bak"))
+    assert len(backups) == 1
+    restored = db.connect(backups[0], read_only=True)
+    try:
+        assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert restored.execute("PRAGMA user_version").fetchone()[0] == version
+        assert restored.execute("SELECT title FROM item WHERE key = 'KEEP'").fetchone()[0] == "Keep me"
+    finally:
+        restored.close()
+
+
+def test_v0_migration_keeps_legacy_event_in_pre_migration_backup(tmp_path) -> None:
+    path = tmp_path / "old.db"
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+        _downgrade_to_v0(conn)
+        conn.execute(
+            "INSERT INTO event (ts,note_slug,field,new,actor)"
+            " VALUES (?, 'legacy', 'created', 'note', 'human')",
+            (NOW,),
+        )
+        conn.commit()
+        db.init_schema(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+    backups = list(tmp_path.glob("old.db.pre-migration-v0-*.bak"))
+    assert len(backups) == 1
+    restored = db.connect(backups[0], read_only=True)
+    try:
+        assert restored.execute("PRAGMA user_version").fetchone()[0] == 0
+        assert "goal_slug" not in _columns(restored, "event")
+        assert restored.execute("SELECT note_slug FROM event").fetchone()[0] == "legacy"
+    finally:
+        restored.close()
+
+
+def test_failed_backup_aborts_migration_without_changing_store(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, 1)
+
+    def fail_backup(source, destination):
+        destination.write_bytes(b"incomplete")
+        raise ValueError("backup validation failed")
+
+    monkeypatch.setattr(db, "backup", fail_backup)
+    conn = db.connect(path)
+    try:
+        with pytest.raises(ValueError, match="backup validation failed"):
+            db.init_schema(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("SELECT title FROM item WHERE key = 'KEEP'").fetchone()[0] == "Keep me"
+        assert "revision" not in _columns(conn, "item")
+    finally:
+        conn.close()
+    assert list(tmp_path.glob("*.bak")) == []
+
+
+def _assert_other_writer_blocked(path) -> None:
+    writer = sqlite3.connect(path, timeout=0)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            writer.execute("UPDATE item SET title = 'raced' WHERE key = 'KEEP'")
+    finally:
+        writer.close()
+
+
+def test_source_write_lock_is_held_during_backup(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, 1)
+    real_backup = db.backup
+
+    def inspect_backup(source, destination):
+        _assert_other_writer_blocked(source)
+        return real_backup(source, destination)
+
+    monkeypatch.setattr(db, "backup", inspect_backup)
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+    finally:
+        conn.close()
+
+
+def test_source_write_lock_is_held_between_migration_steps(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, 1)
+    real_step = db._migrate_v2_to_v3
+
+    def inspect_step(conn, *args, **kwargs):
+        _assert_other_writer_blocked(path)
+        return real_step(conn, *args, **kwargs)
+
+    monkeypatch.setattr(db, "_migrate_v2_to_v3", inspect_step)
+    conn = db.connect(path)
+    try:
+        db.init_schema(conn)
+    finally:
+        conn.close()
+
+
+def test_later_migration_failure_rolls_back_all_schema_steps(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "old.db"
+    _make_old_store(path, 1)
+
+    def fail_last_step(conn, *args, **kwargs):
+        raise RuntimeError("last step failed")
+
+    monkeypatch.setattr(db, "_migrate_v2_to_v3", fail_last_step)
+    conn = db.connect(path)
+    try:
+        with pytest.raises(RuntimeError, match="last step failed"):
+            db.init_schema(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert "revision" not in _columns(conn, "item")
+        assert conn.execute("SELECT title FROM item WHERE key = 'KEEP'").fetchone()[0] == "Keep me"
+    finally:
+        conn.close()
+
+
+def test_current_fresh_and_in_memory_initialization_create_no_backup(tmp_path) -> None:
+    current_path = tmp_path / "current.db"
+    fresh_path = tmp_path / "fresh.db"
+    current = db.connect(current_path)
+    fresh = db.connect(fresh_path)
+    memory = db.connect(":memory:")
+    try:
+        db.init_schema(current)
+        db.init_schema(current)
+        db.init_schema(fresh)
+        db.init_schema(memory)
+        assert current.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert memory.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        memory.execute("ALTER TABLE item DROP COLUMN last_check")
+        memory.execute("PRAGMA user_version = 2")
+        memory.commit()
+        db.init_schema(memory)
+        assert memory.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        current.close()
+        fresh.close()
+        memory.close()
+    assert list(tmp_path.glob("*.bak")) == []
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -432,22 +593,22 @@ def test_concurrent_initializers_converge_on_an_old_store(tmp_path, version: int
         assert conn.execute("SELECT title FROM item WHERE key = 'KEEP'").fetchone()[0] == "Keep me"
     finally:
         conn.close()
+    assert len(list(tmp_path.glob("old.db.pre-migration-*.bak"))) == 1
 
 
-@pytest.mark.parametrize(
-    ("version", "step"), [(1, "_migrate_v1_to_v2"), (2, "_migrate_v2_to_v3")]
-)
+@pytest.mark.parametrize("version", [1, 2])
 def test_opener_that_loses_the_lock_race_rechecks_instead_of_remigrating(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, version: int, step: str
+    tmp_path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
     path = tmp_path / "old.db"
     _make_old_store(path, version)
-    real_step = getattr(db, step)
+    real_lock = db._migration_lock
     interleaved: list[bool] = []
 
-    def lose_the_race(conn: sqlite3.Connection) -> None:
-        # Another opener finishes the whole upgrade after this one read the
-        # version but before it takes the write lock.
+    @contextmanager
+    def lose_the_race(lock_path):
+        # Another opener finishes the upgrade after this one reads the version
+        # but before it acquires the backup/migration lock.
         if not interleaved:
             interleaved.append(True)
             other = db.connect(path)
@@ -455,9 +616,10 @@ def test_opener_that_loses_the_lock_race_rechecks_instead_of_remigrating(
                 db.init_schema(other)
             finally:
                 other.close()
-        real_step(conn)
+        with real_lock(lock_path):
+            yield
 
-    monkeypatch.setattr(db, step, lose_the_race)
+    monkeypatch.setattr(db, "_migration_lock", lose_the_race)
     conn = db.connect(path)
     try:
         db.init_schema(conn)
@@ -465,3 +627,4 @@ def test_opener_that_loses_the_lock_race_rechecks_instead_of_remigrating(
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     finally:
         conn.close()
+    assert len(list(tmp_path.glob("old.db.pre-migration-*.bak"))) == 1

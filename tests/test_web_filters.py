@@ -23,7 +23,7 @@ def test_project_buttons_allow_multiple_projects_and_clear(client, trees, route)
     assert response.status_code == 200
     assert 'id="project-select"' not in response.text
     for key in ("ONI", "OTHER", "THIRD"):
-        control = re.search(r'<input[^>]*name="project"[^>]*value="' + key + r'"[^>]*>', response.text)[0]
+        control = re.search(r'<input[^>]*type="checkbox"[^>]*name="project"[^>]*value="' + key + r'"[^>]*>', response.text)[0]
         assert ('checked' in control) == (key != "THIRD")
     assert "Clear filters" in response.text
     assert set(response.context["project_keys"]) == {"ONI", "OTHER"}

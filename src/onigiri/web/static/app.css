@@ -440,6 +440,23 @@ h1, h2, h3 {
   cursor: pointer;
 }
 
+.item-kind-nav { margin: 0.75rem 0 1rem; flex-wrap: wrap; }
+.item-kind-nav [aria-current="page"] { color: var(--accent); font-weight: 700; }
+.item-editor { display: grid; gap: 0.45rem; max-width: 40rem; }
+.item-editor label { margin-top: 0.5rem; font-weight: 600; }
+.item-editor input, .item-editor select, .item-editor textarea {
+  width: 100%; padding: 0.45rem 0.55rem; border: 1px solid var(--border);
+  border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit;
+}
+.item-editor textarea { resize: vertical; }
+.item-editor-actions, .item-actions { display: flex; align-items: center; gap: 1rem; margin: 1rem 0; }
+.item-editor-actions button {
+  padding: 0.45rem 1rem; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg-alt); color: var(--fg); font: inherit; cursor: pointer;
+}
+.item-editor-actions button:disabled { opacity: 0.6; cursor: wait; }
+.item-editor-status { padding: 0.7rem; border-left: 3px solid var(--accent); background: var(--bg-alt); }
+
 .goal-list {
   list-style: none;
   padding: 0;

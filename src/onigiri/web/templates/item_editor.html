@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}Onigiri — {% if mode == "edit" %}Edit {{ item.key }}{% else %}New {{ kind }}{% endif %}{% endblock %}
+{% block content %}
+  {% include "item_editor_content.html" %}
+{% endblock %}

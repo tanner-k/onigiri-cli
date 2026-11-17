@@ -59,8 +59,9 @@ async function save(url, payload, networkMessage) {
 // in a column the database disagrees with is the two-sources-of-truth
 // failure this whole project exists to avoid — so the snap-back on refusal
 // is not a nicety, it is the point.
-document.addEventListener("DOMContentLoaded", () => {
-  const boards = document.querySelectorAll(".board");
+const initializedPageElements = new WeakSet();
+function initBoards(root) {
+  const boards = root.querySelectorAll(".board");
   if (!boards.length || typeof Sortable === "undefined") return;
 
   /**
@@ -139,16 +140,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
   boards.forEach((board) => {
     board.querySelectorAll(".column").forEach((column) => {
+      if (initializedPageElements.has(column)) return;
+      initializedPageElements.add(column);
       // A status drag cannot change a task's epic or story.
       Sortable.create(column, {
         group: board.dataset.dragGroup, animation: 150, draggable: ".card", onEnd: onDrop,
       });
     });
   });
-});
+}
 
-document.addEventListener("DOMContentLoaded", () => {
-  document.querySelectorAll(".epic-lane").forEach((lane) => {
+function initEpicLanes(root) {
+  root.querySelectorAll(".epic-lane").forEach((lane) => {
+    if (initializedPageElements.has(lane)) return;
+    initializedPageElements.add(lane);
     const key = `onigiri-epic-collapsed:${lane.dataset.epic}`;
     try {
       lane.open = localStorage.getItem(key) !== "true";
@@ -163,7 +168,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   });
-});
+}
 
 // The note editor: a textarea, a live markdown preview, and a save button.
 //
@@ -232,6 +237,121 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
+// Item drafts share one write and one unsaved boundary in panes and full pages.
+const itemEditors = new WeakMap();
+window.OnigiriItemEditor = {
+  init(form, callbacks = {}) {
+    const existing = itemEditors.get(form);
+    if (existing) {
+      Object.assign(existing.callbacks, callbacks);
+      return existing.controller;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    const status = form.querySelector(".item-editor-status");
+    const creating = form.dataset.mode === "create";
+    let pending = null;
+
+    function values() {
+      const fields = new FormData(form);
+      const payload = {
+        title: fields.get("title"), body: fields.get("body"),
+        priority: Number(fields.get("priority")), due: fields.get("due") || null,
+      };
+      if (creating) {
+        payload.kind = form.dataset.kind;
+        if (payload.kind === "project") payload.project_slug = fields.get("project_slug") || null;
+        else payload.parent_key = fields.get("parent_key");
+      } else payload.status = fields.get("status");
+      return payload;
+    }
+    let savedValues = JSON.stringify(values());
+    let wasDirty = false;
+    function isDirty() { return JSON.stringify(values()) !== savedValues; }
+    function notifyDirty() {
+      const dirty = isDirty();
+      if (dirty !== wasDirty) {
+        wasDirty = dirty;
+        if (callbacks.onDirty) callbacks.onDirty(dirty);
+      }
+    }
+    function report(message) {
+      status.textContent = message;
+      status.hidden = false;
+    }
+    function unknown() {
+      report(creating
+        ? "The create result is unknown. Check View items before choosing Retry creation. Your draft is still here."
+        : "The save result is unknown. Check the item before trying again. Your draft is still here.");
+      if (creating) button.textContent = "Retry creation";
+      return false;
+    }
+    async function write() {
+      button.disabled = true;
+      report("Saving…");
+      const payload = values();
+      const submitted = JSON.stringify(payload);
+      if (!creating) payload.expected_revision = Number(form.dataset.revision);
+      let response;
+      try {
+        response = await fetch(
+          creating ? "/api/items" : `/api/items/${encodeURIComponent(form.dataset.key)}`,
+          { method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
+        );
+      } catch (_) { return unknown(); }
+      let result;
+      try { result = await response.json(); } catch (_) { result = null; }
+      const confirmed = result && typeof result.key === "string" && result.key &&
+        (creating || (result.key === form.dataset.key && Number.isInteger(result.revision) && result.revision > 0));
+      if (response.ok && confirmed) {
+        savedValues = submitted;
+        if (result.revision) form.dataset.revision = String(result.revision);
+        notifyDirty();
+        if (isDirty()) {
+          report("Saved earlier changes. Your newer draft is still here.");
+          return false;
+        }
+        report("Saved.");
+        if (callbacks.onSaved) {
+          try { await callbacks.onSaved(result); }
+          catch (_) { report("Saved. The view could not refresh; reopen the item to see the latest details."); }
+        } else window.location.assign(`/item/${encodeURIComponent(result.key)}`);
+        if (isDirty()) report("Saved earlier changes. Your newer draft is still here.");
+        return !isDirty();
+      }
+      if (response.status >= 500 || !result || response.ok) return unknown();
+      if (result.error) report(`${result.error} Your draft is still here.`);
+      else if (Array.isArray(result.detail)) {
+        report(`${result.detail.map((error) => error.msg).join("; ")} Your draft is still here.`);
+      } else report(`Save refused (${response.status}). Your draft is still here.`);
+      return false;
+    }
+    const controller = {
+      isDirty,
+      isPending() { return pending !== null; },
+      save() {
+        if (pending) return pending;
+        if (form.reportValidity && !form.reportValidity()) return Promise.resolve(false);
+        pending = write().finally(() => { pending = null; button.disabled = false; });
+        return pending;
+      },
+    };
+    itemEditors.set(form, {controller, callbacks});
+    form.addEventListener("input", notifyDirty);
+    form.addEventListener("change", notifyDirty);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (pending) return;
+      return controller.save();
+    });
+    return controller;
+  },
+};
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector(".item-editor");
+  if (form) window.OnigiriItemEditor.init(form);
+});
+
 // Charts: each is a <script type="application/json"> block beside an empty
 // container div. Read with JSON.parse — never eval, never interpolated into
 // a runnable script — because the spec's data.values can carry an actor
@@ -242,8 +362,17 @@ document.addEventListener("DOMContentLoaded", () => {
 // stylesheet stays the one place colour is defined. Re-read on a
 // prefers-color-scheme flip and re-embed, finalizing the old view first —
 // vega-embed does not pick up a config change on an already-rendered view.
-document.addEventListener("DOMContentLoaded", () => {
+const chartContainers = new Set();
+let chartThemeSubscribed = false;
+function initCharts(root, refresh = false) {
   if (typeof vegaEmbed === "undefined") return;
+  for (const container of chartContainers) {
+    if (!container.isConnected) {
+      if (container._view) container._view.finalize();
+      container._view = null;
+      chartContainers.delete(container);
+    }
+  }
 
   /** @returns {object} A Vega config built from app.css's custom properties. */
   function chartTheme() {
@@ -265,11 +394,11 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
 
-  const containers = document.querySelectorAll(".chart[data-chart]");
-
-  function renderAll() {
+  const containers = root.querySelectorAll(".chart[data-chart]");
+  if (containers.length > 0) {
     const config = chartTheme();
     containers.forEach((container) => {
+      if (!refresh && chartContainers.has(container)) return;
       const specEl = document.getElementById(`chart-spec-${container.dataset.chart}`);
       if (!specEl) return;
       let spec;
@@ -278,32 +407,50 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch (err) {
         return; // Malformed JSON should not have reached the page; skip it.
       }
+      chartContainers.add(container);
       if (container._view) container._view.finalize();
+      container._view = null;
+      const version = container._chartVersion = (container._chartVersion || 0) + 1;
       vegaEmbed(container, spec, { config, actions: false }).then((result) => {
-        container._view = result.view;
+        if (!container.isConnected || version !== container._chartVersion) result.view.finalize();
+        else container._view = result.view;
+      }).catch(() => {
+        if (container.isConnected && version === container._chartVersion) {
+          container.textContent = "Could not render this chart.";
+        }
       });
     });
+    if (!chartThemeSubscribed) {
+      chartThemeSubscribed = true;
+      matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => initCharts(document, true));
+    }
   }
-
-  if (containers.length > 0) {
-    renderAll();
-    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderAll);
-  }
-});
+}
 
 // Individual hierarchy branches remain usable without JavaScript.
-document.addEventListener("DOMContentLoaded", () => {
-  const actions = document.querySelector(".hierarchy-actions");
-  if (!actions) return;
+function initHierarchy(root) {
+  const actions = root.querySelector(".hierarchy-actions");
+  if (!actions || initializedPageElements.has(actions)) return;
+  initializedPageElements.add(actions);
   actions.hidden = false;
   actions.querySelectorAll("button[data-expand]").forEach((button) => {
     button.addEventListener("click", () => {
-      document.querySelectorAll(".hierarchy-branch").forEach((branch) => {
+      root.querySelectorAll(".hierarchy-branch").forEach((branch) => {
         branch.open = button.dataset.expand === "true";
       });
     });
   });
-});
+}
+
+window.OnigiriPage = {
+  init(root = document) {
+    initBoards(root);
+    initEpicLanes(root);
+    initHierarchy(root);
+    initCharts(root);
+  },
+};
+document.addEventListener("DOMContentLoaded", () => window.OnigiriPage.init());
 
 // Native checkbox toggles also work without JavaScript via the Apply buttons.
 document.addEventListener("DOMContentLoaded", () => {

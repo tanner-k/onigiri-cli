@@ -31,3 +31,17 @@ vega-embed.min.js
   Version: 6.26.0
   License: BSD-3-Clause
   URL: https://cdn.jsdelivr.net/npm/vega-embed@6.26.0/build/vega-embed.min.js
+
+xterm.js, xterm.css, xterm-LICENSE
+  Package: @xterm/xterm
+  Version: 6.0.0
+  License: MIT (full notice in xterm-LICENSE)
+  URL: https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz
+  Integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==
+
+addon-fit.js, addon-fit-LICENSE
+  Package: @xterm/addon-fit
+  Version: 0.11.0
+  License: MIT (full notice in addon-fit-LICENSE)
+  URL: https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz
+  Integrity: sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==

@@ -43,7 +43,7 @@ def test_rendered_page_fingerprints_first_party_assets(
     """A running server must point browsers at changed app assets."""
     static = tmp_path / "static"
     static.mkdir()
-    assets = ("app.css", "app.js")
+    assets = ("app.css", "app.js", "workspace.css", "workspace.js")
     for name in assets:
         (static / name).write_text(name, encoding="utf-8")
     monkeypatch.setattr(web_app, "STATIC", static)
@@ -125,3 +125,121 @@ def test_the_page_shell_references_only_assets_that_exist() -> None:
     for reference in re.findall(r'(?:src|href)="/static/([^"]+)"', shell):
         path = reference.partition("?")[0]
         assert (module.STATIC / path).is_file(), f"missing /static/{path}"
+
+
+# --- Mutation guard: shared by `oni serve` and the desktop window -------------
+
+
+def _save_note(client: TestClient, **kwargs: object):
+    """POST a note body edit; kwargs go straight to ``client.post``."""
+    return client.post("/api/notes/plan", **kwargs)
+
+
+@pytest.fixture()
+def note(client: TestClient, tmp_path: Path) -> str:
+    conn = db.connect(tmp_path / "onigiri.db")
+    from onigiri import docs
+
+    slug = docs.create_note(conn, title="Plan", body="v1").slug
+    conn.close()
+    assert slug == "plan"
+    return slug
+
+
+def _body(tmp_path: Path) -> str:
+    conn = db.connect(tmp_path / "onigiri.db", read_only=True)
+    try:
+        return conn.execute("SELECT body FROM note WHERE slug = 'plan'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_a_same_origin_json_write_is_accepted(
+    client: TestClient, note: str, tmp_path: Path
+) -> None:
+    response = _save_note(client, json={"body": "v2"},
+                          headers={"Origin": "http://127.0.0.1:8766"})
+    assert response.status_code == 200
+    assert _body(tmp_path) == "v2"
+
+
+def test_a_json_write_without_origin_is_accepted_in_server_mode(
+    client: TestClient, note: str, tmp_path: Path
+) -> None:
+    # Machine callers (curl, scripts) send no Origin. Browsers always attach
+    # one to a POST, so this does not reopen cross-site writes.
+    assert _save_note(client, json={"body": "v2"}).status_code == 200
+    assert _body(tmp_path) == "v2"
+
+
+@pytest.mark.parametrize("origin", [
+    "https://evil.example.com",
+    "null",
+    "http://127.0.0.1:9999",      # another local server's page
+    "http://localhost:8766",      # same machine, different origin
+    "https://127.0.0.1:8766",
+])
+def test_a_write_from_another_origin_is_refused(
+    client: TestClient, note: str, tmp_path: Path, origin: str
+) -> None:
+    response = _save_note(client, json={"body": "pwned"}, headers={"Origin": origin})
+    assert response.status_code == 403
+    assert _body(tmp_path) == "v1"
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                              # no Content-Type at all
+    {"Content-Type": "text/plain"},
+    {"Content-Type": "application/x-www-form-urlencoded"},
+    {"Content-Type": "multipart/form-data; boundary=x"},
+])
+def test_a_write_that_is_not_json_is_refused_before_the_route(
+    client: TestClient, note: str, tmp_path: Path, headers: dict[str, str]
+) -> None:
+    # Enforced by Onigiri, not inherited from FastAPI's version-dependent
+    # body parsing: these are the shapes a cross-site form or no-cors fetch
+    # can send without a preflight.
+    response = _save_note(client, content=b'{"body": "pwned"}', headers=headers)
+    assert response.status_code == 415
+    assert _body(tmp_path) == "v1"
+
+
+def test_a_json_suffix_media_type_is_accepted(
+    client: TestClient, note: str, tmp_path: Path
+) -> None:
+    response = _save_note(client, content=b'{"body": "v2"}',
+                          headers={"Content-Type": "application/merge-patch+json"})
+    assert response.status_code == 200
+
+
+# --- Schema compatibility is checked on every request -------------------------
+
+
+def _bump_schema(tmp_path: Path) -> None:
+    """What a newer `oni` does to the store while this server keeps running."""
+    raw = sqlite3.connect(tmp_path / "onigiri.db")
+    raw.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+    raw.commit()
+    raw.close()
+
+
+def test_a_page_refuses_a_store_migrated_under_the_running_server(
+    client: TestClient, tmp_path: Path
+) -> None:
+    assert client.get("/").status_code == 200
+    _bump_schema(tmp_path)
+    response = client.get("/")
+    assert response.status_code == 503
+    assert "newer" in response.text
+
+
+def test_a_write_refuses_a_store_migrated_under_the_running_server(
+    client: TestClient, note: str, tmp_path: Path
+) -> None:
+    _bump_schema(tmp_path)
+    response = _save_note(client, json={"body": "v2"})
+    assert response.status_code == 503
+    assert "newer" in response.json()["error"]
+    raw = sqlite3.connect(tmp_path / "onigiri.db")
+    assert raw.execute("SELECT body FROM note WHERE slug = 'plan'").fetchone()[0] == "v1"
+    raw.close()

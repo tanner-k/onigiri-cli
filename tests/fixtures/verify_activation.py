@@ -106,7 +106,7 @@ def main() -> int:
 
         after = snapshot(db_path)
         backup = snapshot(archive)
-        check(after[0] == 3, "store is schema 3 after activation")
+        check(after[0] == 4, "store is schema 4 after activation")
         check(backup[0] == 1, "backup remains schema 1")
         check(backup[1] == before[1] and backup[2] == before[2], "backup matches pre-upgrade data")
         check(after[1] == before[1], "seeded items survive migration unchanged")
@@ -116,7 +116,7 @@ def main() -> int:
         again = subprocess.run(["bash", "-c", activation_block()],
                                env={**env, "ARCHIVE": str(work / "archive" / "second.db")},
                                text=True, capture_output=True, cwd=work)
-        check(again.returncode != 0 and "expected schema 1, found 3" in again.stderr,
+        check(again.returncode != 0 and "expected schema 1, found 4" in again.stderr,
               "re-running on an upgraded store aborts with a clear schema message")
         clash = subprocess.run(["bash", "-c", activation_block()],
                                env={**env, "ONIGIRI_HOME": str(work / "empty")},
@@ -128,7 +128,7 @@ def main() -> int:
         recorder = work / "fake-oni"
         calls = work / "calls.log"
         recorder.write_text(f'#!/bin/bash\necho "${{ONIGIRI_HOME-UNSET}}" >> {calls}\n'
-                            'echo \'{"store":{"schema_version":3}}\'\n')
+                            'echo \'{"store":{"schema_version":4}}\'\n')
         recorder.chmod(0o755)
         scrubbed = {k: v for k, v in os.environ.items()
                     if k not in ("ONI", "ONIGIRI_HOME", "ARCHIVE")}

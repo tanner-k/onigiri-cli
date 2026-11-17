@@ -85,3 +85,36 @@ ALL 3 ITEM HIERARCHY COLOR TASKS COMPLETE. Final whole-branch review next.
 Final whole-branch review (gpt-5.6-sol): ready to merge, no Critical, Important, or Minor findings.
 
 BRANCH COMPLETE. 628 passing, 95.63% coverage, git diff check clean. Controller browser QA passed Summary, Board, Table, and Item at 375px/1024px in light/dark with exact semantic colors, written kind cues, visible focus rings, no changed-content overflow, and no console errors.
+
+
+# Mac desktop build — dev from 5dcb167
+User authorized 2026-10-23: build Mac app with Claude; defer MCP; keep CLI/web/local server.
+Runtime: Claude implemented desktop/**, app.py, desktop tests and guard expectations.
+DB safety: complete and independently reviewed after source-writer transaction fix.
+Packaging: PyInstaller selected after py2app's uv-Python built-in zlib incompatibility; frozen CLI/web and mounted-DMG checks pass.
+Daily UI: complete and independently reviewed; uncertain create outcome retains draft and requires an explicit retry.
+Baseline: 1135 pass plus 2 sandbox loopback failures; escalated ICS rerun all 19 pass.
+User confirmed no Apple Developer identity yet: build/test locally first. Ad-hoc build only; public signing/notarization deferred.
+Native acceptance fixed Cancel-to-hide, duplicate View menu, fail-open native adapter, and WebKit cookie-clear race. Cancel/relaunch, Navigate menu, HTTPS browser handoff, blocked file link, second-launch focus, Quit/server cleanup, keyboard creation, and stale-edit draft retention checked with disposable stores.
+Whole-change review found external subresources bypassed navigation hooks. Claude added desktop-only CSP and real WebKit regression: five foreign vectors observed before, none after; preview/local assets/charts still render. Re-review approved, no Critical/Important findings remain.
+Final full suite: 1262 passed, 94.22% coverage. Node client behavior test and diff/shell checks pass. Final rebuilt app and mounted DMG verified. Frozen UI launch/preview/charts/Quit pass; zero cross-origin probe hits. All owned test servers stopped. Acceptance evidence: docs/reports/2026-10-23-desktop-local-acceptance.md.
+
+# Session orientation hooks — dev from 5035a38
+
+User authorized 2026-11-05: build and set up hooks for both Claude Code and Codex; coordinate with Claude.
+ONI-94 working; ONI-95/96/97 claimed by Codex session 01a169ac-4a02-7583-a310-9563d0f8fe43. Claim credentials are private scratch /tmp/onigiri-session-hook-claims.json.
+Real Claude desktop session local_9286a52a-5c5e-4c86-b8fd-383a8b594986 owns core, CLI, telemetry migration, tests and implementation plan. Brief /tmp/onigiri-session-core-brief.md; report /tmp/onigiri-session-core-report.md.
+Codex native hook contract confirmed: ~/.codex/hooks.json, SessionStart/UserPromptSubmit, JSON hookSpecificOutput.additionalContext. Bundled host CLI 0.165.0-alpha.1.2 supports hooks; Homebrew CLI 0.134.0 does not parse the user's ultra reasoning setting. Contract report /tmp/onigiri-codex-hook-contract.md.
+Host templates/shared instructions drafted and validated. Root owns installation, app/CLI update, native host smoke checks, independent review and final integration. Settings/trust are not yet changed. Preserve existing hooks and do not fabricate trust hashes.
+Trigger migration/logging slice reviewed clean. Initial whole-change review found four P2 cases (long-prompt overflow, fifth long decision omitted, reverse no-origin worktree matching, hidden/duplicate telemetry IDs); Claude is fixing the consolidated list with regressions. Review /tmp/onigiri-session-final-review.md.
+Pre-fix full suite: 1374 pass, 94.41%; initial hook benchmark ~83ms. Read-only actual-store orientation maps main and dev worktree to ONI, fde-portfolio to JDRC+LPS, and /private/tmp to silence. Core report /tmp/onigiri-session-core-report.md.
+Backup saved at /Users/tannerkunz/.local/share/onigiri/backups/session-hooks-20261106T054249Z (database + prior settings/instructions/uv receipt). One-time installer preview /tmp/onigiri-install-session-hooks.py preserves existing hooks/instructions; not applied yet.
+Codex CUA control is blocked by the tool for safety; normal native hook review must be completed by the user after exact entries are installed. Supported read-only hooks/list works via /tmp/oni-list-hooks.py with sandbox escalation. Preexisting Ponytail hooks are modified/untrusted; do not approve or change them as part of this work.
+
+Final integration update: all five review findings are fixed and independently closed. Final suite: 1,386 passed, 94.46% coverage, 43.71s. Final reviewed source and installed CLI orient.py share SHA-256 b74021a286c8f66106b1b93f25cccbd4b38a3a9908c99a0313f390192bf3887d.
+Rebuilt app and mounted DMG pass frozen CLI/web/hook checks. Updated CLI and /Applications/Onigiri.app installed; prior app/configuration/store backed up. Installer applied while preserving existing entries and standing instructions. Updated app reopened to Summary successfully; original Dock path retained.
+Real Claude native SessionStart and UserPromptSubmit events exit 0 and emit correct ONI context with Onigiri closed. The real Claude desktop session also confirms model-visible first-prompt context. Fresh CLI model-response testing is limited by the inherited invalid API key; credentials were not changed. Paste-wrapper terms consume three query slots but user text remains present.
+User reports approving both Codex hooks, but independent hooks/list still reports untrusted and no Onigiri approval was persisted. Asked user to finish Review hooks → select only Onigiri entries → Allow selected. Native Codex execution remains unverified until that is saved; no trust hashes were fabricated.
+Acceptance and rollback evidence: docs/reports/2026-11-05-session-hooks-local-acceptance.md. Keep dev worktree and existing draft PR 15 for review; do not merge main automatically.
+
+Codex activation follow-up: user found Settings → Coding → Hooks and trusted both Onigiri entries. Native hooks/list now confirms both enabled/trusted with no errors or warnings. This chat received live first-prompt recall; a fresh ephemeral read-only Codex session exited 0 and quoted startup/project/next/decision context plus the recalled ONI-94 record, with zero tool calls. Independent acceptance review confirmed the evidence. Both hosts are activated; the outstanding work is PR review, not hook approval. Source and installed binaries are unchanged; acceptance report and exact settings directions updated.

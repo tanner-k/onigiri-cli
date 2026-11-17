@@ -7,11 +7,13 @@ markdown export, .ics, the FTS index — must be rebuildable from it.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 SCHEMA_PATH: Path = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 MIN_SQLITE = (3, 37)  # STRICT tables
 
@@ -25,12 +27,16 @@ def _check_sqlite_version() -> None:
         )
 
 
-def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
+def connect(
+    path: Path | str, *, read_only: bool = False, check_same_thread: bool = True,
+) -> sqlite3.Connection:
     """Open the database with the pragmas Onigiri depends on.
 
     Args:
         path: Database file path.
         read_only: Open read-only. Used for anything executing user-authored SQL.
+        check_same_thread: Disable only when a request's sequential work can move
+            between worker threads. The connection must not be shared by requests.
 
     Returns:
         A connection with ``row_factory`` set to :class:`sqlite3.Row`.
@@ -38,9 +44,10 @@ def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
     _check_sqlite_version()
     path = Path(path)
     if read_only:
-        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True,
+                               check_same_thread=check_same_thread)
     else:
-        conn = sqlite3.connect(path)
+        conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     # foreign_keys defaults OFF and is per-connection; the cascade guarantee
     # silently does not exist without this.
@@ -145,21 +152,64 @@ def _user_version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _begin_at(conn: sqlite3.Connection, expected: int) -> bool:
-    """Take the write lock, then confirm nobody migrated while we waited.
+def _database_path(conn: sqlite3.Connection) -> Path | None:
+    """Return the main on-disk store, or None for an in-memory database."""
+    filename = next(
+        row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"
+    )
+    return Path(filename).resolve() if filename else None
 
-    Returns False (lock released) when another opener already moved the store
-    past ``expected``; the caller must then re-read the version, not migrate.
+
+@contextmanager
+def _migration_lock(path: Path):
+    """Serialize migration in a separate SQLite file, leaving the store readable."""
+    lock_path = path.with_name(path.name + ".migration.lock")
+    lock = sqlite3.connect(lock_path, timeout=30)
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+    finally:
+        lock.rollback()
+        lock.close()
+
+
+def _backup_before_migration(path: Path, version: int) -> None:
+    destination = path.with_name(
+        f"{path.name}.pre-migration-v{version}-{uuid4().hex}.bak"
+    )
+    try:
+        backup(path, destination)
+        restored = connect(destination, read_only=True)
+        try:
+            if _user_version(restored) != version:
+                raise RuntimeError(
+                    "backup validation failed: schema version changed during backup"
+                )
+        finally:
+            restored.close()
+    except Exception:
+        # A failed backup must never be mistaken for a restorable one.
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def _begin_at(conn: sqlite3.Connection, expected: int, *, locked: bool = False) -> bool:
+    """Take or reuse the write lock, then confirm the expected version.
+
+    Returns False when another opener already moved the store past ``expected``.
+    A lock acquired here is released; a caller-owned lock remains held.
     """
-    conn.execute("BEGIN IMMEDIATE")
+    if not locked:
+        conn.execute("BEGIN IMMEDIATE")
     if _user_version(conn) != expected:
-        conn.rollback()
+        if not locked:
+            conn.rollback()
         return False
     return True
 
 
-def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
-    if not _begin_at(conn, 0):
+def _migrate_v0_to_v1(conn: sqlite3.Connection, *, locked: bool = False) -> None:
+    if not _begin_at(conn, 0, locked=locked):
         return
     try:
         from onigiri import keys
@@ -259,15 +309,17 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
             END"""
         )
         conn.execute("PRAGMA user_version = 1")
-        conn.commit()
+        if not locked:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if not locked:
+            conn.rollback()
         raise
 
 
-def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+def _migrate_v1_to_v2(conn: sqlite3.Connection, *, locked: bool = False) -> None:
     """Add optimistic revision and private claim generation fields."""
-    if not _begin_at(conn, 1):
+    if not _begin_at(conn, 1, locked=locked):
         return
     try:
         conn.execute("ALTER TABLE item ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
@@ -276,23 +328,70 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE item ADD COLUMN claim_token TEXT")
         conn.execute("ALTER TABLE item ADD COLUMN claim_expires_at TEXT")
         conn.execute("PRAGMA user_version = 2")
-        conn.commit()
+        if not locked:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if not locked:
+            conn.rollback()
         raise
 
 
-def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+def _migrate_v2_to_v3(conn: sqlite3.Connection, *, locked: bool = False) -> None:
     """Add nullable structured check evidence without rewriting history."""
-    if not _begin_at(conn, 2):
+    if not _begin_at(conn, 2, locked=locked):
         return
     try:
         conn.execute("ALTER TABLE item ADD COLUMN last_check TEXT")
         conn.execute("PRAGMA user_version = 3")
-        conn.commit()
+        if not locked:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if not locked:
+            conn.rollback()
         raise
+
+
+def _migrate_v3_to_v4(conn: sqlite3.Connection, *, locked: bool = False) -> None:
+    """Allow shell terminals while retaining agent IDs and launch ordering."""
+    if not _begin_at(conn, 3, locked=locked):
+        return
+    try:
+        has_sessions = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_session'"
+        ).fetchone() is not None
+        if has_sessions:
+            conn.execute("ALTER TABLE agent_session RENAME TO agent_session_v3")
+            conn.execute("DROP INDEX IF EXISTS agent_session_scope")
+        _schema_in_transaction(conn)
+        if has_sessions:
+            columns = "id,item_key,provider,cwd,native_id,status,task_key,tasks,created_at,updated_at,exit_code,error"
+            conn.execute(
+                f"INSERT INTO agent_session (rowid,{columns}) "
+                f"SELECT rowid,{columns} FROM agent_session_v3"
+            )
+            conn.execute("DROP TABLE agent_session_v3")
+        conn.execute("PRAGMA user_version = 4")
+        if not locked:
+            conn.commit()
+    except Exception:
+        if not locked:
+            conn.rollback()
+        raise
+
+
+def _schema_in_transaction(conn: sqlite3.Connection) -> None:
+    """Run the idempotent schema DDL without executescript's implicit commit."""
+    statement = ""
+    for line in SCHEMA_PATH.read_text(encoding="utf-8").splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            sql = statement.strip()
+            # connect() already set WAL; journal_mode cannot change in a transaction.
+            if not sql.upper().startswith("PRAGMA JOURNAL_MODE"):
+                conn.execute(sql)
+            statement = ""
+    if statement.strip():
+        raise ValueError("incomplete schema statement")
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -303,8 +402,35 @@ def init_schema(conn: sqlite3.Connection) -> None:
             f"database schema version {version} is newer than supported version "
             f"{SCHEMA_VERSION}"
         )
+    if version < SCHEMA_VERSION and (version != 0 or _has_schema(conn)):
+        path = _database_path(conn)
+        if path is not None:
+            with _migration_lock(path):
+                # This reserves the source for the entire backup and migration,
+                # while backup() reads its last committed state on another handle.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    version = _user_version(conn)
+                    if version > SCHEMA_VERSION:
+                        raise RuntimeError(
+                            f"database schema version {version} is newer than supported version "
+                            f"{SCHEMA_VERSION}"
+                        )
+                    if version < SCHEMA_VERSION and (version != 0 or _has_schema(conn)):
+                        _backup_before_migration(path, version)
+                    _finish_schema(conn, version, locked=True)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+            return
+    _finish_schema(conn, version)
+
+
+def _finish_schema(conn: sqlite3.Connection, version: int, *, locked: bool = False) -> None:
+    """Run the existing transactional migration sequence."""
     if version == 0 and _has_schema(conn):
-        _migrate_v0_to_v1(conn)
+        _migrate_v0_to_v1(conn, locked=locked)
         version = _user_version(conn)
     if version == 0:
         schema = SCHEMA_PATH.read_text(encoding="utf-8")
@@ -318,9 +444,49 @@ def init_schema(conn: sqlite3.Connection) -> None:
             raise
         return
     if version == 1:
-        _migrate_v1_to_v2(conn)
+        _migrate_v1_to_v2(conn, locked=locked)
         version = _user_version(conn)
     if version == 2:
-        _migrate_v2_to_v3(conn)
-    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-    conn.commit()
+        _migrate_v2_to_v3(conn, locked=locked)
+        version = _user_version(conn)
+    if version == 3:
+        _migrate_v3_to_v4(conn, locked=locked)
+    if locked:
+        _schema_in_transaction(conn)
+    else:
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        conn.commit()
+    ensure_recall_trigger(conn, locked=locked)
+
+
+#: Added to ``recall_log`` after slice 1 shipped; must match schema.sql.
+RECALL_TRIGGER_COLUMN = "trigger TEXT CHECK (trigger IN ('session-start','first-prompt'))"
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def ensure_recall_trigger(conn: sqlite3.Connection, *, locked: bool = False) -> None:
+    """Give a store created before it the nullable ``recall_log.trigger`` column.
+
+    Additive and transactional, so no version bump and no pre-migration backup:
+    an older binary still inserts with its explicit column list. The check runs
+    again under the write lock, so concurrent openers add it exactly once.
+
+    Args:
+        locked: The caller already holds the write transaction.
+    """
+    if _has_column(conn, "recall_log", "trigger"):
+        return
+    if not locked:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _has_column(conn, "recall_log", "trigger"):
+            conn.execute(f"ALTER TABLE recall_log ADD COLUMN {RECALL_TRIGGER_COLUMN}")
+        if not locked:
+            conn.commit()
+    except Exception:
+        if not locked:
+            conn.rollback()
+        raise

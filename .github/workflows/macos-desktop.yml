@@ -1,0 +1,36 @@
+name: macOS desktop
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.13'
+      - run: uv sync --locked --extra desktop --group desktop-build
+      - run: uv run pytest --junitxml=desktop-junit.xml
+      - run: node tests/test_web_items_js.cjs
+      - name: Build and verify local app and DMG
+        run: bash packaging/macos/build.sh --local
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Onigiri-macos-arm64-local
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-junit
+          path: desktop-junit.xml

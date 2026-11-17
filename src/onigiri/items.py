@@ -674,6 +674,7 @@ def update_item(
     test_status: str | None = None,
     repo_id: int | None = None,
     due: str | None = None,
+    clear_due: bool = False,
     force: bool = False,
     reason: str | None = None,
     actor: str = "human",
@@ -697,6 +698,8 @@ def update_item(
         runner.TargetError: ``test_target`` is unsafe or escapes the repo.
         sqlite3.IntegrityError: a value violates a CHECK constraint.
     """
+    if clear_due and due is not None:
+        raise ValueError("due and clear_due cannot be used together")
     expected = _require_revision(expected_revision)
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -717,6 +720,8 @@ def update_item(
             f: v for f, v in proposed.items()
             if v is not None and v != getattr(before, f)
         }
+        if clear_due and before.due is not None:
+            changes["due"] = None
         if not changes and override is None:
             conn.commit()
             return before

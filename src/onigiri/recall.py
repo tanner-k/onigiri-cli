@@ -25,6 +25,8 @@ EXPAND_ROW_LIMIT = 20
 #: Ceiling on the summed ``len(title)`` of every expansion row.
 EXPAND_CHAR_LIMIT = 4000
 LOG_MODES = ("recall", "expand")
+#: ``recall_log.trigger`` values: which hook made the call. NULL means a direct call.
+TRIGGERS = ("session-start", "first-prompt")
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +87,8 @@ class Expansion:
 @dataclass(frozen=True, slots=True)
 class RecallLogEntry:
     """One logged ``oni recall`` call. ``returned`` is the idents it printed;
-    ``chars`` is the length of the text it printed."""
+    ``chars`` is the length of the text it printed; ``trigger`` is the hook that
+    made the call, None for a direct one."""
 
     id: int
     ts: str
@@ -96,6 +99,7 @@ class RecallLogEntry:
     query: str | None
     returned: list[str]
     chars: int
+    trigger: str | None = None
 
 
 def _hit_row(conn: sqlite3.Connection, hit: search.SearchHit) -> RecallRow:
@@ -298,21 +302,28 @@ def log_call(
     query: str | None,
     returned: list[str],
     chars: int,
+    trigger: str | None = None,
     at: str | None = None,
 ) -> None:
     """Record one recall or expand call for later evaluation, and commit.
 
     Writes no ``event`` row: the log is measurement, not item history.
+    ``trigger`` marks hook use (:data:`TRIGGERS`); the actor still says who.
 
     Raises:
-        ValueError: if ``mode`` is not ``recall`` or ``expand``.
+        ValueError: if ``mode`` is not ``recall`` or ``expand``, or ``trigger``
+            is neither None nor one of :data:`TRIGGERS`.
     """
     if mode not in LOG_MODES:
         raise ValueError(f"mode must be one of {', '.join(LOG_MODES)}, not {mode!r}")
+    if trigger is not None and trigger not in TRIGGERS:
+        raise ValueError(f"trigger must be one of {', '.join(TRIGGERS)}, not {trigger!r}")
     conn.execute(
-        "INSERT INTO recall_log (ts, actor, mode, project, anchor, query, returned, chars)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (at or keys.now(), actor, mode, project, anchor, query, json.dumps(returned), chars),
+        "INSERT INTO recall_log"
+        " (ts, actor, mode, project, anchor, query, returned, chars, trigger)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (at or keys.now(), actor, mode, project, anchor, query, json.dumps(returned),
+         chars, trigger),
     )
     conn.commit()
 
@@ -325,7 +336,13 @@ def read_log(conn: sqlite3.Connection, *, limit: int | None = None) -> list[Reca
     """
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be at least 1, not {limit}")
+    # Named columns, not *: a reader must survive a store with more columns than
+    # it knows, and one opened read-only before the trigger column was added.
+    has_trigger = any(r[1] == "trigger" for r in conn.execute("PRAGMA table_info(recall_log)"))
     rows = conn.execute(
-        "SELECT * FROM recall_log ORDER BY id DESC LIMIT ?", (-1 if limit is None else limit,)
+        "SELECT id, ts, actor, mode, project, anchor, query, returned, chars, "
+        f"{'trigger' if has_trigger else 'NULL AS trigger'} FROM recall_log"
+        " ORDER BY id DESC LIMIT ?",
+        (-1 if limit is None else limit,),
     ).fetchall()
     return [RecallLogEntry(**{**dict(r), "returned": json.loads(r["returned"])}) for r in rows]

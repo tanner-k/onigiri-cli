@@ -1,0 +1,36 @@
+<div id="terminal-drawer" class="terminal-panel" aria-label="Terminal">
+  <p id="terminal-empty" class="terminal-meta">Select an item to open a terminal, or <a href="/sessions">choose an existing session</a>.</p>
+  <section id="terminal-launch" class="session-launch-panel" aria-labelledby="launch-title" hidden>
+    <div class="sessions-heading"><h2 id="launch-title">Start a session</h2><button type="button" id="terminal-return" hidden>Return to agent</button></div>
+    <form id="session-launch" class="session-launch">
+      <label>Attachment<select name="item_key" id="session-attachment" required><option value="">Select an item</option></select></label>
+      <label>Open with<select name="provider" id="session-provider" required disabled><option value="">Checking terminal options…</option></select></label>
+      <label class="session-wide">Working directory<input name="cwd" id="session-cwd" placeholder="Registered project checkout" autocomplete="off" required></label>
+      <label class="session-wide" id="session-prompt-field">Opening request <span class="fg-muted">(optional)</span><textarea id="session-prompt" name="prompt" rows="3" placeholder="What would you like to work through?"></textarea></label>
+      <p class="session-wide fg-muted">Your last launched choice is remembered for new terminals.</p>
+      <p id="session-provider-help" class="session-wide fg-muted"></p>
+      <button type="submit" id="session-start" disabled>Start session</button>
+      <p id="session-launch-message" class="session-message" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+  <section id="terminal-session" class="terminal-session" aria-label="Selected terminal session" hidden>
+    <header class="terminal-toolbar">
+      <div><strong id="terminal-title">Terminal session</strong> <span id="terminal-status" class="label"></span></div>
+      <div class="terminal-actions">
+        <button type="button" id="terminal-reconnect">Reconnect</button>
+        <button type="button" id="terminal-resume" hidden>Resume conversation</button>
+        <button type="button" id="terminal-stop" hidden>Stop agent</button>
+        <button type="button" id="terminal-new">New session</button>
+      </div>
+    </header>
+    <p id="terminal-attachment" class="terminal-meta"></p>
+    <form id="terminal-focus" class="terminal-focus">
+      <label for="terminal-task">Current task focus</label>
+      <select id="terminal-task" name="task_key"><option value="">No task selected</option></select>
+      <button type="submit">Set focus</button>
+    </form>
+    <p id="terminal-message" class="session-message" role="status" aria-live="polite"></p>
+    <div id="terminal-screen" class="terminal-screen" aria-label="Interactive terminal"></div>
+    <p class="terminal-help" id="terminal-help">Hiding this pane or navigating keeps the agent running. Stop ends the process; resume reopens its saved conversation when available.</p>
+  </section>
+</div>

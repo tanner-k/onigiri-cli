@@ -190,8 +190,8 @@ schema() { "$ONI" doctor --json | python3 -c 'import json,sys; print(json.load(s
 # 3. (Stop any running `oni serve` / `oni serve-ics` before this point.)
 # 4. Migrate: first ordinary command upgrades the store in one transaction per step.
 "$ONI" ls --kind project --json > /dev/null
-# 5. Verify: the store must now be schema 3 (the backup is untouched, still schema 1).
-[ "$(schema)" = 3 ] || { echo "migration failed: schema is $(schema)" >&2; exit 1; }
+# 5. Verify: the store must now be schema 4 (the backup is untouched, still schema 1).
+[ "$(schema)" = 4 ] || { echo "migration failed: schema is $(schema)" >&2; exit 1; }
 ```
 
 | Step | Why |
@@ -199,11 +199,11 @@ schema() { "$ONI" doctor --json | python3 -c 'import json,sys; print(json.load(s
 | 1. Precondition | A wrong or already-upgraded store aborts before anything changes. |
 | 2. Back up | New destination only; reports validated key/link/evidence/event counts. |
 | 3. Stop old servers | A running server holds the old store open during migration. |
-| 4. Migrate | The only step that changes the schema; each upgrade step (1→2, 2→3) commits separately and rolls back on its own failure, so a failure exits non-zero leaving the store at schema 1 or 2 (never partial within a step). Do not retry blindly: see Rollback. |
-| 5. Verify | `schema_version` 3 confirms the migration; the backup stays schema 1 for rollback. |
+| 4. Migrate | The only step that changes the schema; the migration sequence (1→2→3→4) runs under a write lock and rolls back on failure, so a failure exits non-zero without a partial upgrade. Do not retry blindly: see Rollback. |
+| 5. Verify | `schema_version` 4 confirms the migration; the backup stays schema 1 for rollback. |
 | 6. Serve | `ONIGIRI_HOME=... "$ONI" serve` and check the release's board/table view. Install the reviewed build consistently first (same executable in shell, launchd plists, server); `doctor` flags a mismatch via `matches_invocation`. |
 
-**Rollback**: if step 4 fails, or step 5 reports a schema other than 3, stop. Restore from the step-2 backup into a *fresh* path — never
+**Rollback**: if step 4 fails, or step 5 reports a schema other than 4, stop. Restore from the step-2 backup into a *fresh* path — never
 overwrite the original live database file in place — so the pre-activation
 original is always still on disk to fall back to.
 

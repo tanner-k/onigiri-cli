@@ -1616,13 +1616,13 @@ def test_every_subcommand_has_a_handler() -> None:
     assert {("doctor",), ("brief",), ("memory", "ls"), ("eval", "run"), ("repo", "add")} <= leaves.keys()
     missing = [" ".join(path) for path, leaf in leaves.items() if not callable(leaf.get_default("func"))]
     assert missing == []
-    # main calls the store-free commands (doctor, backup, eval) as func(args)
-    # and every other command as func(args, conn).
+    # main calls the store-free commands (doctor, backup, eval, orient) as
+    # func(args) and every other command as func(args, conn).
     wrong_arity = [
         " ".join(path)
         for path, leaf in leaves.items()
         if len(inspect.signature(leaf.get_default("func")).parameters)
-        != (1 if path[0] in ("doctor", "backup", "eval") else 2)
+        != (1 if path[0] in ("doctor", "backup", "eval", "orient") else 2)
     ]
     assert wrong_arity == []
 
@@ -1632,6 +1632,7 @@ def test_store_routing_unchanged(home: pathlib.Path, monkeypatch: pytest.MonkeyP
     assert cli.main(["doctor", "--json"]) == 0
     assert cli.main(["eval", "candidates"]) == 0
     assert cli.main(["backup", str(home / "copy.db")]) == 2  # no store to copy
+    assert cli.main(["orient", "--cwd", str(home)]) == 0
     assert not (home / "onigiri.db").exists()
 
     # Read-only commands open an existing store read-only; `ls` is the
