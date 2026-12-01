@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BeforeValidator
 
 from onigiri import brief, config, docs, events, links as links_mod
@@ -58,15 +58,19 @@ def project_context(request: Request, conn: sqlite3.Connection, project: query.P
                   if name not in {"project", "show_closed"}]
         return urlunsplit(parts._replace(query=urlencode(params + scope_fields)))
 
-    def blocker_url(item_key: str) -> str:
+    def item_url(item_key: str) -> str:
+        """The item's page, switching to its project when the selection excludes it."""
         url = f"/item/{item_key}"
         item = items_mod.require_item(conn, item_key)
         if selected_keys and not _in_project(item, selected_keys):
             params = [("project", item.path.split("/")[0])]
             if show_closed:
                 params.append(("show_closed", "1"))
-            return url + "?" + urlencode(params) + "#context"
-        return project_url(url) + "#context"
+            return url + "?" + urlencode(params)
+        return project_url(url)
+
+    def blocker_url(item_key: str) -> str:
+        return item_url(item_key) + "#context"
 
     path = request.url.path
     if path.startswith("/item/"):
@@ -83,6 +87,7 @@ def project_context(request: Request, conn: sqlite3.Connection, project: query.P
         "show_closed": show_closed,
         "scope_fields": scope_fields,
         "project_url": project_url,
+        "item_url": item_url,
         "blocker_url": blocker_url,
         "project_action": path,
         # Changing projects leaves any previous subtree behind.
@@ -356,7 +361,7 @@ def table(
     under: str | None = None,
     q: str | None = None,
     sort: str | None = None,
-) -> HTMLResponse:
+) -> Response:
     """The filterable grid over any item selection — the primary surface.
 
     With no ``q`` this is one ``query.list_items`` call — it already does all
@@ -364,9 +369,17 @@ def table(
     come from ``search.search_text`` (item hits only; notes are Task 7's view) and
     the other filters narrow that list in :func:`_narrow`.
 
+    A ``q`` that is one item key opens that item, in its own project if the
+    selection excludes it; a key that names no item is said so above the results.
+
     If an unknown item key is passed in the ``under`` filter, render the table
     empty with a message naming the unknown key.
     """
+    pasted_key = search.key_in(q or "")
+    if pasted_key and (target := search.find_key(conn, pasted_key)):
+        return RedirectResponse(
+            request.state.project_context["item_url"](target.key), status_code=303
+        )
     unknown_under_key: str | None = None
     results_capped: bool = False
     search_limit: int = 20
@@ -433,6 +446,7 @@ def table(
             "test": test,
             "under": under,
             "unknown_under_key": unknown_under_key,
+            "missing_key": pasted_key,  # any found key redirected above
             "results_capped": results_capped,
             "search_limit": search_limit,
         },

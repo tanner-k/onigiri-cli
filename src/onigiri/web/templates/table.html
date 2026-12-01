@@ -14,6 +14,9 @@
     <button type="submit">Filter</button>
   </form>
 
+  {% if missing_key %}
+    <p class="notice">No item {{ missing_key }}.</p>
+  {% endif %}
   {% if results_capped %}
     <p class="notice">Results capped at {{ search_limit }} items. Refine filters to narrow further.</p>
   {% endif %}

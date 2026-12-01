@@ -211,3 +211,32 @@ def test_external_blocker_link_opens_its_own_project(client, store, projects):
     url = re.search(r'blocked by <a href="([^"]+)"', body)[1]
     assert "project=OTHER" in url
     assert client.get(unescape(url)).status_code == 200
+
+
+@pytest.mark.parametrize("q", ["oni-4", "ONI 4", " oni4 "])
+def test_searching_a_key_opens_the_item(client, projects, q):
+    response = client.get("/table", params={"q": q}, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/item/ONI-4"
+
+
+def test_searching_a_key_keeps_or_switches_the_project_scope(client, projects):
+    first, other = projects
+    same = client.get("/table", params={"project": "ONI", "q": first["t1"]},
+                      follow_redirects=False)
+    assert same.headers["location"] == f"/item/{first['t1']}?project=ONI"
+    switched = client.get("/table", params={"project": "ONI", "show_closed": "1",
+                                            "q": other["t1"].lower()}, follow_redirects=False)
+    assert switched.status_code == 303
+    assert switched.headers["location"] == f"/item/{other['t1']}?project=OTHER&show_closed=1"
+    assert client.get(switched.headers["location"]).status_code == 200
+
+
+def test_searching_an_unknown_key_says_so_and_still_searches(client, store, projects):
+    first, _ = projects
+    items.create_item(store, kind="task", title="oni rollout", parent_key=first["s"])
+    response = client.get("/table", params={"q": "oni-99999"}, follow_redirects=False)
+    assert response.status_code == 200
+    assert "No item ONI-99999" in response.text
+    assert "oni rollout" in response.text
+    assert "No item" not in client.get("/table", params={"q": "rollout"}).text
