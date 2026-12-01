@@ -17,6 +17,7 @@
      sibling element. The rendered *markdown* preview is a separate concern,
      handled entirely client-side in a sandboxed iframe (see app.js); this
      element never receives parsed HTML. #}
+  <label for="note-body">Your note</label>
   <div class="note-editor" data-slug="{{ note.slug }}">
     <textarea id="note-body" class="note-textarea" spellcheck="false">{{ note.body }}</textarea>
     {# `sandbox` with no tokens is the strictest setting: scripts, forms, and

@@ -217,6 +217,42 @@ def progress_rollup(
     return counts
 
 
+def unresolved_dependencies(
+    conn: sqlite3.Connection, *, project: ProjectScope = None,
+    closed_before: str | None = None, limit: int = -1,
+) -> list[dict]:
+    """Dependency edges for visible targets, including blockers hidden by history.
+
+    Today needs every edge to classify work accurately. Exception panels can
+    request a bounded page. A dropped blocker is unresolved until it is done,
+    irrespective of whether its own row appears in recent-work lists.
+    """
+    if limit != -1:
+        _exception_limit(limit)
+    scope, params = project_predicate(project, "target.path")
+    visible, values = visible_task_predicate(closed_before, "target")
+    selected = [project] if isinstance(project, str) else project or []
+    return [
+        {"key": row["target_key"], "title": row["target_title"],
+         "blocker": {
+             "key": row["blocker_key"], "title": row["blocker_title"], "status": row["blocker_status"],
+             "external": bool(selected) and not any(
+                 row["blocker_path"] == key or row["blocker_path"].startswith(key + "/") for key in selected),
+         }}
+        for row in conn.execute(
+            "SELECT target.key AS target_key, target.title AS target_title, "
+            "blocker.key AS blocker_key, blocker.title AS blocker_title, "
+            "blocker.status AS blocker_status, blocker.path AS blocker_path "
+            "FROM link dependency JOIN item blocker "
+            "ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
+            "JOIN item target ON dependency.dst_type = 'item' AND dependency.dst_id = target.id "
+            f"WHERE dependency.predicate = 'blocks' AND {scope} AND {visible} "
+            "AND blocker.status != 'done' ORDER BY target.key,blocker.key LIMIT ?",
+            (*params, *values, limit),
+        )
+    ]
+
+
 def scoped_exceptions(
     conn: sqlite3.Connection,
     key: str,
@@ -242,7 +278,6 @@ def scoped_exceptions(
     stale_before = (now - timedelta(days=stale_after_days)).strftime("%Y-%m-%dT%H:%M:%S")
     scope, params = _scope(root, closed_before)
     target_scope, target_params = _scope(root, closed_before, "target")
-    blocker_visible, blocker_params = visible_task_predicate(closed_before, "blocker")
 
     expired_claims = [
         {"key": row["key"], "title": row["title"], "owner": row["claim_owner"], "session": row["claim_session"], "expires_at": row["claim_expires_at"]}
@@ -260,26 +295,9 @@ def scoped_exceptions(
             (*params, stale_before, page_limit + 1),
         )
     ]
-    dependencies = [
-        {
-            "key": row["target_key"], "title": row["target_title"],
-            "blocker": {
-                "key": row["blocker_key"], "title": row["blocker_title"], "status": row["blocker_status"],
-                "external": not (row["blocker_path"] == root.path or row["blocker_path"].startswith(root.path + "/")),
-            },
-        }
-        for row in conn.execute(
-            "SELECT target.key AS target_key, target.title AS target_title, "
-            "blocker.key AS blocker_key, blocker.title AS blocker_title, "
-            "blocker.status AS blocker_status, blocker.path AS blocker_path "
-            "FROM link dependency JOIN item blocker "
-            "ON dependency.src_type = 'item' AND dependency.src_id = blocker.id "
-            "JOIN item target ON dependency.dst_type = 'item' AND dependency.dst_id = target.id "
-            f"WHERE dependency.predicate = 'blocks' AND {target_scope} "
-            f"AND blocker.status != 'done' AND {blocker_visible} ORDER BY target.key,blocker.key LIMIT ?",
-            (*target_params, *blocker_params, page_limit + 1),
-        )
-    ]
+    dependencies = unresolved_dependencies(
+        conn, project=root.path, closed_before=closed_before, limit=page_limit + 1,
+    )
     red_checks = [
         {"key": row["key"], "title": row["title"]}
         for row in conn.execute(

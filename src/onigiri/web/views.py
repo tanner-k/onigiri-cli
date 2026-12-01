@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BeforeValidator
 
-from onigiri import brief, config, docs, events, links as links_mod
+from onigiri import config, docs, events, links as links_mod
 from onigiri import items as items_mod
 from onigiri import keys, labels, query, search
 from onigiri.models import Item, Label
@@ -184,12 +184,83 @@ def _scope_overview(conn: sqlite3.Connection, key: str, closed_before: str | Non
     }
 
 
+def _today_context(visible: list[Item], overviews: dict, dependency_rows: list[dict]) -> dict:
+    """Readable priorities from existing work and exception data; never mutate it."""
+    by_path = {item.path: item for item in visible}
+    by_key = {item.key: item for item in visible}
+    dependencies: dict[str, list[dict]] = {}
+    attention: dict[str, dict] = {}
+    truncated = any(page["truncated"] for overview in overviews.values()
+                    for name, page in overview["exceptions"].items()
+                    if name not in {"unresolved_dependencies", "red_checks"})
+
+    def add_attention(title: str, url: str, reason: str, key: str, priority: int) -> None:
+        # A handoff may link to several items; show the note once. An item may
+        # need attention for several reasons; keep those together in one row.
+        row = attention.setdefault(url, {"title": title, "url": url, "key": key, "reasons": [], "priority": priority})
+        row["priority"] = min(row["priority"], priority)
+        if reason not in row["reasons"]:
+            row["reasons"].append(reason)
+
+    reasons = {
+        "review_needed_handoffs": (0, "Ready for your review"),
+        "pending_memories": (1, "Decision needs review"),
+        "completion_evidence": (4, "Completion evidence needs review"),
+        "expired_claims": (5, "Claim expired — check who is continuing"),
+        "stale_activity": (6, "No update in more than 7 days"),
+    }
+    for name, (priority, reason) in reasons.items():
+        for overview in overviews.values():
+            for row in overview["exceptions"][name]["items"]:
+                note = row.get("note")
+                url = f'/notes/{note["slug"]}' if note else f'/item/{row["key"]}#context'
+                detail = reason
+                if name == "completion_evidence":
+                    detail += ": " + row["reason"]
+                if name == "pending_memories" and row.get("state") == "stale":
+                    detail = "Decision source changed — review again"
+                add_attention(note["title"] if note else row["title"], url, detail, row["key"], priority)
+    for row in dependency_rows:
+        dependencies.setdefault(row["key"], []).append(row["blocker"])
+
+    today = keys.now()[:10]
+    continuing, waiting = [], []
+    # Tasks first, then their wider outcomes. Priority stays explicit, and ties
+    # use recent edits so the most recently touched work remains easy to find.
+    ordered = sorted(visible, key=lambda item: item.updated_at, reverse=True)
+    ordered.sort(key=lambda item: (-item.priority, {"task": 0, "story": 1, "epic": 2, "project": 3}[item.kind]))
+    for item in ordered:
+        if item.test_status == "red":
+            add_attention(item.title, f"/item/{item.key}#context", "Check failed", item.key, 2)
+        if item.status in {"done", "dropped"}:
+            continue
+        if item.due and item.due <= today:
+            reason = ("Due today" if item.due == today else "Overdue") + " · " + item.due
+            add_attention(item.title, f"/item/{item.key}#context", reason, item.key, 3)
+        parts = item.path.split("/")
+        ancestors = [by_path["/".join(parts[:n])] for n in range(1, len(parts))
+                     if "/".join(parts[:n]) in by_path]
+        blockers = {blocker["key"]: blocker for ancestor in [*ancestors, item]
+                    for blocker in dependencies.get(ancestor.key, [])}
+        waiting_parents = [ancestor for ancestor in ancestors if ancestor.status == "waiting"]
+        row = {
+            "item": item,
+            "context": " · ".join(ancestor.title for ancestor in ancestors if ancestor.kind in {"project", "story"}),
+            "age": _age(item.updated_at), "blockers": list(blockers.values()),
+            "waiting_parents": waiting_parents,
+        }
+        if item.status == "waiting" or blockers or waiting_parents:
+            waiting.append(row)
+        elif item.status == "working":
+            continuing.append(row)
+    return {"continuing": continuing, "waiting": waiting,
+            "attention": sorted(attention.values(), key=lambda row: row["priority"]), "attention_truncated": truncated,
+            "today_items": by_key}
+
+
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTMLResponse:
-    """The summary page: executive view with projects, red items, and due items.
-
-    Shows every project with rollup counts by status, what is red, and what is due.
-    """
+    """Today: current work, review reasons, blockers, and detailed project health."""
     # Gather all projects with their item counts. status_counts is not capped
     # at list_items' 200-row limit — a rollup has to answer the real total.
     project = request.state.project
@@ -199,8 +270,7 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
     }
     project_overviews = {p.key: _scope_overview(conn, p.key, request.state.closed_before) for p in projects}
 
-    # Get the brief: due, red, and working items.
-    brief_data = brief.build_brief(conn, project=project, closed_before=request.state.closed_before)
+    visible = query.list_items(conn, project=project, closed_before=request.state.closed_before, limit=-1)
 
     return _page(
         request, "summary.html",
@@ -209,9 +279,8 @@ def index(request: Request, conn: sqlite3.Connection = Depends(get_conn)) -> HTM
             "project_counts": project_counts,
             "project_overviews": project_overviews,
             "dashboard_labels": DASHBOARD_LABELS,
-            "red_items": brief_data.red,
-            "due_items": brief_data.due,
-            "working_items": brief_data.working,
+            **_today_context(visible, project_overviews, query.unresolved_dependencies(
+                conn, project=project, closed_before=request.state.closed_before)),
             "active_goals": query.list_goals(conn, status="active", limit=5, project=project),
             "active_goal_count": query.goal_count(conn, status="active", project=project),
             "statuses": query.STATUSES,

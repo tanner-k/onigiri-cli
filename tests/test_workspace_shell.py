@@ -21,7 +21,7 @@ def test_sidebar_separates_project_filter_and_inspection(client, store):
     assert 'Apply projects' in body and 'Clear filters' in body
     assert 'name="project" value="B"' in body
     assert '/static/workspace.js' in body and '/static/workspace.css' in body
-    for title in ('Summary', 'Board', 'Table', 'Hierarchy', 'Notes', 'Goals', 'Charts', 'New item'):
+    for title in ('Today', 'Board', 'Table', 'Projects', 'Notes', 'Goals', 'Charts', 'New item'):
         assert title in body
 
 

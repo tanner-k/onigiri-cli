@@ -4,7 +4,8 @@
         <h2{% if board_group == "epic" %} aria-label="{{ drag_group }} — {{ status }}"{% endif %}>{{ status }}</h2>
         {% for item, item_labels, meta in columns[status] %}
           <div class="card kind kind-{{ item.kind }}" data-key="{{ item.key }}" data-revision="{{ item.revision }}">
-            <a href="{{ project_url('/item/' ~ item.key) }}">{{ item.key }}</a>
+            <a class="card-title" href="{{ project_url('/item/' ~ item.key) }}">{{ item.title }}</a>
+            <small>{{ item.key }}</small>
             <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
             {% if item.test_status == "red" %}
               <span class="red" title="test is red">&#9679;</span>
@@ -19,7 +20,6 @@
             {% if meta.get("story") %}
               <small class="card-story">Story: <a href="{{ project_url('/item/' ~ meta["story"].key) }}">{{ meta["story"].key }} · {{ meta["story"].title }}</a></small>
             {% endif %}
-            <div>{{ item.title }}</div>
             {% for lbl in item_labels %}
               <span class="label">{{ lbl.name }}</span>
             {% endfor %}

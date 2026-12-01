@@ -1,6 +1,6 @@
   <p class="ancestry">
     {% for ancestor in ancestors %}
-      <a href="{{ project_url('/item/' ~ ancestor.key) }}">{{ ancestor.key }}</a> /
+      <a href="{{ project_url('/item/' ~ ancestor.key) }}" title="{{ ancestor.key }}">{{ ancestor.title }}</a> /
     {% endfor %}
     {{ item.key }}
   </p>
@@ -25,6 +25,14 @@
       <a href="{{ project_url('/items/new?kind=' ~ {'project': 'epic', 'epic': 'story', 'story': 'task'}[item.kind] ~ '&parent=' ~ item.key) }}">Add child</a>
     {% endif %}
   </p>
+
+  {# The body is untrusted (a voice capture writes it). Rendered as escaped
+     plain text rather than parsed markdown: `marked` does not sanitize, and
+     this view has no sanitizer vendored. Jinja's autoescape plus
+     white-space: pre-wrap keeps line breaks without touching innerHTML. #}
+  {% if pane|default(false) %}<details class="item-section" open><summary>Description</summary>{% endif %}
+  <pre class="item-body">{{ item.body }}</pre>
+  {% if pane|default(false) %}</details>{% endif %}
 
   {% if item.test_target %}
     <p class="fg-muted">test target: {{ item.test_target }}</p>
@@ -82,21 +90,14 @@
     </p>
   {% endif %}
 
-  {# The body is untrusted (a voice capture writes it). Rendered as escaped
-     plain text rather than parsed markdown: `marked` does not sanitize, and
-     this view has no sanitizer vendored. Jinja's autoescape plus
-     white-space: pre-wrap keeps line breaks without touching innerHTML. #}
-  {% if pane|default(false) %}<details class="item-section" open><summary>Description</summary>{% endif %}
-  <pre class="item-body">{{ item.body }}</pre>
-  {% if pane|default(false) %}</details>{% endif %}
 
   {% if pane|default(false) %}<details class="item-section" open><summary>Children</summary>{% else %}<h2>Children</h2>{% endif %}
   {% if children %}
     <ul class="item-children">
       {% for child in children %}
         <li class="kind kind-{{ child.kind }}">
-          <a href="{{ project_url('/item/' ~ child.key) }}">{{ child.key }}</a>
-          {{ child.title }}
+          <a href="{{ project_url('/item/' ~ child.key) }}">{{ child.title }}</a>
+          <small class="fg-muted">{{ child.key }}</small>
           <span class="label kind-badge kind-{{ child.kind }}">{{ child.kind }}</span>
           <span class="label">{{ child.status }}</span>
         </li>
