@@ -16,6 +16,7 @@ jobs:
       - run: uv sync --all-groups
       - run: uv run pytest --junitxml=junit.xml
       - run: node tests/test_web_items_js.cjs
+      - run: node tests/test_workspace_filters_js.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

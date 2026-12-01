@@ -45,6 +45,7 @@
         <details class="project-filters">
           <summary class="filter-toggle"><span class="filter-heading">Your view</span><span class="filter-summary">{{ project_keys|join(', ') if project_keys else 'All projects' }}</span><span class="filter-toggle-hint"><span class="filters-hide">Hide filters</span><span class="filters-show">Show filters</span> · Projects and history</span></summary>
           <div class="filter-panel">
+            <div class="filter-panel-header"><strong>Your view</strong><button type="button" class="filter-close" hidden>Close</button></div>
             <form action="{{ project_action }}" method="get" class="project-filter auto-filter">
               <fieldset class="project-choices">
                 <legend>Projects</legend>

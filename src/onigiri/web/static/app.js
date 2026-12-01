@@ -473,20 +473,24 @@ document.addEventListener("DOMContentLoaded", () => window.OnigiriPage.init());
 
 // Native checkbox toggles also work without JavaScript via the Apply buttons.
 document.addEventListener("DOMContentLoaded", () => {
+  // The open panel floats over the page, so it starts closed and reopens only
+  // to keep a just-changed filter in view after its GET navigation.
   const panel = document.querySelector(".project-filters");
   if (panel) {
-    const collapsedKey = "onigiri-filters-collapsed";
-    try {
-      panel.open = localStorage.getItem(collapsedKey) === "false";
-    } catch (_) {
-      // Native disclosure still works when browser storage is unavailable.
-    }
-    panel.addEventListener("toggle", () => {
-      try {
-        localStorage.setItem(collapsedKey, String(!panel.open));
-      } catch (_) {
-        // Remembering this preference is optional.
-      }
+    const summary = panel.querySelector("summary");
+    const closePanel = () => {
+      const hadFocus = panel.contains(document.activeElement);
+      panel.open = false;
+      if (hadFocus) summary.focus();
+    };
+    const close = panel.querySelector(".filter-close");
+    close.hidden = false;
+    close.addEventListener("click", closePanel);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && panel.open) closePanel();
+    });
+    document.addEventListener("click", (event) => {
+      if (panel.open && !panel.contains(event.target)) panel.open = false;
     });
   }
   const focusKey = "onigiri-filter-focus";
@@ -501,7 +505,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const control = Array.from(controls).find(
         (input) => input.name === saved.name && input.value === saved.value
       );
-      if (control) control.focus({ preventScroll: true });
+      if (control) {
+        if (panel && panel.contains(control)) panel.open = true;
+        control.focus({ preventScroll: true });
+      }
     }
   } catch (_) {
     // Filters still work when browser storage is unavailable.
