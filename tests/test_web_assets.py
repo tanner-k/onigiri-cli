@@ -124,3 +124,11 @@ def test_workspace_keeps_draft_terminal_and_inspection_contracts() -> None:
     assert '--workspace-pane-width:440px' in css
     assert '.workspace-pane-expanded' in css
     assert '#workspace-terminal' in css
+
+
+def test_logo_is_a_small_versioned_web_copy() -> None:
+    base = (STATIC.parent / "templates" / "base.html").read_text()
+    assert (STATIC / "pocket-friend.png").stat().st_size < 100_000
+    assert base.count("/static/pocket-friend.png?v=") == 2
+    # The full artwork stays out of the web package; only the app icon needs it.
+    assert (STATIC.parents[3] / "packaging" / "macos" / "pocket-friend.png").exists()

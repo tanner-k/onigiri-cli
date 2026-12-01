@@ -6,7 +6,8 @@ from PIL import Image
 
 
 def build_icon(destination: Path) -> None:
-    source = Path(__file__).resolve().parents[2] / "src/onigiri/web/static/pocket-friend.png"
+    # Full artwork lives here; web/static holds a small copy for the page logo.
+    source = Path(__file__).with_name("pocket-friend.png")
     destination.parent.mkdir(parents=True, exist_ok=True)
     # ICNS encodes the standard Dock sizes from the same approved source.
     with Image.open(source) as artwork:

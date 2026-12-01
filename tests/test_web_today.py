@@ -1,8 +1,10 @@
 """Today surfaces the work and review reasons without changing their state."""
 
 import re
+from datetime import date as real_date
 
 from onigiri import docs, items, labels, links, memory, query
+from onigiri.web import views
 from test_web_views import client, store, _tree
 
 
@@ -140,3 +142,37 @@ def test_today_empty_state_has_a_useful_destination(client, store):
     assert 'href="/hierarchy"' in section(body, "continue")
     assert "No work marked as working" in body
     assert "Nothing needs your attention" in body
+
+
+def test_waiting_lists_started_work_and_counts_untouched_children(client, store):
+    tree = _tree(store)
+    change(store, tree["s"], status="waiting", body="Waiting on design since 2026-12-01.")
+    response = client.get("/")
+    assert [row["item"].key for row in response.context["waiting"]] == [tree["s"]]
+    assert "2 open items inside" in section(response.text, "waiting")
+
+
+def test_blocked_working_task_keeps_its_working_label(client, store):
+    tree = _tree(store)
+    change(store, tree["t2"], status="working")
+    links.create_link(store, tree["t1"], "blocks", tree["t2"], src_type="item", dst_type="item")
+    waiting = section(client.get("/").text, "waiting")
+    assert tree["t2"] in waiting and "status-chip status-working" in waiting
+
+
+def test_due_dates_use_the_local_day(client, store, monkeypatch):
+    tree = _tree(store)
+    change(store, tree["t1"], due="2030-01-02")
+    monkeypatch.setattr(views, "date", type("LocalDate", (), {"today": staticmethod(lambda: real_date(2030, 1, 2))}))
+    assert "Due today · 2030-01-02" in section(client.get("/").text, "needs-attention")
+
+
+def test_decision_review_link_shows_its_context(client, store):
+    tree = _tree(store)
+    decision = memory.propose(store, project=tree["p"], kind="decision", title="Use shorter sessions",
+                              source_type="item", source=tree["s"], excerpt="Login")
+    body = client.get(f"/notes/{decision.slug}").text
+    assert "Decision review" in body and "proposed" in body
+    assert "<blockquote>Login</blockquote>" in body
+    assert f'/item/{tree["s"]}' in body
+    assert f"oni memory accept {decision.slug} --expected-revision {decision.revision}" in body

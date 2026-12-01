@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BeforeValidator
 
-from onigiri import config, docs, events, links as links_mod
+from onigiri import config, docs, events, links as links_mod, memory as memory_mod
 from onigiri import items as items_mod
 from onigiri import keys, labels, query, search
 from onigiri.models import Item, Label
@@ -223,7 +223,9 @@ def _today_context(visible: list[Item], overviews: dict, dependency_rows: list[d
     for row in dependency_rows:
         dependencies.setdefault(row["key"], []).append(row["blocker"])
 
-    today = keys.now()[:10]
+    # The server is loopback-only, so its local day is the developer's day.
+    today = date.today().isoformat()
+    inside: dict[str, int] = {}
     continuing, waiting = [], []
     # Tasks first, then their wider outcomes. Priority stays explicit, and ties
     # use recent edits so the most recently touched work remains easy to find.
@@ -243,16 +245,21 @@ def _today_context(visible: list[Item], overviews: dict, dependency_rows: list[d
         blockers = {blocker["key"]: blocker for ancestor in [*ancestors, item]
                     for blocker in dependencies.get(ancestor.key, [])}
         waiting_parents = [ancestor for ancestor in ancestors if ancestor.status == "waiting"]
+        for parent in waiting_parents:
+            inside[parent.key] = inside.get(parent.key, 0) + 1
         row = {
             "item": item,
             "context": " · ".join(ancestor.title for ancestor in ancestors if ancestor.kind in {"project", "story"}),
             "age": _age(item.updated_at), "blockers": list(blockers.values()),
             "waiting_parents": waiting_parents,
         }
-        if item.status == "waiting" or blockers or waiting_parents:
+        # Untouched backlog behind a waiting parent is counted on that parent's
+        # row instead of listed, so real blockers stay visible.
+        if item.status == "waiting" or (item.status == "working" and (blockers or waiting_parents)):
             waiting.append(row)
         elif item.status == "working":
             continuing.append(row)
+    waiting = [{**row, "inside": inside.get(row["item"].key, 0)} for row in waiting]
     return {"continuing": continuing, "waiting": waiting,
             "attention": sorted(attention.values(), key=lambda row: row["priority"]), "attention_truncated": truncated,
             "today_items": by_key}
@@ -747,7 +754,8 @@ def note_view(
         )
     return _page(
         request, "note.html",
-        {"note": note, "note_labels": labels.for_ident(conn, slug, type_="note")},
+        {"note": note, "note_labels": labels.for_ident(conn, slug, type_="note"),
+         "memory": memory_mod.get(conn, slug)},
     )
 
 

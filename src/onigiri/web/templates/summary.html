@@ -22,6 +22,8 @@
               <p class="attention-reason">Parent is waiting: <a href="{{ project_url('/item/' ~ parent.key) }}">{{ parent.title }}</a></p>
             {% endfor %}
             {% if item.status == 'waiting' %}<p class="attention-reason">Marked waiting · <a href="{{ project_url('/item/' ~ item.key) }}">Open details</a></p>{% endif %}
+            {% if row.inside %}<p class="work-meta">{{ row.inside }} open item{{ 's' if row.inside != 1 }} inside</p>{% endif %}
+            {% if item.status == 'working' %}<p class="work-meta"><span class="status-chip status-working">Working</span> <span title="{{ item.updated_at }}">Updated {{ row.age }}</span></p>{% endif %}
           {% else %}
             <p class="work-meta"><span class="status-chip status-working">Working</span> <span title="{{ item.updated_at }}">Updated {{ row.age }}</span></p>
           {% endif %}
@@ -50,7 +52,7 @@
   <div class="today-grid">
     <section id="continue" class="today-section" aria-labelledby="continue-title">
       <div class="section-heading"><h2 id="continue-title">Continue</h2><span class="section-count">{{ continuing|length }}</span></div>
-      <p class="fg-muted">Work currently marked as working.</p>
+      <p class="fg-muted">Work marked as working that nothing is holding up.</p>
       {% if continuing %}
         {{ work_rows(continuing[:5]) }}
         {% if continuing|length > 5 %}<details class="overview-details"><summary>Show {{ continuing|length - 5 }} more</summary>{{ work_rows(continuing[5:]) }}</details>{% endif %}
@@ -72,7 +74,7 @@
 
     <section id="waiting" class="today-section" aria-labelledby="waiting-title">
       <div class="section-heading"><h2 id="waiting-title">Waiting on something</h2><span class="section-count">{{ waiting|length }}</span></div>
-      <p class="fg-muted">Work that needs a dependency or a waiting parent to move forward.</p>
+      <p class="fg-muted">Work marked waiting, and started work held up by a blocker or a waiting parent.</p>
       {% if waiting %}
         {{ work_rows(waiting[:5], true) }}
         {% if waiting|length > 5 %}<details class="overview-details"><summary>Show {{ waiting|length - 5 }} more</summary>{{ work_rows(waiting[5:], true) }}</details>{% endif %}
