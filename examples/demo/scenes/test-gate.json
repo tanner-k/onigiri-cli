@@ -1,0 +1,36 @@
+{
+  "title": "oni: done means the test passed",
+  "cols": 100,
+  "rows": 28,
+  "env": {
+    "ONIGIRI_HOME": "/tmp/oni-scene-test-gate"
+  },
+  "steps": [
+    {
+      "cmd": "oni ls --test red",
+      "pause": 1.6
+    },
+    {
+      "comment": "# A fresh agent session orients in one call"
+    },
+    {
+      "cmd": "oni context TRAIL-12 --json | jq '{task: .task.title, test: .task.test_status, criteria: .criteria_and_context.text, decision: .references.decisions.items[0].excerpt.text}'",
+      "pause": 3.2
+    },
+    {
+      "comment": "# The agent tries to close it anyway"
+    },
+    {
+      "cmd": "oni set TRAIL-12 --status done --expected-revision 4 --actor agent:claude",
+      "pause": 3.2
+    },
+    {
+      "comment": "# Only a green run closes it"
+    },
+    {
+      "cmd": "oni test TRAIL-12 --expected-revision 4 --actor agent:claude",
+      "run": "oni test TRAIL-12 --expected-revision 4 --actor agent:claude 2>/dev/null | sed -E 's#--junitxml=[^ ]+#--junitxml=...#'",
+      "pause": 3.0
+    }
+  ]
+}

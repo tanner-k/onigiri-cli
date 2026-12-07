@@ -1,0 +1,18 @@
+{
+  "title": "oni: where does this project stand?",
+  "cols": 100,
+  "rows": 33,
+  "env": {
+    "ONIGIRI_HOME": "/tmp/oni-scene-recall-and-brief"
+  },
+  "steps": [
+    {
+      "cmd": "oni recall \"map tiles\" --project TRAIL",
+      "pause": 2.6
+    },
+    {
+      "cmd": "oni brief",
+      "pause": 3.5
+    }
+  ]
+}

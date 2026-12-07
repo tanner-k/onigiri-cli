@@ -1,0 +1,6 @@
+[project]
+key = "TRAIL"
+
+[commands]
+test    = "python3 -m pytest -q -p no:cacheprovider --junitxml={report} {target}"
+collect = "python3 -m pytest --collect-only -q -p no:cacheprovider {target}"

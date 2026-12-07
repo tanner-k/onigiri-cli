@@ -32,7 +32,32 @@ Onigiri's own backlog (the `ONI-*` keys throughout `docs/`) is tracked in
 Onigiri, and its releases were checked by running fresh agent sessions against
 it. See [the acceptance pilot](docs/reports/2026-09-20-oni-32-acceptance-pilot.md).
 
-## A short session
+## See it work
+
+Two agents reach for the same task; the second is turned away, and a write
+based on a stale read is rejected.
+
+![Two agents claim the same task](docs/media/claims.gif)
+
+A fresh agent session gets the task, its acceptance criteria and the relevant
+decision in one call, and can't close the task until its test passes.
+
+![The test gate refuses to close a red task](docs/media/test-gate.gif)
+
+Recall and the morning brief answer "where does this project stand?"
+
+![Recall and the brief](docs/media/recall-and-brief.gif)
+
+These clips run against a made-up demo project. Build it yourself with
+[examples/demo](examples/demo/README.md):
+
+```sh
+ONIGIRI_HOME=/tmp/oni-demo examples/demo/seed.sh
+ONIGIRI_HOME=/tmp/oni-demo uv run oni serve      # browse it at http://127.0.0.1:8766/
+```
+
+<details>
+<summary>The same session as text</summary>
 
 ```console
 $ oni add --kind project --title "Auth service" --slug AUTH
@@ -65,6 +90,8 @@ error: AUTH-3 lacks matching completion evidence (no structured check evidence);
 run `oni test AUTH-3` or record --not-applicable with a reason, or override with
 --force --reason '...'
 ```
+
+</details>
 
 ## Install
 

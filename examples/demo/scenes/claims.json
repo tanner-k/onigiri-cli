@@ -1,0 +1,35 @@
+{
+  "title": "oni: two agents, one task",
+  "cols": 96,
+  "rows": 22,
+  "env": {
+    "ONIGIRI_HOME": "/tmp/oni-scene-claims"
+  },
+  "steps": [
+    {
+      "cmd": "oni tree TRAIL-5",
+      "pause": 1.8
+    },
+    {
+      "comment": "# Claude claims a task and gets a lease token"
+    },
+    {
+      "cmd": "oni claim TRAIL-13 --session claude-1 --expected-revision 1 --actor agent:claude",
+      "pause": 2.0
+    },
+    {
+      "comment": "# Codex tries the same task a moment later"
+    },
+    {
+      "cmd": "oni claim TRAIL-13 --session codex-1 --expected-revision 2 --actor agent:codex",
+      "pause": 2.2
+    },
+    {
+      "comment": "# A write based on an old read is rejected, not silently applied"
+    },
+    {
+      "cmd": "oni set TRAIL-14 --status working --expected-revision 0",
+      "pause": 3.0
+    }
+  ]
+}
