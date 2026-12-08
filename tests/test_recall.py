@@ -388,3 +388,10 @@ def test_log_call_rejects_unknown_mode(conn) -> None:
 def test_read_log_rejects_non_positive_limit(conn, limit) -> None:
     with pytest.raises(ValueError, match="limit"):
         recall.read_log(conn, limit=limit)
+
+
+def test_recall_puts_an_exact_key_first(conn, auth) -> None:
+    for n in range(3):
+        _story(conn, auth, f"auth {n} story")
+    target = _story(conn, auth, "Unrelated title")
+    assert recall.recall(conn, "AUTH", target.lower()).hits[0].ident == target

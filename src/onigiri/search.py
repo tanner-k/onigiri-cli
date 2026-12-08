@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from onigiri import items as items_mod
 from onigiri import memory
+from onigiri.models import Item
 from onigiri.query import ProjectScope, _linked_project, project_predicate, visible_task_predicate
 
 SNIPPET = "'[', ']', '…', 12"
@@ -25,6 +26,13 @@ BEST_COLUMN = -1
 
 #: Most words of a plain-text query that reach FTS5; the rest are dropped.
 MAX_TERMS = 16
+
+#: A whole query that is one item key, as pasted or typed: ``ONI-99``, ``oni 99``, ``oni99``.
+#: Without a separator the digits end the key, so ``v25`` reads as ``V-25``, never ``V2-5``.
+#: Bounded so a long pasted query fails fast instead of backtracking.
+_WHOLE_KEY = re.compile(r"([A-Za-z][A-Za-z0-9]{0,31}?)[\s-]{0,8}(\d{1,9})")
+#: A key among other words: only the written form, so ``bug 99`` stays two words.
+_KEY_IN_TEXT = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b")
 
 
 def _one_line(snippet: str) -> str:
@@ -146,6 +154,39 @@ def fts_query(text: str, *, any_term: bool = False) -> str | None:
     return (" OR " if any_term else " ").join(f'"{w}"' for w in words)
 
 
+def key_in(text: str) -> str | None:
+    """The item key ``text`` consists of, as ``PREFIX-N`` in upper case, or None.
+
+    A bare project key such as ``ONI`` is not one: it reads as a search word.
+    """
+    m = _WHOLE_KEY.fullmatch(text.strip())
+    return f"{m[1].upper()}-{int(m[2])}" if m else None
+
+
+def find_key(
+    conn: sqlite3.Connection,
+    key: str,
+    *,
+    project: ProjectScope = None,
+    closed_before: str | None = None,
+    kinds: Sequence[str] | None = None,
+) -> Item | None:
+    """The item whose key is ``key`` ignoring case, if it falls in the given scope.
+
+    The scope arguments mean what they mean to :func:`search`.
+    """
+    selected, values = project_predicate(project)
+    visible, cutoff = visible_task_predicate(closed_before)
+    kind_filter = f"kind IN ({', '.join('?' * len(kinds))})" if kinds else "1=1"
+    # ponytail: NOCASE skips the key index; a scan is sub-millisecond at a local store's size.
+    row = conn.execute(
+        f"SELECT * FROM item WHERE key = ? COLLATE NOCASE AND {selected} AND {visible}"
+        f" AND {kind_filter} ORDER BY key = ? DESC LIMIT 1",
+        [key, *values, *cutoff, *(kinds or ()), key],
+    ).fetchone()
+    return Item.from_row(row) if row else None
+
+
 def search_text(
     conn: sqlite3.Connection,
     text: str,
@@ -162,6 +203,10 @@ def search_text(
 
     Tries every word first; if that finds nothing and there are several words,
     retries with any word.
+
+    Item keys in ``text`` (see :func:`key_in`; among other words, written
+    ``ONI-99``) that name an item in scope come first, then the text hits for
+    the other words. A query that is only a key adds the items that mention it.
     """
 
     def run(query: str) -> list[SearchHit]:
@@ -169,13 +214,31 @@ def search_text(
                       limit=limit, project=project, closed_before=closed_before,
                       kinds=kinds, live_memory_only=live_memory_only)
 
-    all_words = fts_query(text)
-    if all_words is None:
-        return []
-    hits = run(all_words)
-    if not hits and len(terms(text)) > 1:
-        hits = run(fts_query(text, any_term=True) or all_words)
-    return hits
+    def words(query_text: str, *, fallback: bool = True) -> list[SearchHit]:
+        all_words = fts_query(query_text)
+        if all_words is None:
+            return []
+        hits = run(all_words)
+        if fallback and not hits and len(terms(query_text)) > 1:
+            hits = run(fts_query(query_text, any_term=True) or all_words)
+        return hits
+
+    whole = key_in(text)
+    written = [whole] if whole else [*dict.fromkeys(map(str.upper, _KEY_IN_TEXT.findall(text)))]
+    found = [item for key in written
+             if (item := find_key(conn, key, project=project, closed_before=closed_before,
+                                  kinds=kinds))] if want_items else []
+    if not found:
+        return words(text)
+    rest = _KEY_IN_TEXT.sub(" ", text)
+    # A key's own words ("ONI", "99") only find what mentions it: no any-word fallback.
+    hits = words(rest) if not whole and terms(rest) else words(whole or text, fallback=False)
+    pinned = {item.key for item in found}
+    best = hits[0].rank if hits else 0.0
+    return [
+        *(SearchHit("item", item.key, item.title, f"[{item.key}]", best - 1) for item in found),
+        *(h for h in hits if h.kind != "item" or h.ident not in pinned),
+    ][:limit]
 
 
 def rebuild(conn: sqlite3.Connection) -> None:

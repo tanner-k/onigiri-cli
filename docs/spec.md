@@ -582,7 +582,7 @@ oni next [--repo R] [--kind story]     highest-priority actionable item, with co
 oni show KEY [--children]              one item, its body, labels, parent chain
 oni tree KEY [--depth N]               indented subtree
 oni ls [--status S] [--kind K] [--label L] [--repo R] [--test red] [--due today]
-oni search QUERY [--notes] [--items]   FTS5, ranked, with snippets
+oni search QUERY [--notes] [--items]   FTS5, ranked, with snippets; an item key in QUERY ranks first
 oni brief [--date D] [--publish] [--push]    morning brief text
 oni digest [--date D] [--publish] [--push]   end-of-day change summary
 
