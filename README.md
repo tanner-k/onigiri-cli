@@ -111,8 +111,8 @@ The board, and a task whose linked test is red, so it can't be closed yet:
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-git clone https://github.com/tanner-k/onigiri
-cd onigiri
+git clone https://github.com/tanner-k/onigiri-cli
+cd onigiri-cli
 uv sync
 uv run oni --help
 ```
