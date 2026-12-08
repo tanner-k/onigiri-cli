@@ -79,6 +79,8 @@ def test_fragment_sections_collapse_independently(client, store):
     tree = _tree(store)
     html = client.get(f'/workspace/items/{tree["s"]}').json()["html"]
     assert html.count('<details class="item-section"') == 4
+    description = html.split("<summary>Description</summary>", 1)[1].split("</details>", 1)[0]
+    assert "<details" not in description
     for heading in ("Context", "Description", "Children", "History"):
         assert f"<summary>{heading}</summary>" in html
 

@@ -27,8 +27,17 @@ APP="$ROOT/dist/Onigiri.app"
 .venv/bin/python packaging/macos/verify_bundle.py "$APP"
 CHECK_HOME="$(mktemp -d "${TMPDIR:-/tmp}/onigiri-bundle-check.XXXXXX")"
 MOUNTED=false
+detach_check() {
+  # macOS can hold a just-checked volume for a moment (Spotlight, scans of the
+  # binaries just run). Retry, then force: it is a read-only throwaway mount.
+  for _ in 1 2 3 4 5; do
+    hdiutil detach "$CHECK_HOME/mounted" && return 0
+    sleep 2
+  done
+  hdiutil detach -force "$CHECK_HOME/mounted"
+}
 cleanup() {
-  if [[ "$MOUNTED" == true ]]; then hdiutil detach "$CHECK_HOME/mounted"; fi
+  if [[ "$MOUNTED" == true ]]; then detach_check; fi
   rm -rf "$CHECK_HOME"
 }
 trap cleanup EXIT
@@ -59,7 +68,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$CHECK_HOME/mounted" "$DMG"
 MOUNTED=true
 codesign --verify --deep --strict "$CHECK_HOME/mounted/Onigiri.app"
 .venv/bin/python packaging/macos/verify_bundle.py "$CHECK_HOME/mounted/Onigiri.app"
-hdiutil detach "$CHECK_HOME/mounted"
+detach_check
 MOUNTED=false
 (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") > "$DMG.sha256"
 echo "Built: $APP"

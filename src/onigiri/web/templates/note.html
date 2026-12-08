@@ -11,12 +11,29 @@
     {% endfor %}
   </p>
 
+  {% if memory %}
+    <section class="memory-review" aria-labelledby="memory-review-title">
+      <h2 id="memory-review-title">Decision review</h2>
+      <p class="work-meta"><span class="status-chip">{{ 'stale' if memory.stale else memory.state }}</span> {{ memory.kind }} · from {{ memory.created_by }}</p>
+      <blockquote>{{ memory.excerpt }}</blockquote>
+      {% if memory.source %}
+        <p>Source: <a href="{{ blocker_url(memory.source) if memory.source_type == 'item' else project_url('/notes/' ~ memory.source) }}">{{ memory.source }}</a></p>
+      {% elif memory.stale %}
+        <p class="fg-muted">The source record has changed or is gone; review this decision again.</p>
+      {% endif %}
+      {% if memory.state == 'proposed' or memory.stale %}
+        <p class="fg-muted">Accept or reject it in a terminal: <code>oni memory accept {{ memory.slug }} --expected-revision {{ memory.revision }}</code></p>
+      {% endif %}
+    </section>
+  {% endif %}
+
   {# The body is untrusted (it may originate from external transcription).
      `{{ note.body }}` is Jinja-autoescaped, so it lands here as inert text —
      `<` becomes `&lt;`, so nothing can close the textarea early or inject a
      sibling element. The rendered *markdown* preview is a separate concern,
      handled entirely client-side in a sandboxed iframe (see app.js); this
      element never receives parsed HTML. #}
+  <label for="note-body">Your note</label>
   <div class="note-editor" data-slug="{{ note.slug }}">
     <textarea id="note-body" class="note-textarea" spellcheck="false">{{ note.body }}</textarea>
     {# `sandbox` with no tokens is the strictest setting: scripts, forms, and

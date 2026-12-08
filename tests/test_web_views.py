@@ -599,14 +599,13 @@ def test_summary_exposes_project_and_mixed_item_kinds(
     projects = body.split('class="projects-section"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
     assert '<li class="kind kind-project">' in projects
 
-    for section_class, key, kind in (
-        ("red-section", keys["e"], "epic"),
-        ("due-section", keys["s"], "story"),
-        ("working-section", keys["t1"], "task"),
+    for section_id, key, kind in (
+        ("needs-attention", keys["e"], "epic"),
+        ("needs-attention", keys["s"], "story"),
+        ("continue", keys["t1"], "task"),
     ):
-        section = body.split(f'class="{section_class}"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
-        assert f'<li class="kind kind-{kind}">' in section
-        assert f'href="/item/{key}"' in section
+        section = body.split(f'id="{section_id}"', maxsplit=1)[1].split("</section>", maxsplit=1)[0]
+        assert f'href="/item/{key}' in section
         assert f'class="label kind-badge kind-{kind}">{kind}</span>' in section
 
 
@@ -717,7 +716,7 @@ def test_the_summary_shows_red_items(
     k = _tree(store)
     items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, test_status="red", at=NOW)
     body = client.get("/").text
-    red_section = body.split('class="red-section"')[1].split("</section>")[0]
+    red_section = body.split('id="needs-attention"')[1].split("</section>")[0]
     assert k["t1"] in red_section
     assert k["t2"] not in red_section
 
@@ -729,7 +728,7 @@ def test_the_summary_shows_due_items(
     k = _tree(store)
     items.update_item(store, k["t1"], expected_revision=items.require_item(store, k["t1"]).revision, due="2026-08-03", at=NOW)
     body = client.get("/").text
-    due_section = body.split('class="due-section"')[1].split("</section>")[0]
+    due_section = body.split('id="needs-attention"')[1].split("</section>")[0]
     assert k["t1"] in due_section
     assert "2026-08-03" in due_section
     assert k["t2"] not in due_section
@@ -815,7 +814,7 @@ def test_global_navigation_orders_goals_between_notes_and_charts(
     client: TestClient, store: sqlite3.Connection
 ) -> None:
     body = client.get("/").text
-    links = [("/", "Summary"), ("/board", "Board"), ("/table", "Table"),
+    links = [("/", "Today"), ("/hierarchy", "Projects"), ("/table", "Table"), ("/board", "Board"),
              ("/notes", "Notes"), ("/goals", "Goals"), ("/charts", "Charts")]
     positions = [re.search(f'href="{path}"[^>]*>{label}</a>', body).start() for path, label in links]
     assert positions == sorted(positions)

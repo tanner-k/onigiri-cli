@@ -21,7 +21,7 @@ def test_sidebar_separates_project_filter_and_inspection(client, store):
     assert 'Apply projects' in body and 'Clear filters' in body
     assert 'name="project" value="B"' in body
     assert '/static/workspace.js' in body and '/static/workspace.css' in body
-    for title in ('Summary', 'Board', 'Table', 'Hierarchy', 'Notes', 'Goals', 'Charts', 'New item'):
+    for title in ('Today', 'Board', 'Table', 'Projects', 'Notes', 'Goals', 'Charts', 'New item'):
         assert title in body
 
 
@@ -34,3 +34,13 @@ def test_workspace_assets_and_draft_dialog_are_available(client):
         response=client.get('/static/'+asset)
         assert response.status_code == 200
         assert len(response.content)>100
+
+
+def test_project_filter_opens_as_one_roomy_scroll_area(client):
+    body = client.get('/').text
+    assert 'class="filter-close" hidden>Close</button>' in body
+    css = client.get('/static/workspace.css').text
+    rule = css.split('.workspace-sidebar .project-filters[open] > .filter-panel {', 1)[1].split('}', 1)[0]
+    assert 'position:fixed' in rule and 'overflow-y:auto' in rule and 'overscroll-behavior:contain' in rule
+    # Inside the open panel the list grows instead of scrolling on its own.
+    assert '.workspace-sidebar .project-filters[open] .workspace-project-list { display:grid;' in css

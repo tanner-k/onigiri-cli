@@ -12,7 +12,7 @@
   <form action="/board" method="get" class="filters">
     {% include "scope_fields.html" %}
     <input type="hidden" name="group" value="{{ board_group }}">
-    <input type="text" name="under" placeholder="under (key)" value="{{ under or '' }}">
+    <label>Within<input type="text" name="under" placeholder="Item key" value="{{ under or '' }}"></label>
     <button type="submit">Filter</button>
   </form>
 
@@ -21,6 +21,7 @@
   {% endif %}
 
   {% if scope_overview %}
+    <details class="overview-details"><summary>Project health &amp; counts</summary>
     <section class="dashboard-context">
       <h2>Scope {{ scope_key }}</h2>
       <p>
@@ -41,6 +42,7 @@
         {% endif %}
       {% endfor %}
     </section>
+    </details>
   {% endif %}
 
   {% if board_group == "epic" %}

@@ -1,13 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Onigiri — Hierarchy{% endblock %}
+{% block title %}Onigiri — Projects{% endblock %}
 {% block content %}
-  <h1>Hierarchy</h1>
-  <p class="fg-muted">Project → Epic → Story → Task. Expand a row to see its children; click an item key to open its details.</p>
+  <header class="page-header">
+    <p class="page-kicker">The bigger picture</p>
+    <h1>Projects</h1>
+    <p class="page-intro">Project → Epic → Story → Task. Expand an outcome to find the work inside.</p>
+  </header>
 
   {% macro item_row(item) %}
     <span class="label kind-badge kind-{{ item.kind }}">{{ item.kind }}</span>
-    <a class="hierarchy-key" href="{{ project_url('/item/' ~ item.key) }}" aria-label="Open {{ item.key }} details">{{ item.key }}</a>
-    <span class="hierarchy-title">{{ item.title }}</span>
+    <a class="hierarchy-title" href="{{ project_url('/item/' ~ item.key) }}">{{ item.title }}</a>
+    <small class="hierarchy-key fg-muted">{{ item.key }}</small>
     <span class="hierarchy-status">{{ item.status }}</span>
   {% endmacro %}
 

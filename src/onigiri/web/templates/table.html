@@ -6,11 +6,11 @@
   <form action="/table" method="get" class="filters">
     {% include "scope_fields.html" %}
     <input type="hidden" name="q" value="{{ q or '' }}">
-    <input type="text" name="status" placeholder="status" value="{{ status or '' }}">
-    <input type="text" name="kind" placeholder="kind" value="{{ kind or '' }}">
-    <input type="text" name="test" placeholder="test status" value="{{ test or '' }}">
-    <input type="text" name="label" placeholder="label" value="{{ label or '' }}">
-    <input type="text" name="under" placeholder="under (key)" value="{{ under or '' }}">
+    <label>Status<input type="text" name="status" placeholder="Any status" value="{{ status or '' }}"></label>
+    <label>Kind<input type="text" name="kind" placeholder="Any kind" value="{{ kind or '' }}"></label>
+    <label>Check<input type="text" name="test" placeholder="Any test status" value="{{ test or '' }}"></label>
+    <label>Label<input type="text" name="label" placeholder="Any label" value="{{ label or '' }}"></label>
+    <label>Within<input type="text" name="under" placeholder="Item key" value="{{ under or '' }}"></label>
     <button type="submit">Filter</button>
   </form>
 
@@ -18,6 +18,7 @@
     <p class="notice">Results capped at {{ search_limit }} items. Refine filters to narrow further.</p>
   {% endif %}
 
+  <div class="table-scroll" role="region" aria-label="Work items" tabindex="0">
   <table class="table">
     <thead>
       <tr>
@@ -39,7 +40,7 @@
             {% endfor %}
           </td>
           <td>{{ item.due or "" }}</td>
-          <td>{{ item.title }}</td>
+          <td><a href="{{ project_url('/item/' ~ item.key) }}">{{ item.title }}</a></td>
         </tr>
       {% else %}
         <tr>
@@ -54,4 +55,5 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 {% endblock %}

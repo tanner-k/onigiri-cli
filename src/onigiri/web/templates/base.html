@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f7f0">
+  <link rel="icon" type="image/png" href="/static/pocket-friend.png?v={{ asset_version('pocket-friend.png') }}">
   <title>{% block title %}Onigiri{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css?v={{ asset_version('app.css') }}">
   {% if request.app.state.agent_sessions|default(none) %}
@@ -12,10 +14,12 @@
   <link rel="stylesheet" href="/static/workspace.css?v={{ asset_version('workspace.css') }}">
 </head>
 <body>
+  <a class="skip-link" href="#workspace-main">Skip to content</a>
   <div class="workspace-shell">
     <header class="workspace-toolbar">
       <button id="workspace-sidebar-toggle" class="workspace-control" type="button" aria-label="Toggle sidebar" aria-controls="workspace-sidebar" aria-expanded="true" hidden>☰</button>
-      <a class="workspace-brand" href="{{ project_url('/') }}">Onigiri</a>
+      <a class="workspace-brand" href="{{ project_url('/') }}" aria-label="Onigiri home"><img class="brand-mark" src="/static/pocket-friend.png?v={{ asset_version('pocket-friend.png') }}" alt="" width="52" height="52"><span class="brand-name">Onigiri</span></a>
+      <span class="workspace-tagline">A little clarity, every day.</span>
       <span class="workspace-filter-summary">{{ project_keys|join(', ') if project_keys else 'All projects' }} · {% if show_closed %}Full history{% else %}Last 7 days + open work{% endif %}</span>
       <button id="workspace-pane-toggle" class="workspace-control" type="button" aria-controls="workspace-pane" aria-expanded="false" hidden>Show pane</button>
     </header>
@@ -27,8 +31,8 @@
       </form>
       <nav class="workspace-navigation" aria-label="Main navigation">
         <span class="workspace-section-label">Workspace</span>
-        {% for path, title in [('/', 'Summary'), ('/board', 'Board'), ('/table', 'Table'), ('/hierarchy', 'Hierarchy')] %}
-        <a href="{{ project_url(path) }}" {% if request.url.path == path %}aria-current="page"{% endif %}>{{ title }}</a>
+        {% for path, title in [('/', 'Today'), ('/hierarchy', 'Projects'), ('/table', 'Table'), ('/board', 'Board')] %}
+        <a href="{{ project_url(path) }}" {% if request.url.path == path or (path == "/hierarchy" and request.url.path.startswith("/item/")) %}aria-current="page"{% endif %}>{{ title }}</a>
         {% endfor %}
         {% if request.app.state.agent_sessions|default(none) %}<a href="{{ project_url('/sessions') }}" {% if request.url.path == '/sessions' %}aria-current="page"{% endif %}>Sessions</a>{% endif %}
         <span class="workspace-section-label">Resources</span>
@@ -38,9 +42,10 @@
         <a class="workspace-new" href="{{ project_url('/items/new') }}">+ New item</a>
       </nav>
       <section class="project-bar" aria-label="View filters">
-        <details class="project-filters" open>
-          <summary class="filter-toggle">Projects and history <span class="project-hint">{{ project_keys|join(', ') if project_keys else 'All projects' }}</span></summary>
+        <details class="project-filters">
+          <summary class="filter-toggle"><span class="filter-heading">Your view</span><span class="filter-summary">{{ project_keys|join(', ') if project_keys else 'All projects' }}</span><span class="filter-toggle-hint"><span class="filters-hide">Hide filters</span><span class="filters-show">Show filters</span> · Projects and history</span></summary>
           <div class="filter-panel">
+            <div class="filter-panel-header"><strong>Your view</strong><button type="button" class="filter-close" hidden>Close</button></div>
             <form action="{{ project_action }}" method="get" class="project-filter auto-filter">
               <fieldset class="project-choices">
                 <legend>Projects</legend>
@@ -76,7 +81,7 @@
         </details>
       </section>
     </aside>
-    <main id="workspace-main">
+    <main id="workspace-main" tabindex="-1">
       <div id="toast" role="status" aria-live="polite" hidden></div>
       {% block content %}{% endblock %}
     </main>

@@ -24,6 +24,18 @@ function toast(message, ms = 6000) {
   }, ms);
 }
 
+// Conflicts refresh the board's revisions. Keep the explanation visible after
+// that refresh; if storage is unavailable, leave the reverted board in place.
+document.addEventListener("DOMContentLoaded", () => {
+  try {
+    const message = sessionStorage.getItem("onigiri-board-notice");
+    sessionStorage.removeItem("onigiri-board-notice");
+    if (message) toast(message, 12000);
+  } catch (_) {
+    // A notification must not prevent the rest of the app from loading.
+  }
+});
+
 /** Submit an editor payload and report its saved or refused state. */
 async function save(url, payload, networkMessage) {
   let response;
@@ -135,7 +147,14 @@ function initBoards(root) {
       // No JSON body — keep the generic message.
     }
     toast(message);
-    if (response.status === 409) window.location.reload();
+    if (response.status === 409) {
+      try {
+        sessionStorage.setItem("onigiri-board-notice", message);
+        window.location.reload();
+      } catch (_) {
+        // Keep the reverted board and its explanation when storage is blocked.
+      }
+    }
   }
 
   boards.forEach((board) => {
@@ -144,7 +163,7 @@ function initBoards(root) {
       initializedPageElements.add(column);
       // A status drag cannot change a task's epic or story.
       Sortable.create(column, {
-        group: board.dataset.dragGroup, animation: 150, draggable: ".card", onEnd: onDrop,
+        group: board.dataset.dragGroup, animation: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 150, draggable: ".card", onEnd: onDrop,
       });
     });
   });
@@ -454,20 +473,24 @@ document.addEventListener("DOMContentLoaded", () => window.OnigiriPage.init());
 
 // Native checkbox toggles also work without JavaScript via the Apply buttons.
 document.addEventListener("DOMContentLoaded", () => {
+  // The open panel floats over the page, so it starts closed and reopens only
+  // to keep a just-changed filter in view after its GET navigation.
   const panel = document.querySelector(".project-filters");
   if (panel) {
-    const collapsedKey = "onigiri-filters-collapsed";
-    try {
-      panel.open = localStorage.getItem(collapsedKey) !== "true";
-    } catch (_) {
-      // Native disclosure still works when browser storage is unavailable.
-    }
-    panel.addEventListener("toggle", () => {
-      try {
-        localStorage.setItem(collapsedKey, String(!panel.open));
-      } catch (_) {
-        // Remembering this preference is optional.
-      }
+    const summary = panel.querySelector("summary");
+    const closePanel = () => {
+      const hadFocus = panel.contains(document.activeElement);
+      panel.open = false;
+      if (hadFocus) summary.focus();
+    };
+    const close = panel.querySelector(".filter-close");
+    close.hidden = false;
+    close.addEventListener("click", closePanel);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && panel.open) closePanel();
+    });
+    document.addEventListener("click", (event) => {
+      if (panel.open && !panel.contains(event.target)) panel.open = false;
     });
   }
   const focusKey = "onigiri-filter-focus";
@@ -482,7 +505,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const control = Array.from(controls).find(
         (input) => input.name === saved.name && input.value === saved.value
       );
-      if (control) control.focus({ preventScroll: true });
+      if (control) {
+        if (panel && panel.contains(control)) panel.open = true;
+        control.focus({ preventScroll: true });
+      }
     }
   } catch (_) {
     // Filters still work when browser storage is unavailable.

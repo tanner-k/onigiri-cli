@@ -32,7 +32,7 @@ def test_project_hides_other_work_and_all_projects_restores_it(client, projects,
     assert "Onigiri Project" in body
     assert first["t1"] in body
     assert other["t1"] not in body
-    assert "Other Project" not in body.split('<main id="workspace-main">')[1].split("</main>")[0]
+    assert "Other Project" not in re.split(r"<main[^>]*>", body, maxsplit=1)[1].split("</main>")[0]
     assert other["t1"] in client.get(route, params={"project": ""}).text
 
 
@@ -90,7 +90,7 @@ def test_notes_and_goals_follow_links_in_both_directions(client, store, projects
     for route, keep, hide in (("/notes", "Memo ONI", "Memo OTHER"),
                               ("/goals", "Outcome ONI", "Outcome OTHER"),
                               ("/", "Outcome ONI", "Outcome OTHER")):
-        body = client.get(route, params={"project": "ONI"}).text.split('<main id="workspace-main">')[1].split("</main>")[0]
+        body = re.split(r"<main[^>]*>", client.get(route, params={"project": "ONI"}).text, maxsplit=1)[1].split("</main>")[0]
         assert keep in body
         assert hide not in body
         assert "Unlinked" not in body
