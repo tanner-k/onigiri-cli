@@ -259,9 +259,9 @@ def test_update_note_guard_leaves_a_plain_note_editable(conn: sqlite3.Connection
 
 
 def test_maintained_docs_show_goal_addresses_and_typed_cli_refs() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    cli_ref = (ROOT / "docs" / "cli-reference.md").read_text(encoding="utf-8")
     models = (ROOT / "docs" / "models.md").read_text(encoding="utf-8")
 
-    assert "oni goal set improve-reliability --status met" in readme
-    assert "item:KEY" in readme and "note:slug" in readme and "goal:slug" in readme
+    assert "oni goal set improve-reliability --status met" in cli_ref
+    assert "item:KEY" in cli_ref and "note:slug" in cli_ref and "goal:slug" in cli_ref
     assert "item.key / note.slug / goal.slug" in models
