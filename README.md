@@ -93,6 +93,19 @@ run `oni test AUTH-3` or record --not-applicable with a reason, or override with
 
 </details>
 
+## The web UI
+
+`oni serve` gives the human side a calm view of the same store. **Today** shows
+what's in motion and what needs a look:
+
+![Today page](docs/media/web-today.png)
+
+The board, and a task whose linked test is red, so it can't be closed yet:
+
+![Board](docs/media/web-board.png)
+
+![A task with a failing test](docs/media/web-item.png)
+
 ## Install
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
