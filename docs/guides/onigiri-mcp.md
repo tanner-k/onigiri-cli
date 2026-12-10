@@ -39,7 +39,30 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8767/mcp
 
 An unauthenticated request to the running service should return `401`. The LaunchAgent discards stdout and stderr. If the service fails to start, check the state and last exit status with `launchctl print gui/501/com.onigiri.mcp`, then run the protected `--check-config` command above. If needed, stop the LaunchAgent and run `$service/bin/run-service.sh` in the foreground with the same runtime, env and log paths to see fixed startup diagnostics. Stop the foreground process before bootstrapping the LaunchAgent again. If the wrapper exited normally after rejecting configuration, kickstart the loaded service after repairing it.
 
-Local preflight with the installed runtime, an isolated copy and dummy credentials verified startup, crash recovery, stop and Host/Origin checks. GitHub OAuth and the Claude connector require the publication checks below.
+Local preflight with the installed runtime, an isolated copy and dummy credentials verified startup, crash recovery, stop and Host/Origin checks. Real GitHub OAuth and the Claude web connector subsequently passed the acceptance-copy reads and writes described below.
+
+### Enable or disable writes
+
+The installed wrapper forwards arguments after the runtime, env and log paths to both its configuration check and the server. To enable writes, append `--allow-writes` as the fifth `ProgramArguments` entry (array index `4`) in the service plist. Remove that entry to return to read-only mode. This is a process argument, not an env setting. Keep the acceptance store selected for isolated write checks; use live writes only after the backup, read verification and review below.
+
+Changing the plist requires unloading and reloading the job; `kickstart` alone reuses the loaded arguments. Finish any in-flight tool call, then unload the service:
+
+```sh
+launchctl bootout gui/501/com.onigiri.mcp
+launchctl print gui/501/com.onigiri.mcp
+/usr/sbin/lsof -nP -iTCP:8767 -sTCP:LISTEN
+```
+
+Wait until `launchctl print` reports that the job is not found and `lsof` shows no listener before proceeding. Edit the plist's argument list, then validate and load it:
+
+```sh
+plutil -lint "$HOME/Library/LaunchAgents/com.onigiri.mcp.plist"
+"$service/runtime/bin/oni-mcp" --env-file "$HOME/.config/onigiri-mcp/env" \
+  --log-file "$service/logs/server.log" --check-config --allow-writes
+launchctl bootstrap gui/501 "$HOME/Library/LaunchAgents/com.onigiri.mcp.plist"
+```
+
+Omit `--allow-writes` from the check command when returning to read-only mode. Continue only after each validation succeeds. During the verified write enablement, one immediate bootstrap returned `Bootstrap failed: 5: Input/output error`; it succeeded after the unload settled. For that condition, confirm both the job and listener are gone, then retry bootstrap as Tanner. The successful reload did not require `sudo`.
 
 This per-user service runs while Tanner is logged in. Caffeinate holds idle and AC system-sleep assertions while the server process runs. Manual sleep, logout, shutdown, power loss and network loss can interrupt access. After reboot, sign back in and check the local listener. Funnel can persist independently of the listener.
 
@@ -96,20 +119,30 @@ A mismatched signing key and auth directory cannot recover the previous grants. 
 First confirm the local `401`, review `tailscale funnel status --json` and `tailscale serve status --json`, and resolve any existing public HTTPS route conflict. Publish only the MCP listener.
 
 ```sh
-tailscale funnel --bg 8767
+tailscale funnel --bg --https=443 8767
 tailscale funnel status --json
 curl -sS -D - -o /dev/null https://tanners-mac-mini.tail1ff778.ts.net/mcp
 curl -fsS https://tanners-mac-mini.tail1ff778.ts.net/.well-known/oauth-protected-resource/mcp
 ```
 
-Check from outside the tailnet that the endpoint returns an OAuth challenge and publishes the matching HTTPS resource URL. In Claude, connect to the `/mcp` URL and complete the GitHub consent as the configured owner. Check discovery and reads with the acceptance store. Test web and mobile text separately from phone voice. Confirm the fresh live backup and verified restore before switching the env to the authoritative store. Confirm the live store with reads before adding `--allow-writes` to the reviewed service launch arguments. Keep approval enabled for each write tool during rollout.
+Check from outside the tailnet that the endpoint returns an OAuth challenge and publishes the matching HTTPS resource URL. Use the Claude setup steps below to connect as the configured owner. Test web and mobile text separately from phone voice. Confirm the fresh live backup and verified restore before switching the protected env file's `ONIGIRI_HOME` to the authoritative store. Confirm live reads before adding `--allow-writes` to the reviewed service launch arguments. Keep each write tool set to **Always ask** during rollout.
+
+### Connect Claude and approve writes
+
+The Claude web UI verified on 2026-12-10 used **Plugins → Add → Add custom connector**. Enter **Onigiri** as the name and `https://tanners-mac-mini.tail1ff778.ts.net/mcp` as the URL. Claude detected OAuth. The real authorization flow used Claude's OAuth client metadata (CIMD) URL `https://claude.ai/oauth/mcp-oauth-client-metadata`; the consent page showed scope `read:user` and redirect URI `https://claude.ai/api/mcp/auth_callback`. Complete consent as the configured GitHub owner. This Claude redirect is distinct from the GitHub OAuth App callback `/auth/callback` configured above.
+
+In the connector's top **More options** menu, choose **Refresh tools list** after changing the server's write mode. In the verified session, the original chat kept its three read tools even after this refresh; a fresh chat loaded all six tools. If an existing chat still lacks the write tools, start a fresh chat with Onigiri enabled and check its tool list before testing writes.
+
+For each of `add_task`, `capture_note` and `set_status`, choose **Always ask** in its tool permission setting. Do not rely on **Needs approval**: the current UI says it may run tools automatically in **Auto** mode. The acceptance run displayed an individual approval prompt for each write, and **Allow once** was selected separately for all three.
+
+The real Claude web connector passed all three reads and all three writes against the acceptance copy. Independent installed-CLI readback confirmed task `ONI-229` under `ONI-215`, its `backlog` → `working` transition and revision `1` → `2`, with all three task events attributed to `agent:claude-connector`. The inbox note `mcp-acceptance-note-01a25cce-20261210` also matched. The note CLI does not expose note-event attribution. These checks do not establish phone/cellular text, voice, live-store cutover or actual-grant revocation/reconnect; those acceptance results remain pending.
 
 There is no offline queue. If a write times out or the response is lost, check the result with search, item lookup or the local CLI before repeating it. A create may already have committed, and repeating it can duplicate the task or note. A status retry needs the current revision and remains subject to the core claim and completion rules.
 
 To stop public access, turn off the exact Funnel mapping used above and confirm its removal. Leave any unrelated route in place. [Tailscale Funnel CLI](https://tailscale.com/docs/reference/tailscale-cli/funnel)
 
 ```sh
-tailscale funnel --bg 8767 off
+tailscale funnel --bg --https=443 off
 tailscale funnel status --json
 ```
 
