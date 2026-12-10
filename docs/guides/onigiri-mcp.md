@@ -8,11 +8,11 @@ Run these commands as Tanner from the reviewed checkout. Record the source commi
 
 ```sh
 service="$HOME/.local/share/onigiri-mcp"
-install -d -m 700 "$service" "$service/logs" "$service/backups" "$HOME/.config/onigiri-mcp"
+install -d -m 700 "$service" "$service/bin" "$service/logs" "$service/backups" "$HOME/.config/onigiri-mcp"
 UV_PROJECT_ENVIRONMENT="$service/runtime" uv sync --project packages/onigiri-mcp \
   --locked --python 3.12 --no-dev --no-editable
 install -m 600 packages/onigiri-mcp/scripts/backup.py "$service/backup.py"
-install -m 700 packages/onigiri-mcp/scripts/run-service.sh "$service/run-service.sh"
+install -m 700 packages/onigiri-mcp/scripts/run-service.sh "$service/bin/run-service.sh"
 "$service/runtime/bin/python" --version
 "$service/runtime/bin/python" -c 'from importlib.metadata import version; print({p: version(p) for p in ("onigiri-cli", "onigiri-mcp", "fastmcp", "mcp")})'
 git rev-parse HEAD
@@ -27,7 +27,7 @@ Use the seven literal settings in the [runtime README](../../packages/onigiri-mc
 
 ## LaunchAgent and local verification
 
-The service LaunchAgent is `~/Library/LaunchAgents/com.onigiri.mcp.plist` in `gui/501`. Set `ProgramArguments` to the absolute paths for `run-service.sh`, the runtime directory, the env file and `server.log`, in that order. Set `WorkingDirectory` to the service directory. Set `RunAtLoad` and restart on an unsuccessful exit. The wrapper checks configuration and calls `/usr/bin/caffeinate -is` with the installed `oni-mcp` executable and protected env and log paths. The default arguments omit `--allow-writes`. Outcome logs rotate in `$service/logs` with restricted permissions.
+The service LaunchAgent is `~/Library/LaunchAgents/com.onigiri.mcp.plist` in `gui/501`. Set `ProgramArguments` to the absolute paths for `$service/bin/run-service.sh`, the runtime directory, the env file and `server.log`, in that order. Set `WorkingDirectory` to the service directory. Set `RunAtLoad` and restart on an unsuccessful exit. The wrapper checks configuration and calls `/usr/bin/caffeinate -is` with the installed `oni-mcp` executable and protected env and log paths. The default arguments omit `--allow-writes`. Outcome logs rotate in `$service/logs` with restricted permissions.
 
 Bootstrap the plist if it is unloaded. Restart an already loaded service with `kickstart -k`.
 
@@ -37,7 +37,9 @@ launchctl kickstart -k gui/501/com.onigiri.mcp
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8767/mcp
 ```
 
-An unauthenticated request to the running service should return `401`. If the service fails to start, run the configuration check and inspect the private startup diagnostics. A wrapper that exits normally after rejecting configuration needs a kickstart once configuration is repaired.
+An unauthenticated request to the running service should return `401`. The LaunchAgent discards stdout and stderr. If the service fails to start, check the state and last exit status with `launchctl print gui/501/com.onigiri.mcp`, then run the protected `--check-config` command above. If needed, stop the LaunchAgent and run `$service/bin/run-service.sh` in the foreground with the same runtime, env and log paths to see fixed startup diagnostics. Stop the foreground process before bootstrapping the LaunchAgent again. If the wrapper exited normally after rejecting configuration, kickstart the loaded service after repairing it.
+
+Local preflight with the installed runtime, an isolated copy and dummy credentials verified startup, crash recovery, stop and Host/Origin checks. GitHub OAuth and the Claude connector require the publication checks below.
 
 This per-user service runs while Tanner is logged in. Caffeinate holds idle and AC system-sleep assertions while the server process runs. Manual sleep, logout, shutdown, power loss and network loss can interrupt access. After reboot, sign back in and check the local listener. Funnel can persist independently of the listener.
 

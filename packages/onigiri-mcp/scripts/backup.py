@@ -50,7 +50,7 @@ def run_backup(oni: Path, source_home: Path, destination: Path, keep: int) -> Pa
         with TemporaryDirectory(prefix=".onigiri-daily-", dir=destination) as staging:
             staged = Path(staging) / target.name
             result = subprocess.run(
-                [oni, "backup", staged],
+                [oni, "backup", staged, "--json", "--actor", "agent:onigiri-mcp-backup"],
                 env={**os.environ, "ONIGIRI_HOME": str(source_home.resolve())},
                 capture_output=True,
                 umask=0o077,
