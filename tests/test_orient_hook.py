@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
 from orient_helpers import make_repo, project, store
 
-from onigiri import config, items, orient
+from onigiri import config, items, memory, orient
 
 ORIGIN = "git@github.com:Acme/App.git"
 
@@ -120,7 +121,227 @@ def test_each_host_has_its_own_first_prompt(repo: Path, state: Path) -> None:
     assert orient.handle_hook(_prompt(repo), "codex", state_dir=state) is not None
 
 
-@pytest.mark.parametrize("session", [None, 7, "", "a b", "line\nbreak", "../../etc/passwd",
+# --- Recovery after compaction ----------------------------------------------
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_compaction_recovers_current_records_and_rearms_one_prompt(
+    repo: Path, state: Path, host: str
+) -> None:
+    first = orient.handle_hook(_prompt(repo, "session hooks"), host, state_dir=state)
+    assert first is not None and "Session hooks" in first.orientation.text
+    assert orient.handle_hook(_prompt(repo, "continue"), host, state_dir=state) is None
+    conn = store()
+    row = conn.execute("SELECT key, revision FROM item WHERE title = 'Session hooks'").fetchone()
+    items.update_item(conn, row["key"], title="Session hooks corrected", actor="human:test",
+                      expected_revision=row["revision"])
+    conn.close()
+
+    for _ in range(2):
+        compact = orient.handle_hook(_start(repo, "compact"), host, state_dir=state)
+        assert compact is not None
+        assert "Previous retrieval topic; current records" in compact.orientation.text
+        assert "Session hooks corrected" in compact.orientation.text
+        assert len(compact.orientation.text) <= 6000
+        assert compact.query == "session hooks"
+        assert orient.handle_hook(_prompt(repo, "session hooks"), host, state_dir=state)
+        assert orient.handle_hook(_prompt(repo), host, state_dir=state) is None
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_clear_rearms_without_recovering_previous_topic(repo: Path, state: Path, host: str) -> None:
+    assert orient.handle_hook(_prompt(repo), host, state_dir=state)
+    cleared = orient.handle_hook(_start(repo, "clear"), host, state_dir=state)
+    assert cleared is not None
+    assert "Previous retrieval topic" not in cleared.orientation.text
+    assert orient.handle_hook(_prompt(repo), host, state_dir=state)
+
+
+def test_compaction_before_another_prompt_keeps_previous_query(repo: Path, state: Path) -> None:
+    assert orient.handle_hook(_prompt(repo, "session hooks"), "claude", state_dir=state)
+    for _ in range(2):
+        outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+        assert outcome is not None and outcome.query == "session hooks"
+        assert "Previous retrieval topic" in outcome.orientation.text
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_empty_lookup_after_compaction_preserves_last_useful_topic(
+    repo: Path, state: Path, host: str
+) -> None:
+    assert orient.handle_hook(_prompt(repo, "session hooks"), host, state_dir=state)
+    assert orient.handle_hook(_start(repo, "compact"), host, state_dir=state)
+    continuation = orient.handle_hook(_prompt(repo, "continue"), host, state_dir=state)
+    assert continuation is not None and continuation.orientation.text == ""
+    assert orient.handle_hook(_prompt(repo, "Orient command"), host, state_dir=state) is None
+    recovered = orient.handle_hook(_start(repo, "compact"), host, state_dir=state)
+    assert recovered is not None and recovered.query == "session hooks"
+    assert "Previous retrieval topic; current records" in recovered.orientation.text
+    assert orient.handle_hook(_prompt(repo, "Orient command"), host, state_dir=state)
+    replacement = orient.handle_hook(_start(repo, "compact"), host, state_dir=state)
+    assert replacement is not None and replacement.query == "Orient command"
+
+
+def test_compaction_does_not_restore_a_topic_in_another_workspace(
+    repo: Path, state: Path, tmp_path: Path
+) -> None:
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+    other = make_repo(tmp_path / "other", "git@github.com:Acme/Other.git")
+    conn = store()
+    project(conn, "OTHER", "Other", repo=other)
+    conn.close()
+    outcome = orient.handle_hook(_start(other, "compact"), "claude", state_dir=state)
+    assert outcome is not None and "project OTHER" in outcome.orientation.text
+    assert "Previous retrieval topic" not in outcome.orientation.text
+    back = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert back is not None and "Previous retrieval topic" not in back.orientation.text
+
+
+def test_compaction_recognizes_subfolders_of_the_same_workspace(repo: Path, state: Path) -> None:
+    assert orient.handle_hook(_prompt(repo, "session hooks"), "claude", state_dir=state)
+    subfolder = repo / "src"
+    subfolder.mkdir()
+    outcome = orient.handle_hook(_start(subfolder, "compact"), "claude", state_dir=state)
+    assert outcome is not None and "Previous retrieval topic" in outcome.orientation.text
+
+
+def test_compaction_excludes_superseded_and_proposed_memories(repo: Path, state: Path) -> None:
+    conn = store()
+    old = memory.record(conn, project="APP", kind="decision", title="Cookie policy old",
+                        excerpt="Use the old policy", session="test-chat")
+    conn.close()
+    first = orient.handle_hook(_prompt(repo, "cookie policy"), "claude", state_dir=state)
+    assert first is not None and old.title in first.orientation.text
+    conn = store()
+    memory.replace(conn, old.slug, expected_revision=old.revision, title="Cookie policy current",
+                   excerpt="Use the current policy", session="test-chat")
+    memory.propose(conn, project="APP", kind="decision", title="Cookie policy proposed",
+                   source_type="item", source="APP-1", excerpt="Session hooks")
+    conn.close()
+    outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert outcome is not None
+    assert "Cookie policy current" in outcome.orientation.text
+    assert "Cookie policy old" not in outcome.orientation.text
+    assert "Cookie policy proposed" not in outcome.orientation.text
+    assert "Pending review: 1" in outcome.orientation.text
+
+
+def test_compaction_combined_packet_respects_budget(repo: Path, state: Path) -> None:
+    conn = store()
+    for n in range(20):
+        items.create_item(conn, kind="epic", parent_key="APP",
+                          title=f"widget {n} " + "a long description " * 40)
+    conn.close()
+    assert orient.handle_hook(_prompt(repo, "widget"), "claude", state_dir=state)
+    outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert outcome is not None and len(outcome.orientation.text) <= 6000
+    assert "Previous retrieval topic" in outcome.orientation.text
+    assert len([line for line in outcome.orientation.text.splitlines()
+                if line.startswith("epic ")]) <= 8
+
+
+def test_compaction_does_not_follow_state_symlinks(repo: Path, state: Path, tmp_path: Path) -> None:
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+    marker = state / "claude" / orient.marker_name("claude", "s-1")
+    victim = tmp_path / "victim"
+    victim.write_text("untouched")
+    marker.unlink()
+    marker.symlink_to(victim)
+    outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert outcome is not None and "Previous retrieval topic" not in outcome.orientation.text
+    assert victim.read_text() == "untouched" and marker.is_symlink()
+
+
+def test_state_lock_timeout_keeps_hook_nonblocking(repo: Path, state: Path) -> None:
+    import fcntl
+
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+    marker = state / "claude" / orient.marker_name("claude", "s-1")
+    with marker.open("r+") as locked:
+        fcntl.flock(locked, fcntl.LOCK_EX)
+        started = time.monotonic()
+        outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+        assert time.monotonic() - started < 1.0
+        assert outcome is not None and "Previous retrieval topic" not in outcome.orientation.text
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state) is None
+    assert orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+
+
+def test_prompt_claim_after_reset_is_not_erased(
+    repo: Path, state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert orient.handle_hook(_prompt(repo), "codex", state_dir=state)
+    resetting, proceed = threading.Event(), threading.Event()
+    original_write = os.write
+
+    def pause_reset(fd: int, data: bytes) -> int:
+        if b'"claimed": false' in bytes(data):
+            resetting.set()
+            assert proceed.wait(2)
+        return original_write(fd, data)
+
+    monkeypatch.setattr(os, "write", pause_reset)
+    results: list[object] = []
+    compact = threading.Thread(target=lambda: results.append(
+        orient.handle_hook(_start(repo, "compact"), "codex", state_dir=state)))
+    compact.start()
+    assert resetting.wait(2)
+    prompt = threading.Thread(target=lambda: results.append(
+        orient.handle_hook(_prompt(repo), "codex", state_dir=state)))
+    prompt.start()
+    proceed.set()
+    compact.join(3)
+    prompt.join(3)
+    assert not compact.is_alive() and not prompt.is_alive()
+    assert len(results) == 2 and all(result is not None for result in results)
+    assert orient.handle_hook(_prompt(repo), "codex", state_dir=state) is None
+
+
+@pytest.mark.parametrize("content", [b"", b"not-json", b'{"claimed":true,"query":42}',
+                                     b"x" * 20000, b"[" * 2000 + b"]" * 2000],
+                         ids=["legacy", "invalid-json", "wrong-type", "oversized", "nested-json"])
+def test_compaction_recovers_from_legacy_or_broken_state(
+    repo: Path, state: Path, content: bytes
+) -> None:
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+    marker = state / "claude" / orient.marker_name("claude", "s-1")
+    marker.write_bytes(content)
+    outcome = orient.handle_hook(_start(repo, "compact"), "claude", state_dir=state)
+    assert outcome is not None and "Previous retrieval topic" not in outcome.orientation.text
+    assert orient.handle_hook(_prompt(repo), "claude", state_dir=state)
+
+
+def test_compaction_state_stores_only_bounded_query_not_results(repo: Path, state: Path) -> None:
+    prompt = "session hooks " + "detail " * 1000
+    assert orient.handle_hook(_prompt(repo, prompt), "claude", state_dir=state)
+    marker = state / "claude" / orient.marker_name("claude", "s-1")
+    payload = json.loads(marker.read_text())
+    assert len(payload["query"].split()) <= 16
+    assert len(payload["query"]) <= 2000
+    assert "orientation" not in payload and "results" not in payload
+    assert len(marker.read_bytes()) <= 16384
+
+
+def test_concurrent_prompts_after_compaction_still_recall_once(repo: Path, state: Path) -> None:
+    assert orient.handle_hook(_prompt(repo), "codex", state_dir=state)
+    assert orient.handle_hook(_start(repo, "compact"), "codex", state_dir=state)
+    results: list[object] = []
+    barrier = threading.Barrier(8)
+
+    def deliver() -> None:
+        barrier.wait()
+        results.append(orient.handle_hook(_prompt(repo), "codex", state_dir=state))
+
+    threads = [threading.Thread(target=deliver) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert sum(result is not None for result in results) == 1
+
+
+@pytest.mark.parametrize("session", [None, 7, "", "a b", "line\nbreak", "trailing\n", "../../etc/passwd",
                                      "x" * 201, "ünïcode"])
 def test_an_unusable_session_id_stays_quiet(repo: Path, state: Path, session: object) -> None:
     raw = _prompt(repo, session=session) if session is not None else _raw(

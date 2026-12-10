@@ -17,3 +17,4 @@ tests/fixtures/audio/*
 !tests/fixtures/audio/README.md
 !tests/fixtures/audio/sample.wav
 !tests/fixtures/audio/expected/
+site/

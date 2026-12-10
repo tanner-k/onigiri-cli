@@ -179,6 +179,7 @@ not yet signed or notarized). An MCP server is designed but deferred.
 
 ## Documentation
 
+- [Learn Onigiri](docs/index.md): QuickStart and beginner walkthroughs ([build the site](docs/maintainers/index.md) with MkDocs)
 - [Full CLI reference](docs/cli-reference.md)
 - [Agent instructions](CLAUDE.md) (also served as `AGENTS.md`)
 - [Data model](docs/models.md) · [Spec](docs/spec.md)

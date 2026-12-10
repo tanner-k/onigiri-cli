@@ -1,0 +1,49 @@
+site_name: Onigiri documentation
+site_description: Plan work with an agent, see progress, and review the result.
+docs_dir: docs
+site_dir: site
+theme:
+  name: mkdocs
+plugins:
+  - search
+nav:
+  - Start here: index.md
+  - QuickStart: quickstart.md
+  - Tutorials:
+      - Choose a walkthrough: tutorials/index.md
+      - Find your next step: tutorials/find-your-next-step.md
+      - Review agent work: tutorials/review-agent-work.md
+  - Help:
+      - Prepare the practice project: how-to/prepare-demo.md
+      - Troubleshooting: how-to/troubleshooting.md
+      - Words we use: explanation/concepts.md
+  - Videos:
+      - Video plans: videos/index.md
+      - First video script: videos/find-your-next-step.md
+  - Reference: reference/index.md
+# Keep internal planning records and production instructions out of published HTML.
+# Existing technical references remain readable in the repository, linked from Reference.
+exclude_docs: |
+  /reports/
+  /superpowers/
+  /plans/
+  /specs/
+  /eval/
+  /maintainers/
+  /spec.md
+  /models.md
+  /testing.md
+  /routines.md
+  /web.md
+  /cli-reference.md
+  /agent-context.md
+  /session-hooks.md
+  /desktop.md
+validation:
+  nav:
+    not_found: warn
+    omitted_files: warn
+  links:
+    not_found: warn
+    unrecognized_links: warn
+    anchors: warn
