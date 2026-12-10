@@ -39,6 +39,14 @@ Automated issued-token checks cover actual proxy issuance and HTTP validation, t
 
 Actual GitHub grant revocation and reconnect have not occurred. Automatic approval review rejected the final revoke action for lack of specific authorization; the user has been asked, and the grant remains intact. Phone/cellular text and voice, exact grant refresh/expiry behavior, host reboot/logout and physical-network recovery, final human review and live-store cutover remain pending. The successful acceptance-copy checks do not establish those results.
 
+## Claude Duet acceptance
+
+On 2026-12-10, the existing Onigiri connector appeared as **Connected · Custom** in Claude Duet at `https://claude.ai/duet`, with the same MCP endpoint. No duplicate connector, new GitHub grant or server change was required. Duet required routine Claude reauthentication before delivering the first prompt; it delivered that prompt automatically afterward.
+
+Duet reported the exact acceptance canary title `MCP acceptance canary 01a25cce-20261210`, status `working` and revision `4` from `get_item`. Its conversation surface did not expose the raw read response. For a separate `capture_note` request, the UI displayed the exact title/body and **Allow once**/**Decline** controls. After **Allow once**, Duet reported success. Independent installed-CLI `oni note show` confirmed inbox note `mcp-duet-check-01a25cce-20261210`, title `MCP Duet check 01a25cce-20261210`, body `Disposable acceptance-copy note created from Claude Duet text mode.`, created at `2026-12-10T23:04:42` UTC (16:04:42 America/Denver). The CLI does not expose note-event attribution.
+
+This establishes actual Duet text-mode note capture and an individual write approval on the acceptance copy. Recorded audio, continuous voice, phone/cellular, other Duet write-tool approvals and live-store cutover were not tested here.
+
 ## Ambiguous-write recovery
 
 A separate installed-runtime local ASGI probe passed three cases: offline before dispatch created zero notes; a real 250 ms MCP client deadline after the server had completed the write produced a timeout; and discarding the completed response produced a transport error. In both post-commit cases, a fresh MCP connection and independent installed-CLI readback found exactly one note. Each case sent one create request and made zero create retries. This supports searching before retrying an uncertain write. The probe used a static fixture identity and private disposable stores; it does not claim real GitHub, Claude, phone or physical-network response-loss testing. Reproducible script and results: `/private/tmp/mcp-ambiguous-write-gr0oy6jk/probe.py` and `run-du45mz5u/result.json` in that directory.
