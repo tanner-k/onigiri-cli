@@ -1,0 +1,60 @@
+# Onigiri remote MCP: authentication and deployment contract
+
+Proposed contract for ONI-191, 2026-12-10. This is a proposed implementation contract based on FastMCP **4.2.8** tagged source, not evidence that deployment or end-to-end sign-in has passed. The implementation must record its actual locked dependency versions and probe results.
+
+## Architecture and release boundary
+
+Run a separate Python 3.12 MCP package beside the existing Onigiri installation on the Mac that owns the SQLite database. Bind HTTP to `127.0.0.1:8767`; expose only that port through Tailscale Funnel on public HTTPS 443. Keep the web UI and calendar private. Each tool opens, uses, and closes its own SQLite connection and calls existing Onigiri core functions. No copied business rules, raw SQL, shell execution, forced updates, claim management, or memory acceptance are exposed.
+
+Expose exactly `search_items`, `list_tasks`, `get_item`, `add_task`, `capture_note`, and `set_status`. Fix write attribution in server code as `agent:claude-connector`; it is never a tool argument. Preserve hierarchy checks, revision conflicts, active-claim restrictions, transactions/events, and the done/test gate.
+
+Begin with a restored disposable store and **read-only mode enabled by default**. Only an explicit `--allow-writes` service argument enables the three write tools; this is an application contract to implement, not a FastMCP built-in. Real-store writes require the acceptance evidence below and Tanner's review of the concrete setup. Existing authorization in the chat controls whether another approval is needed.
+
+## Pinned API and owner enforcement
+
+`fastmcp==4.2.8` depends on matching `fastmcp-slim` and permits `mcp>=2.3.0,<3.0.0`; it does not pin SDK 2.3.0. Commit a lockfile for the tested resolution. [Dependency source](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/pyproject.toml)
+
+Use `GitHubProvider(client_id=..., client_secret=..., base_url="https://<host>", jwt_signing_key=..., required_scopes=["read:user"], allowed_client_redirect_uris=["https://claude.ai/api/mcp/auth_callback"], require_authorization_consent=True, enable_cimd=True)`. The GitHub OAuth App callback is `https://<host>/auth/callback`. Keep the public host and owner numeric GitHub ID mandatory; reject missing or invalid configuration at startup. Do not infer ownership from a username, header, tool argument, MCP session, or request metadata.
+
+The shared owner check accepts a FastMCP `AuthContext` and returns true only when `ctx.token` exists and `ctx.token.subject == configured_owner_id`. Attach it to **all six** registrations using `@mcp.tool(auth=owner_check, ...)`. This enforces owner filtering during discovery as well as calls; a check only inside the tool body would leave discovery visible to other authenticated GitHub users. Test that no alternate registration escapes the check. GitHub verification obtains `/user.id` and sets `subject=str(id)`; the OAuth proxy returns that verified upstream identity. [GitHubProvider](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/auth/providers/github.py#L256), [AuthContext](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/utilities/authorization.py#L27), [proxy validation](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py#L2413)
+
+Tool registration supports `title`, `description`, `tags`, `annotations`, and `auth`; it has no `enabled` argument. Mark reads with `readOnlyHint=True` and writes with `False`. These are hints, not enforcement. In read-only startup mode call `mcp.disable(names={"add_task", "capture_note", "set_status"}, components={"tool"})` after registration; disabled writes must be absent from discovery and fail direct invocation. Do not expose a runtime enable tool. Sync tools run in a thread pool by default, so never share a pre-opened SQLite connection across calls. [Registration](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/server.py#L2368), [disable API](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/providers/base.py#L748), [call enforcement](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/server.py#L1777)
+
+## HTTP and discovery defaults
+
+Run with `transport="http"`, `path="/mcp"`, `host="127.0.0.1"`, `port=8767`, `host_origin_protection=True`, and `allowed_hosts=[PUBLIC_HOST]`. Apply the same settings when constructing `http_app()` for testing. The guard defaults to **False**; an allowlist alone does not activate it. No wildcard host or origin is permitted. A normal server-to-server request needs no Origin; add an explicit browser origin only if a tested browser client requires it. OAuth redirect allowlists and HTTP origin allowlists serve different purposes.
+
+An unexpected Host must return 421; a disallowed nonempty Origin must return 403. FastMCP also permits built-in loopback hosts and the bound server host, so `allowed_hosts` is additive. Verify public-origin behavior through Funnel, including forwarded scheme handling, without broadening trust to arbitrary proxies. [Transport](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/mixins/transport.py), [guard implementation](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/http.py#L234)
+
+Keep `base_url` at the public origin; do not append `/mcp` twice. Require an unauthenticated `/mcp` challenge that points to served metadata, `/.well-known/oauth-protected-resource/mcp` declaring exactly `https://<host>/mcp`, and authorization-server metadata exposing DCR, S256 PKCE, CIMD support, and token authentication method `none`. Verify Claude's published identity path and its fixed hosted callback. [Metadata construction](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/auth/auth.py#L1152), [CIMD metadata](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py#L2904), [Claude authentication](https://claude.com/docs/connectors/building/authentication)
+
+## Secrets, state, and diagnostics
+
+Keep secrets outside Git in `~/.config/onigiri-mcp/env` with mode 0600 and its directory mode 0700. Include GitHub client credentials, the numeric owner ID, public host, stable random signing key, explicit `ONIGIRI_HOME`, and explicit `FASTMCP_HOME`. A suitable dedicated auth home is `~/.local/share/onigiri-mcp/fastmcp`, expanded to an absolute path for the service. Use the same service user and paths after restart.
+
+Default OAuth state is encrypted under `FASTMCP_HOME/oauth-proxy/<key-derived fingerprint>/`. Constructing the provider creates this directory immediately. Set a disposable `FASTMCP_HOME` **before import** in probes. Default storage is encrypted automatically; passing a custom `client_storage` does not automatically wrap it in encryption. Changing the signing key changes the default storage namespace and requires reconnection. Document state backup/recovery separately from the Onigiri database. [Persistence source](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py#L631), [settings](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/settings.py#L34)
+
+Log time, tool name, item key where applicable, outcome category, and a server-generated correlation ID. Never log note/title bodies, full arguments/results, authorization headers, cookies, tokens, OAuth codes, or raw callback URLs. Disable Uvicorn access logging with `uvicorn_config={"access_log": False}` unless a verified redacting logger replaces it; OAuth callbacks contain credentials in query parameters. Keep debug logging off. Return concise allowlisted validation/conflict/claim/test-gate errors; sanitize unexpected failures and retain a correlation ID rather than a traceback in the client response.
+
+`get_access_token()` is the trusted request identity helper. `ctx.client_id` and `ctx.request_context.meta` are client-supplied data. `ctx.session_id` can be per-request under protocol 2026-07-28, so it must not stand in for an Onigiri claim session, a chat session ID, or an idempotency key. [Request helpers](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/dependencies.py#L588), [context](https://github.com/PrefectHQ/fastmcp/blob/v4.2.8/fastmcp_slim/fastmcp/server/context.py#L708)
+
+## Runtime acceptance evidence
+
+Record commands, resolved versions, observed results, and disposable-store isolation. Do not turn the earlier proposal's reported checks into new passing results.
+
+1. Import and construct the locked server; confirm exactly six schemas in write-enabled test mode, three in default read-only mode, truthful annotations, and direct rejection of each disabled write.
+2. Verify unauthenticated/invalid-token rejection; real owner success; another GitHub account unable to discover or invoke any tool; owner verification runs before any store read or write.
+3. Assert metadata, PKCE, callback restrictions, unknown Host/Origin rejection, and the real Claude CIMD sign-in through Funnel. Reject unapproved redirect URIs.
+4. Exercise all six tools on a restored test store, including malformed inputs, bounded results, stale revisions, claim refusal, done-gate refusal, and exact actor/event attribution. Validate no write on rejected calls.
+5. Prove restart with retained OAuth state, changed-key/revoked-token rejection, reconnect, service crash recovery, and Funnel off/on behavior. Check logs for secrets and captured content.
+6. Test a response lost after a committed write: an error must not claim that nothing was saved. Reconcile the store before retrying; do not promise exactly-once capture or an offline queue.
+7. Complete a web and mobile-text search/add/note workflow, then separately demonstrate the intended phone voice mode. Voice support remains an acceptance gate: official docs advertise connected tools, but a reported custom-connector regression exists. [Voice documentation](https://support.claude.com/en/articles/11101966-use-voice-mode), [reported issue](https://github.com/anthropics/claude-ai-mcp/issues/1368)
+8. Restore a backup successfully, confirm the real store path, review evidence, and only then enable real-store writes. Shutdown procedure: disable/reset Funnel and revoke the GitHub OAuth grant; test recovery before relying on it.
+
+## Host setup and remaining human steps
+
+Use a current Tailscale CLI: Funnel's minimum version and the version supporting today's CLI syntax are different constraints. Confirm MagicDNS, HTTPS, Funnel permission, and the final hostname. `tailscale funnel --bg 8767` publishes the MCP service and persists across Tailscale restart/reboot; it does not keep the Mac awake or start Python. Verify external access from cellular. [Funnel](https://tailscale.com/docs/features/tailscale-funnel), [CLI](https://tailscale.com/docs/reference/tailscale-cli/funnel)
+
+Install a launchd LaunchAgent with explicit executable, working directory, environment-file path, and rotated/redacted logs. It runs while its user is logged in; document logout and sleep limitations. Tanner must complete any account sign-in/consent that requires his browser, provide or create the GitHub OAuth App credentials securely, authorize Tailscale enrollment/Funnel if prompted, and connect the server in Claude. Never request secrets in chat. Test the real phone/voice experience with Tanner before claiming it works.
+
+FastMCP plus Funnel is the recommended first implementation because it supplies the GitHub OAuth proxy and a public HTTPS route while retaining the local SQLite store. The official SDK plus a separate authorization service is viable but adds identity-service integration and operations. Cloudflare Tunnel is a transport alternative for an owned domain; it does not solve Mac sleep or offline writes. An always-on queued inbox would be a separate design with new storage and retry semantics, outside this contract.

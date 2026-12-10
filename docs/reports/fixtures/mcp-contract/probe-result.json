@@ -1,0 +1,90 @@
+{
+  "checks": [
+    {
+      "name": "pinned_versions",
+      "status": "passed"
+    },
+    {
+      "name": "github_provider_and_disposable_home",
+      "status": "passed",
+      "storage": "disposable FASTMCP_HOME/oauth-proxy/<fingerprint>"
+    },
+    {
+      "bad_host": 421,
+      "bad_origin": 403,
+      "cimd": true,
+      "name": "http_auth_metadata_and_guards",
+      "pkce": [
+        "S256"
+      ],
+      "resource": "https://probe.invalid/mcp",
+      "same_origin_reaches_auth": 401,
+      "status": "passed",
+      "token_auth_methods": [
+        "none",
+        "private_key_jwt"
+      ],
+      "unauthenticated": 401
+    },
+    {
+      "mocked_paths": [
+        "/user",
+        "/user/repos"
+      ],
+      "name": "github_numeric_subject_and_scopes",
+      "scopes": [
+        "read:user"
+      ],
+      "status": "passed",
+      "subject_type": "str"
+    },
+    {
+      "name": "github_missing_scope_rejection",
+      "status": "passed"
+    },
+    {
+      "auth_context": "SDK auth_context_var with AuthenticatedUser; in-process dispatch",
+      "name": "six_tool_registration_and_owner_guards",
+      "owner_calls": 6,
+      "status": "passed",
+      "tools": [
+        "add_task",
+        "capture_note",
+        "get_item",
+        "list_tasks",
+        "search_items",
+        "set_status"
+      ],
+      "unauthorized_calls_denied": 12,
+      "unauthorized_discovery_count": 0
+    },
+    {
+      "disabled_calls_denied": 3,
+      "name": "read_only_disable_and_direct_call_denial",
+      "status": "passed",
+      "visible": [
+        "get_item",
+        "list_tasks",
+        "search_items"
+      ]
+    },
+    {
+      "name": "no_external_http",
+      "status": "passed",
+      "transport": "ASGITransport and MockTransport only; default async HTTP transport blocked"
+    }
+  ],
+  "disposable_home_removed": true,
+  "limitations": [
+    "No real GitHub OAuth, Claude, Funnel, restart persistence, or Onigiri data operations tested.",
+    "Owner enforcement uses real framework auth contexts and dispatch, not end-to-end HTTP bearer exchange."
+  ],
+  "probe": "onigiri-mcp-framework-contract",
+  "scope": "offline framework compatibility; no Onigiri import or real OAuth",
+  "status": "passed",
+  "versions": {
+    "fastmcp": "4.2.8",
+    "httpx2": "2.18.1",
+    "mcp": "2.3.0"
+  }
+}
