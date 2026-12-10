@@ -1,4 +1,5 @@
 """Real proxy OAuth/JWT/HTTP flow with only GitHub's network boundary mocked."""
+import asyncio
 import base64
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -6,10 +7,15 @@ import hashlib
 import html
 import json
 import re
+import socket
+import subprocess
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
 
 from conftest import ORIGIN, READ_ARGS, TASK, client_for, value
 from onigiri_mcp.auth import CLAUDE_CALLBACK, create_provider
@@ -19,6 +25,43 @@ from test_runtime import env_file, provider, restore_runtime_process_state  # no
 pytestmark = pytest.mark.anyio
 VERIFIER = "offline-client-pkce-verifier-" + "a" * 32
 UPSTREAM_ACCESS = "OFFLINE-GITHUB-ACCESS-SENTINEL"
+NETWORK_REQUEST = httpx2.AsyncHTTPTransport.handle_async_request
+
+# Executed by a fresh interpreter; configuration must precede FastMCP imports.
+# The bearer stays in the parent and is sent only in the HTTP Authorization header.
+PROCESS_SERVER = """
+from pathlib import Path
+import socket
+import sys
+from onigiri_mcp.settings import load_settings, prepare_runtime
+settings = load_settings(Path(sys.argv[1]))
+prepare_runtime(settings)
+from onigiri_mcp.cli import build_server, configure_logging
+configure_logging(None)
+import httpx2
+import uvicorn
+
+async def github_http(_transport, request):
+    if request.url.host != 'api.github.com':
+        raise AssertionError('Unexpected outbound request')
+    if request.headers.get('authorization') != 'Bearer OFFLINE-GITHUB-ACCESS-SENTINEL':
+        return httpx2.Response(401)
+    if request.url.path == '/user':
+        return httpx2.Response(200, json={'id': int(settings.owner_id), 'login': 'offline-owner'})
+    if request.url.path == '/user/repos':
+        return httpx2.Response(200, json=[], headers={'x-oauth-scopes': 'read:user'})
+    raise AssertionError('Unexpected GitHub request')
+
+httpx2.AsyncHTTPTransport.handle_async_request = github_http
+app = build_server(settings, allow_writes=False).http_app(
+    path='/mcp', host_origin_protection=True, allowed_hosts=[settings.public_host],
+    allowed_origins=[], json_response=True,
+)
+listener = socket.socket(fileno=int(sys.argv[2]))
+uvicorn.Server(uvicorn.Config(
+    app, host='127.0.0.1', port=0, log_config=None, access_log=False, log_level='critical',
+)).run(sockets=[listener])
+"""
 
 
 def b64url(data: bytes) -> str:
@@ -171,6 +214,68 @@ async def test_same_issued_grant_survives_provider_reconstruction(issued_grant, 
     replacement = create_provider(settings)
     assert replacement is not original
     await assert_accepted(make_app(store, settings, replacement), token)
+
+
+async def test_same_issued_grant_survives_fresh_process_restarts(issued_grant, env_file, tmp_path):
+    settings, _auth, token, _upstream = issued_grant
+    config_path, _values = env_file
+    script = tmp_path / "oauth_test_server.py"
+    script.write_text(PROCESS_SERVER)
+
+    class LoopbackTransport(httpx2.AsyncHTTPTransport):
+        async def handle_async_request(self, request):
+            assert request.url.host == "127.0.0.1"
+            return await NETWORK_REQUEST(self, request)
+
+    def client_factory(**kwargs):
+        kwargs["headers"] = httpx2.Headers(kwargs.get("headers"))
+        kwargs["headers"]["Host"] = settings.public_host
+        kwargs["transport"] = LoopbackTransport()
+        kwargs["trust_env"] = False
+        return httpx2.AsyncClient(**kwargs)
+
+    pids = []
+    for _ in range(2):
+        # Reserve the ephemeral socket and pass its descriptor to avoid a port race.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            process = subprocess.Popen(
+                [sys.executable, str(script), str(config_path), str(listener.fileno())],
+                pass_fds=(listener.fileno(),), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+        pids.append(process.pid)
+        try:
+            async with client_factory(timeout=0.2) as probe:
+                for _ in range(150):
+                    assert process.poll() is None, "Fixture server exited before startup"
+                    try:
+                        response = await probe.get(url + "/.well-known/oauth-authorization-server")
+                        if response.status_code == 200:
+                            break
+                    except httpx2.TransportError:
+                        pass
+                    await asyncio.sleep(0.05)
+                else:
+                    pytest.fail("Fixture server did not become ready")
+            transport = StreamableHttpTransport(
+                url + "/mcp", auth=token, httpx_client_factory=client_factory,
+            )
+            async with Client(transport, timeout=15) as client:
+                assert {tool.name for tool in await client.list_tools()} == set(READ_ARGS)
+                assert (await value(client, "get_item", key=TASK))["item"]["key"] == TASK
+        finally:
+            process.terminate()
+            try:
+                stdout, stderr = await asyncio.to_thread(process.communicate, timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = await asyncio.to_thread(process.communicate, timeout=5)
+            assert process.poll() is not None
+            assert not stdout and not stderr, "Fixture server emitted unexpected output"
+    assert len(set(pids)) == 2
 
 
 async def test_changed_signing_key_rejects_prior_issued_token(issued_grant, store):
