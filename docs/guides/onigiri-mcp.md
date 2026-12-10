@@ -67,6 +67,30 @@ restore="$(mktemp -d "$service/restore.XXXXXXXX")" &&
 
 Review the restore’s reported schema and row counts. Set the service env to the restored directory only for a deliberate recovery or acceptance test, with writes disabled. Keep the authoritative file and its sidecars in place while proving the isolated restore.
 
+## OAuth state backup and recovery
+
+The daily SQLite snapshots do not contain OAuth registrations, grants or signing material. Before an upgrade or credential change, stop the MCP LaunchAgent and make a separate matched copy of its protected env file and `FASTMCP_HOME`. Stop the job with `launchctl bootout gui/501/com.onigiri.mcp` when it is loaded; confirm the listener has stopped before copying state.
+
+```sh
+(
+  set -e
+  service="$HOME/.local/share/onigiri-mcp"
+  umask 077
+  install -d -m 700 "$service/auth-backups"
+  auth_snapshot="$(mktemp -d "$service/auth-backups/auth.XXXXXXXX")"
+  install -m 600 "$HOME/.config/onigiri-mcp/env" "$auth_snapshot/env"
+  ditto "$service/fastmcp" "$auth_snapshot/fastmcp"
+  install -m 600 "$service/release.json" "$auth_snapshot/release.json"
+  printf '%s\n' "Completed paired OAuth snapshot: $auth_snapshot"
+)
+```
+
+If any copy fails, the block stops and the new directory is incomplete; do not use it for recovery. Only the final completion message indicates that every copy succeeded. These snapshots contain credentials. Keep the directory private and outside Git; the database job does not prune these separate snapshots. Keep the original pair until the replacement has passed a real connection check.
+
+To recover, leave the service stopped, preserve its current env and auth directory under new private names, then restore the env and auth directory from the **same** snapshot. Restore the auth directory to the absolute `FASTMCP_HOME` recorded in that env. Before starting, confirm `ONIGIRI_HOME` selects the intended current database, check the hostname and owner ID, and run `oni-mcp --env-file … --check-config`. Start with writes disabled and test the existing Claude connection. This restores authentication state only; it does not require rolling back the database.
+
+A mismatched signing key and auth directory cannot recover the previous grants. If a matching pair is unavailable, deliberately configure fresh auth state and signing material and reconnect Claude. Restoring a local snapshot cannot make an upstream GitHub grant valid after GitHub has revoked it. Use a fresh sign-in in that case. Paired-file preservation has been specified here; recovery of a real issued grant remains an account acceptance check.
+
 ## Publish, verify and cut off access
 
 First confirm the local `401`, review `tailscale funnel status --json` and `tailscale serve status --json`, and resolve any existing public HTTPS route conflict. Publish only the MCP listener.
