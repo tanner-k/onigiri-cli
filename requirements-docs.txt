@@ -1,0 +1,2 @@
+# Documentation tooling only; application dependencies stay in pyproject.toml.
+mkdocs==1.6.1
