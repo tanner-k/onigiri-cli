@@ -164,6 +164,27 @@ async def test_validation_errors_do_not_reflect_arguments(client, caplog, capsys
     assert OWNER_BEARER not in diagnostics
 
 
+async def test_successful_write_logs_omit_titles_bodies_and_note_slug(client, caplog, capsys):
+    caplog.set_level("INFO", logger="onigiri_mcp.server")
+    title = "PRIVATE-CAPTURE-TITLE-SENTINEL"
+    body = "PRIVATE-CAPTURE-BODY-SENTINEL"
+    note = await value(client, "capture_note", title=title, body=body)
+    task = await value(client, "add_task", parent_key=STORY, title=title, body=body)
+    await value(client, "set_status", key=task["key"], status="working", expected_revision=task["revision"])
+
+    output = capsys.readouterr()
+    diagnostics = caplog.text + output.out + output.err
+    assert note["title"] == title
+    assert title not in diagnostics
+    assert body not in diagnostics
+    assert note["slug"] not in diagnostics
+    for name in ("capture_note", "add_task", "set_status"):
+        entry, = [message for message in caplog.messages if f"tool={name} " in message]
+        assert "outcome=ok " in entry and "correlation_id=" in entry
+        if name != "capture_note":
+            assert task["key"] in entry
+
+
 async def test_maximum_valid_inputs_and_bounded_counts(client, sql):
     for n in range(55):
         items.create_item(sql, kind="task", parent_key=STORY, title=f"Bounded fixture {n}")

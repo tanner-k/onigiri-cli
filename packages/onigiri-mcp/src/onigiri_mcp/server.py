@@ -48,8 +48,8 @@ class SafeToolResponses(Middleware):
 
         if failure is None:
             code = "ok"
-            if name in WRITE_TOOLS and result.structured_content:
-                committed_id = result.structured_content.get("key") or result.structured_content.get("slug")
+            if name in {"add_task", "set_status"} and result.structured_content:
+                committed_id = result.structured_content.get("key")
         else:
             code = failure.code
             exception_type = failure.exception_type

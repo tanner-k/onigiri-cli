@@ -120,7 +120,7 @@ Core mutation functions commit their own successful transactions. `update_item` 
 
 Write outputs are deliberately small and based on validated inputs/core identifiers. Do not introduce post-commit fallible enrichment, full-body serialization or a result-size check that can make a successful write look refused. If transport delivery fails after commit, the outcome is unknown to the client; document reconciliation, not guaranteed loss.
 
-Operational logs: tool name, time, duration, result code and committed item key/note slug when available. Omit search text, titles/bodies, arguments, auth headers, token material and raw exception messages. Unexpected errors may record exception type and a local correlation id without payloads.
+Operational logs record the tool name, time, duration, result code and correlation ID. Successful task writes may include the task key. Omit title-derived note slugs, search text, titles, bodies, arguments, auth headers, token material and raw exception messages. Unexpected errors may record the exception type.
 
 ## Small package boundary
 
