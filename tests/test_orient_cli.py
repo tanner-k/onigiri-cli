@@ -132,6 +132,30 @@ def test_a_first_prompt_without_matches_is_logged_but_prints_nothing(
     assert (entry.trigger, entry.returned, entry.chars) == ("first-prompt", [], 0)
 
 
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_compaction_context_survives_a_telemetry_failure(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    assert _prompt(monkeypatch, repo, "session hooks", "--host", host) == 0
+    capsys.readouterr()
+
+    def fail_log(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(orient, "log_uses", fail_log)
+    assert _hook(monkeypatch, "--host", host, session_id="s-1", cwd=str(repo),
+                 hook_event_name="SessionStart", source="compact") == 0
+    output = capsys.readouterr()
+    envelope = json.loads(output.out)["hookSpecificOutput"]
+    assert envelope["hookEventName"] == "SessionStart"
+    assert "Previous retrieval topic; current records" in envelope["additionalContext"]
+    assert "Matches in APP" in envelope["additionalContext"]
+    assert len(envelope["additionalContext"]) <= 6000
+    assert "hook use not logged" in output.err
+    assert _prompt(monkeypatch, repo, "session hooks", "--host", host) == 0
+    assert "Matches in APP" in capsys.readouterr().out
+
+
 def test_a_locked_store_still_prints_the_context_and_skips_the_log(
     repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

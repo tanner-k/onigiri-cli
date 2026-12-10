@@ -5,12 +5,29 @@ local command hooks. No daemon or running desktop app is needed. These hooks
 apply to local desktop/CLI sessions, including worktrees; local settings and the
 SQLite store do not transfer to cloud sessions.
 
-`SessionStart` on `startup`, `clear`, or `compact` supplies an overview of at most
-2,000 characters. Resume and fork inherit context. `UserPromptSubmit` uses JSON
-stdin to recall the first prompt's topic once per session, with at most eight
-matches and 6,000 characters; later prompts are quiet. Prompt text is never
-interpolated into a shell command. Both hosts receive JSON through
-`hookSpecificOutput.additionalContext`, with the matching `hookEventName`.
+`SessionStart` on `startup` or `clear` supplies an overview of at most 2,000
+characters. Resume and fork inherit context. `UserPromptSubmit` uses JSON stdin
+to recall the first eligible prompt's topic, with at most eight matches and
+6,000 characters; later prompts are quiet.
+
+When `SessionStart` has source `compact`, Onigiri rebuilds that overview and
+retrieves current records using the last successful automatic lookup's bounded query.
+The recovered section is labeled **Previous retrieval topic; current records**:
+it is context to inspect, not a new instruction or a claim about the current
+task. The combined overview and matches fit 6,000 characters. Results come from
+the current store; no old rendered packet is replayed. Current/nonlive memory
+filtering remains the same as `oni recall`, including its limits: source excerpt
+matching does not establish semantic truth.
+
+Compaction also allows one new eligible prompt lookup. `clear` allows a fresh
+lookup while forgetting the previous query. Blank and slash-command prompts do
+not consume that lookup. Repeated compactions before another prompt retain the
+previous query. A lookup with no matches (for example, `continue`) consumes the
+new lookup but preserves the previous useful query; a lookup with matches replaces
+it. Later prompts neither search nor update the saved query.
+
+Prompt text is never interpolated into a shell command. Both hosts receive JSON
+through `hookSpecificOutput.additionalContext`, with the matching `hookEventName`.
 
 Automatic selection uses existing tracked repository identities in SQLite,
 including shared worktree identity, for at most three active projects. Advisory
@@ -24,8 +41,50 @@ root. A registration pointing only to a subdirectory needs explicit
 
 Missing executables, unavailable or locked stores, and malformed input fail
 quietly. Hooks have a two-second host timeout and store access uses a short
-lock timeout. Hook logging is best effort: `trigger` records `session-start` or
-`first-prompt` separately from actor attribution.
+lock timeout. If private session state cannot be read or locked, compaction
+falls back to the overview; manual recall remains available. Hook logging is
+best effort: `trigger` records `session-start` (including compaction) or
+`first-prompt` separately from actor attribution. Recovery logs the prior query
+when available. Hooks read project state, but best-effort usage logging writes
+telemetry and may initialize its existing telemetry column; they are not a
+strictly read-only process.
+
+## Private recovery state
+
+Session markers retain only the at-most-16 search terms from the first 2,000
+characters used for the last lookup with matches, a claimed flag and a hash of the store,
+resolved checkout and selected project identities. They do not contain a full
+raw prompt, transcript, decision body or result packet. Query terms may still be
+sensitive; the files are mode 0600 in owned mode-0700 folders under the system
+temporary directory (`onigiri-orient-<uid>/<host>`), and are not encrypted.
+Hosts and sessions have separate hashed names; another checkout cannot recover
+the saved topic. Subdirectories of the same checkout share its scope.
+
+State reads are capped at 16 KiB. Claims and resets use a bounded local file
+lock on the same inode, so clearing a claim cannot unlink a newer one. An eligible
+lookup holds that lock through saving its query, so a later clear cannot be
+overwritten by that lookup. Invalid
+or interrupted state loses only the cached query; compaction/reset can rearm
+it. Symlinks and nonprivate state files are refused. Clear/reset removes the
+cached query, and the marker directory can be removed when no affected sessions
+are running. There is no promised automatic retention period; the OS may clear
+its temporary directory independently.
+
+## Compaction delivery depends on the host
+
+The integration reuses the existing compact `SessionStart` event. No additional
+`PreCompact` or `PostCompact` handler is required, and the hook never asks an
+agent to approve a decision or mark work done automatically.
+
+Current [Codex documentation](https://learn.chatgpt.com/docs/hooks#sessionstart)
+and [Claude Code documentation](https://code.claude.com/docs/en/hooks#sessionstart)
+describe compact startup events. The installed clients inspected for this
+change were Codex CLI **0.134.0** and Claude Code **2.1.311**. In pinned Codex
+0.134.0 source, mid-turn compaction queues a startup hook, while dispatch appears
+to occur at the beginning of the next turn. Immediate mid-turn recovery is
+therefore not guaranteed for that version. Onigiri refreshes when the host
+delivers the event; adapter tests alone do not establish host timing. See the
+[pinned turn loop](https://github.com/openai/codex/blob/rust-v0.134.0/codex-rs/core/src/session/turn.rs).
 
 ## Install on this machine
 
@@ -77,7 +136,11 @@ printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"oni-smoke-1",
   '/Users/you/.local/bin/oni' orient --hook --host codex
 ```
 
-Repeat the second command: it should emit nothing. Use `--host claude` with a
+Repeat the second command: it should emit nothing. Then deliver `SessionStart`
+with the same session ID and `source` set to `compact`: it should show current
+overview and matching records for the previous topic, if any. The next eligible
+prompt should emit its lookup once; the following prompt should be quiet. A
+`clear` startup event must not recover the old topic. Use `--host claude` with a
 fresh session ID to check Claude output. Matching data should appear as JSON
 `hookSpecificOutput.additionalContext`; an untracked repo or no topic matches
 may correctly produce nothing.
