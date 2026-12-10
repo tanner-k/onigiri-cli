@@ -1,6 +1,6 @@
 # Remote Onigiri MCP server
 
-Status: proposed contract for Tanner's review (ONI-193). Prepared under ONI-188 on 2026-12-10. The implementation target is the clean `onigiri-cli` repository, base `6a9c27c0188745b6bc9421f2137ba925cbfecf8c`; the archived `onigiri` repository is historical reference material.
+Status: approved by Tanner on 2026-12-10 (ONI-193), prepared under ONI-188. Approval covers this implementation contract; deployment acceptance is recorded separately below. The implementation target is the clean `onigiri-cli` repository, base `6a9c27c0188745b6bc9421f2137ba925cbfecf8c`; the archived `onigiri` repository is historical reference material.
 
 ## Outcome
 
@@ -69,15 +69,15 @@ Use `~/.config/onigiri-mcp/env` (0600) under a 0700 directory. Required values:
 
 | Name | Purpose |
 |---|---|
-| `ONIGIRI_MCP_HOST` | Public HTTPS hostname, no scheme/path |
-| `ONIGIRI_MCP_GITHUB_ID` | Numeric owner ID, serialized as a string |
-| `GITHUB_CLIENT_ID` | GitHub OAuth application client ID |
-| `GITHUB_CLIENT_SECRET` | Application secret |
-| `ONIGIRI_MCP_JWT_KEY` | Stable, random signing material |
+| `ONIGIRI_MCP_PUBLIC_HOST` | Lowercase public HTTPS hostname, no scheme/port/path |
+| `ONIGIRI_MCP_OWNER_ID` | Numeric owner ID, serialized as a string |
+| `ONIGIRI_MCP_GITHUB_CLIENT_ID` | GitHub OAuth application client ID |
+| `ONIGIRI_MCP_GITHUB_CLIENT_SECRET` | Application secret |
+| `ONIGIRI_MCP_JWT_SIGNING_KEY` | Stable random 32-byte key encoded as 64 hexadecimal characters |
 | `ONIGIRI_HOME` | Explicit store directory; test copy before live cutover |
 | `FASTMCP_HOME` | Explicit persistent auth-state directory |
 
-The launcher loads this file before importing FastMCP. Use a dedicated auth home at `~/.local/share/onigiri-mcp/fastmcp`, protected for the service user. Default provider storage encrypts OAuth state and is keyed by the signing material. Preserve both key and storage path across restarts. Never commit, print, or collect the secrets in chat.
+The launcher requires `--env-file` and loads literal `KEY=value` entries before importing FastMCP; shell syntax, quotes, duplicates, and unknown keys are rejected. Both home paths must be absolute. Use a dedicated auth home at `~/.local/share/onigiri-mcp/fastmcp`, protected for the service user. Default provider storage encrypts OAuth state and is keyed by the signing material. Preserve both key and storage path across restarts. Dynamic client registrations expire after seven inactive days; successful token exchanges refresh retention. This is not a request-rate or disk-usage quota. Never commit, print, or collect the secrets in chat.
 
 Use a LaunchAgent with explicit executable and working directory, `RunAtLoad`/`KeepAlive`, and sanitized bounded logs. It runs only while Tanner is logged in. Record sleep/power settings and observed limitations. A private launcher/service is independent of whether the Onigiri native window is open.
 
