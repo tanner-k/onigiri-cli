@@ -39,6 +39,10 @@ Automated issued-token checks cover actual proxy issuance and HTTP validation, t
 
 Actual GitHub grant revocation and reconnect have not occurred. Automatic approval review rejected the final revoke action for lack of specific authorization; the user has been asked, and the grant remains intact. Phone/cellular text and voice, exact grant refresh/expiry behavior, host reboot/logout and physical-network recovery, final human review and live-store cutover remain pending. The successful acceptance-copy checks do not establish those results.
 
+## Ambiguous-write recovery
+
+A separate installed-runtime local ASGI probe passed three cases: offline before dispatch created zero notes; a real 250 ms MCP client deadline after the server had completed the write produced a timeout; and discarding the completed response produced a transport error. In both post-commit cases, a fresh MCP connection and independent installed-CLI readback found exactly one note. Each case sent one create request and made zero create retries. This supports searching before retrying an uncertain write. The probe used a static fixture identity and private disposable stores; it does not claim real GitHub, Claude, phone or physical-network response-loss testing. Reproducible script and results: `/private/tmp/mcp-ambiguous-write-gr0oy6jk/probe.py` and `run-du45mz5u/result.json` in that directory.
+
 ## Verified public transport
 
 At 20:46:58–20:47:04 UTC on 2026-12-10, a GET-only probe tested the public Funnel addresses directly. The Mac’s resolver returns tailnet address `100.67.117.102`; public Google DNS-over-HTTPS returned IPv4 addresses `208.111.34.11` and `208.111.35.209`. Connecting to each public address with the correct TLS SNI and Host avoided using that private resolver result. Both connections verified TLS 1.3 and a Let’s Encrypt certificate for the exact hostname, valid through 2027-03-10.
