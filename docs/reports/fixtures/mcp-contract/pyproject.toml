@@ -1,0 +1,11 @@
+[project]
+name = "onigiri-mcp-contract-probe"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastmcp==4.2.8",
+  "onigiri-cli",
+]
+
+[tool.uv.sources]
+onigiri-cli = { path = "../../../..", editable = true }

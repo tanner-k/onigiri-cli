@@ -1,0 +1,264 @@
+{
+  "scope": "Direct core APIs only; no MCP transport, auth, wrapper or live-store tests",
+  "status": "passed",
+  "checks": [
+    {
+      "name": "six_api_mappings",
+      "status": "passed",
+      "details": {
+        "mappings": [
+          "search_items",
+          "list_tasks",
+          "get_item",
+          "add_task",
+          "capture_note",
+          "set_status"
+        ],
+        "task_initial_revision": 1,
+        "task_updated_revision": 2,
+        "task_event_fields": [
+          "created",
+          "status",
+          "revision"
+        ],
+        "note_kind": "inbox"
+      }
+    },
+    {
+      "name": "missing_revision_refused",
+      "status": "passed",
+      "details": {
+        "exception": "RevisionConflict",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "bool_revision_refused",
+      "status": "passed",
+      "details": {
+        "exception": "RevisionConflict",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "stale_revision_refused",
+      "status": "passed",
+      "details": {
+        "exception": "RevisionConflict",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "invalid_status_refused",
+      "status": "passed",
+      "details": {
+        "exception": "IntegrityError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "wrong_parent_refused",
+      "status": "passed",
+      "details": {
+        "exception": "IntegrityError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "missing_item_refused",
+      "status": "passed",
+      "details": {
+        "exception": "KeyError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "done_without_evidence_refused",
+      "status": "passed",
+      "details": {
+        "exception": "DoneGateError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "green_label_is_not_completion_evidence",
+      "status": "passed",
+      "details": {
+        "exception": "DoneGateError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "matching_not_applicable_evidence_allows_done",
+      "status": "passed",
+      "details": null
+    },
+    {
+      "name": "already_done_noop_preserves_revision_and_events",
+      "status": "passed",
+      "details": null
+    },
+    {
+      "name": "active_claim_refuses_status_and_noop_without_credentials",
+      "status": "passed",
+      "details": {
+        "status_refused": true,
+        "noop_refused": true,
+        "item_and_events_hide_token": true
+      }
+    },
+    {
+      "name": "expired_claim_still_refuses_status",
+      "status": "passed",
+      "details": {
+        "exception": "ClaimError",
+        "item_note_events_unchanged": true
+      }
+    },
+    {
+      "name": "core_accepts_non_task_status_change",
+      "status": "passed",
+      "details": null
+    },
+    {
+      "name": "positive_limits_and_safe_punctuation",
+      "status": "passed",
+      "details": {
+        "positive_list_and_search_limit": 3,
+        "punctuation_returns_empty": true
+      }
+    },
+    {
+      "name": "core_accepts_blank_title_and_invalid_date",
+      "status": "passed",
+      "details": null
+    },
+    {
+      "name": "create_event_failure_rolls_back_on_caller_cleanup",
+      "status": "passed",
+      "details": {
+        "item_and_note_rollback_verified": true
+      }
+    },
+    {
+      "name": "fixed_actor_on_all_successful_fixture_mutations",
+      "status": "passed",
+      "details": null
+    },
+    {
+      "name": "read_only_connection_refuses_write",
+      "status": "passed",
+      "details": "OperationalError"
+    }
+  ],
+  "expected_core_gaps": [
+    {
+      "name": "done_noop_does_not_reverify",
+      "observed": true,
+      "adapter_action": "Report stored status, not newly verified completion"
+    },
+    {
+      "name": "status_not_task_only",
+      "observed": true,
+      "adapter_action": "Reject non-task set_status inputs before core mutation"
+    },
+    {
+      "name": "limits_and_filter_status_need_schema_validation",
+      "observed": {
+        "negative_list_count": 58,
+        "negative_search_count": 54,
+        "bool_limit_accepted": true,
+        "unknown_filter_status_returns_empty": true
+      },
+      "adapter_action": "Strict positive integer bounds and enum validation; no min(limit, cap) alone"
+    },
+    {
+      "name": "title_date_and_text_bounds_not_validated",
+      "observed": true,
+      "adapter_action": "Strict blank/title/date/body/search validation at tool boundary"
+    },
+    {
+      "name": "create_failure_needs_caller_cleanup",
+      "observed": true,
+      "adapter_action": "Rollback and close failed request connection before returning MCP error"
+    }
+  ],
+  "python": "3.12.13 (main, Mar 10 2026, 18:18:07) [Clang 21.1.4 ]",
+  "python_executable": "/private/tmp/onigiri-mcp-contract-probe/.venv/bin/python",
+  "sqlite": "3.50.4",
+  "distribution": {
+    "name": "onigiri-cli",
+    "version": "0.1.0"
+  },
+  "checkout": "/Users/tannerkunz/.codex/worktrees/mcp-contract/onigiri-cli",
+  "commit": "6a9c27c0188745b6bc9421f2137ba925cbfecf8c",
+  "api": {
+    "search_items": {
+      "function": "onigiri.search.search_text",
+      "signature": "(conn: 'sqlite3.Connection', text: 'str', *, want_items: 'bool' = True, want_notes: 'bool' = True, limit: 'int' = 20, project: 'ProjectScope' = None, closed_before: 'str | None' = None, kinds: 'Sequence[str] | None' = None, live_memory_only: 'bool' = False) -> 'list[SearchHit]'",
+      "source_file": "src/onigiri/search.py",
+      "source_line": 190,
+      "source_sha256": "d6106604e54510526a5a1b1038f1dccce57c72de141bec4cb57b26ab5e35d462"
+    },
+    "list_tasks": {
+      "function": "onigiri.query.list_items",
+      "signature": "(conn: 'sqlite3.Connection', *, status: 'str | None' = None, kind: 'str | None' = None, test_status: 'str | None' = None, under: 'str | None' = None, project: 'ProjectScope' = None, closed_before: 'str | None' = None, due_before: 'str | None' = None, done_on: 'str | None' = None, label: 'str | None' = None, limit: 'int' = 200) -> 'list[Item]'",
+      "source_file": "src/onigiri/query.py",
+      "source_line": 62,
+      "source_sha256": "ebf86e0affed73d1fa469ca2deb6ce6de48e44a5005e140108bc53cff6c9e65c"
+    },
+    "get_item": {
+      "function": "onigiri.items.require_item",
+      "signature": "(conn: 'sqlite3.Connection', key: 'str') -> 'Item'",
+      "source_file": "src/onigiri/items.py",
+      "source_line": 403,
+      "source_sha256": "fedb43845ae4d76fc35523971f6225e44fe2db1ae6d0f0f97d28e715d32510d0"
+    },
+    "add_task": {
+      "function": "onigiri.items.create_item",
+      "signature": "(conn: 'sqlite3.Connection', *, kind: 'str', title: 'str', parent_key: 'str | None' = None, project_slug: 'str | None' = None, body: 'str' = '', type: 'str | None' = None, test_target: 'str | None' = None, due: 'str | None' = None, priority: 'int' = 0, actor: 'str' = 'human', at: 'str | None' = None) -> 'Item'",
+      "source_file": "src/onigiri/items.py",
+      "source_line": 424,
+      "source_sha256": "aa2f78ceab0bc5a549fea1533ddb9470f2bd66125528a7f0e44cffa133526f58"
+    },
+    "capture_note": {
+      "function": "onigiri.docs.create_note",
+      "signature": "(conn: 'sqlite3.Connection', *, title: 'str', body: 'str' = '', kind: 'str | None' = None, actor: 'str' = 'human', at: 'str | None' = None) -> 'Note'",
+      "source_file": "src/onigiri/docs.py",
+      "source_line": 70,
+      "source_sha256": "19537458efa0ddb56e21f66b3315365eba79cca4247559254a3bab220dada90f"
+    },
+    "set_status": {
+      "function": "onigiri.items.update_item",
+      "signature": "(conn: 'sqlite3.Connection', key: 'str', *, title: 'str | None' = None, body: 'str | None' = None, status: 'str | None' = None, type: 'str | None' = None, priority: 'int | None' = None, position: 'float | None' = None, test_target: 'str | None' = None, test_status: 'str | None' = None, repo_id: 'int | None' = None, due: 'str | None' = None, clear_due: 'bool' = False, force: 'bool' = False, reason: 'str | None' = None, actor: 'str' = 'human', expected_revision: 'int | None' = None, session: 'str | None' = None, claim_token: 'str | None' = None, override_claim: 'bool' = False, at: 'str | None' = None) -> 'Item'",
+      "source_file": "src/onigiri/items.py",
+      "source_line": 663,
+      "source_sha256": "9715d2782267ebad9140cc352d4934d27d228bff34af3793181c3a08d8d92068"
+    }
+  },
+  "files": {
+    "src/onigiri/items.py": "ed22a7b6ce871ea9187f890436f613ee6c4fd3889c01174e50cbe6816c166aad",
+    "src/onigiri/query.py": "adc4d2e4d8236e9fa0404b39d4720df06c7dbe260336bc48522fb9380796c941",
+    "src/onigiri/search.py": "3833a715356f5db9dd7035c2a6ac199c56e660fb45ffa432ccaeb66df1879ab6",
+    "src/onigiri/docs.py": "ac84d2f2c190048ada9cb2622a84e84312c6699a256c09d5a0d45ff6be07499f",
+    "src/onigiri/models.py": "f77c41a7bcd1aa3c59d3e21260ecec88a679a51d882eb26686e11b99c7038236",
+    "src/onigiri/db.py": "3780adf07a03fcf95477891444efe0a60e1f9516ba1f73504065536f4c17b448",
+    "src/onigiri/schema.sql": "d9d81d6465b165df70faf3df76d9a07bc0e83761f0f7aedc3db506ec4e8e2d2a",
+    "src/onigiri/keys.py": "f56961f813df68f40dc10f09412facdef82b180968d7cca994f82f6830178df5"
+  },
+  "not_tested": [
+    "MCP schemas/registration/protocol",
+    "GitHub OAuth or Funnel",
+    "live store",
+    "real simultaneous create race",
+    "local/CI executable test provenance",
+    "transport response-loss recovery"
+  ],
+  "core_schema_version": 4,
+  "fixture_pragmas": {
+    "foreign_keys": 1,
+    "journal_mode": "wal",
+    "busy_timeout": 5000
+  },
+  "fixture_removed": true
+}
