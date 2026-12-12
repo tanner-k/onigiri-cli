@@ -1,6 +1,6 @@
 # Onigiri MCP on Tanner’s Mac mini
 
-The Mac serves MCP on `127.0.0.1:8767/mcp`. The public connector URL, once Funnel is enabled, is `https://tanners-mac-mini.tail1ff778.ts.net/mcp`. Onigiri’s authoritative SQLite store is `/Users/tannerkunz/.local/share/onigiri/onigiri.db`. Use the isolated acceptance copy for the first service and connector checks.
+The Mac serves MCP on `127.0.0.1:8767/mcp`. The public connector URL, once Funnel is enabled, is `https://your-mac.your-tailnet.ts.net/mcp`. Onigiri’s authoritative SQLite store is `/Users/tannerkunz/.local/share/onigiri/onigiri.db`. Use the isolated acceptance copy for the first service and connector checks.
 
 ## Install and configure
 
@@ -18,7 +18,7 @@ install -m 700 packages/onigiri-mcp/scripts/run-service.sh "$service/bin/run-ser
 git rev-parse HEAD
 ```
 
-Use the seven literal settings in the [runtime README](../../packages/onigiri-mcp/README.md). Keep the env file at `/Users/tannerkunz/.config/onigiri-mcp/env` with mode `0600` in its `0700` directory. Set `ONIGIRI_MCP_PUBLIC_HOST` to `tanners-mac-mini.tail1ff778.ts.net`. Set `ONIGIRI_HOME` to the absolute path of the restored copy under `$service/acceptance` and `FASTMCP_HOME` to `/Users/tannerkunz/.local/share/onigiri-mcp/fastmcp`. Configure the GitHub OAuth App callback as `https://tanners-mac-mini.tail1ff778.ts.net/auth/callback`. Enter credentials in a protected local editor. Preserve the private `FASTMCP_HOME` and the stable signing key together across upgrades and restarts. Changing the key requires reconnecting Claude.
+Use the seven literal settings in the [runtime README](../../packages/onigiri-mcp/README.md). Keep the env file at `/Users/tannerkunz/.config/onigiri-mcp/env` with mode `0600` in its `0700` directory. Set `ONIGIRI_MCP_PUBLIC_HOST` to `your-mac.your-tailnet.ts.net`. Set `ONIGIRI_HOME` to the absolute path of the restored copy under `$service/acceptance` and `FASTMCP_HOME` to `/Users/tannerkunz/.local/share/onigiri-mcp/fastmcp`. Configure the GitHub OAuth App callback as `https://your-mac.your-tailnet.ts.net/auth/callback`. Enter credentials in a protected local editor. Preserve the private `FASTMCP_HOME` and the stable signing key together across upgrades and restarts. Changing the key requires reconnecting Claude.
 
 ```sh
 "$service/runtime/bin/oni-mcp" --env-file "$HOME/.config/onigiri-mcp/env" \
@@ -121,15 +121,15 @@ First confirm the local `401`, review `tailscale funnel status --json` and `tail
 ```sh
 tailscale funnel --bg --https=443 8767
 tailscale funnel status --json
-curl -sS -D - -o /dev/null https://tanners-mac-mini.tail1ff778.ts.net/mcp
-curl -fsS https://tanners-mac-mini.tail1ff778.ts.net/.well-known/oauth-protected-resource/mcp
+curl -sS -D - -o /dev/null https://your-mac.your-tailnet.ts.net/mcp
+curl -fsS https://your-mac.your-tailnet.ts.net/.well-known/oauth-protected-resource/mcp
 ```
 
 Check from outside the tailnet that the endpoint returns an OAuth challenge and publishes the matching HTTPS resource URL. Use the Claude setup steps below to connect as the configured owner. Test web and mobile text separately from phone voice. Confirm the fresh live backup and verified restore before switching the protected env file's `ONIGIRI_HOME` to the authoritative store. Confirm live reads before adding `--allow-writes` to the reviewed service launch arguments. Keep each write tool set to **Always ask** during rollout.
 
 ### Connect Claude and approve writes
 
-The Claude web UI verified on 2026-12-10 used **Plugins → Add → Add custom connector**. Enter **Onigiri** as the name and `https://tanners-mac-mini.tail1ff778.ts.net/mcp` as the URL. Claude detected OAuth. The real authorization flow used Claude's OAuth client metadata (CIMD) URL `https://claude.ai/oauth/mcp-oauth-client-metadata`; the consent page showed scope `read:user` and redirect URI `https://claude.ai/api/mcp/auth_callback`. Complete consent as the configured GitHub owner. This Claude redirect is distinct from the GitHub OAuth App callback `/auth/callback` configured above.
+The Claude web UI verified on 2026-12-10 used **Plugins → Add → Add custom connector**. Enter **Onigiri** as the name and `https://your-mac.your-tailnet.ts.net/mcp` as the URL. Claude detected OAuth. The real authorization flow used Claude's OAuth client metadata (CIMD) URL `https://claude.ai/oauth/mcp-oauth-client-metadata`; the consent page showed scope `read:user` and redirect URI `https://claude.ai/api/mcp/auth_callback`. Complete consent as the configured GitHub owner. This Claude redirect is distinct from the GitHub OAuth App callback `/auth/callback` configured above.
 
 In the connector's top **More options** menu, choose **Refresh tools list** after changing the server's write mode. In the verified session, the original chat kept its three read tools even after this refresh; a fresh chat loaded all six tools. If an existing chat still lacks the write tools, start a fresh chat with Onigiri enabled and check its tool list before testing writes.
 

@@ -81,7 +81,7 @@ The launcher requires `--env-file` and loads literal `KEY=value` entries before 
 
 Use a LaunchAgent with explicit executable and working directory, `RunAtLoad`/`KeepAlive`, and sanitized bounded logs. It runs only while Tanner is logged in. Record sleep/power settings and observed limitations. A private launcher/service is independent of whether the Onigiri native window is open.
 
-The current host preflight observed Tanner's Mac mini, Tailscale 1.104.5 running, MagicDNS/HTTPS available, hostname `tanners-mac-mini.tail1ff778.ts.net`, and no existing Funnel routes. Recheck before mutation. The proposed GitHub callback is `https://tanners-mac-mini.tail1ff778.ts.net/auth/callback`; connector URL is `https://tanners-mac-mini.tail1ff778.ts.net/mcp`.
+The current host preflight observed Tanner's Mac mini, Tailscale 1.104.5 running, MagicDNS/HTTPS available, hostname `your-mac.your-tailnet.ts.net`, and no existing Funnel routes. Recheck before mutation. The proposed GitHub callback is `https://your-mac.your-tailnet.ts.net/auth/callback`; connector URL is `https://your-mac.your-tailnet.ts.net/mcp`.
 
 Tanner may need to complete GitHub application setup/account consent and connect Claude in the browser. Prepare and test everything possible first. Funnel publication is only appropriate once the authenticated local endpoint refuses unauthorized requests. If an existing route appears, preserve it and resolve the conflict rather than resetting unrelated configuration.
 

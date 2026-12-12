@@ -23,17 +23,17 @@ The Mac’s current idle-sleep setting is one minute. The wrapper runs `caffeina
 
 ## Authentication and real connector acceptance
 
-The registered [GitHub OAuth app](https://github.com/settings/applications/4102613) has the exact callback `https://tanners-mac-mini.tail1ff778.ts.net/auth/callback`. Its owner is configured by numeric GitHub identity. The protected environment file and directories are mode 0600/0700. A stable signing key is saved privately. Do not include secrets in chat, logs or Git.
+The registered GitHub OAuth app (Settings → Developer settings → OAuth Apps) has the exact callback `https://your-mac.your-tailnet.ts.net/auth/callback`. Its owner is configured by numeric GitHub identity. The protected environment file and directories are mode 0600/0700. A stable signing key is saved privately. Do not include secrets in chat, logs or Git.
 
 The client secret was entered through the protected local helper, and service configuration was verified without exposing credential values. The running service points to `~/.local/share/onigiri-mcp/acceptance`; the authoritative store remains `~/.local/share/onigiri/onigiri.db`. The actual GitHub Authorized OAuth Apps UI confirms that Onigiri MCP has permission to read all user profile data only.
 
-The real Claude web connector used the published client metadata URL `https://claude.ai/oauth/mcp-oauth-client-metadata`, callback `https://claude.ai/api/mcp/auth_callback` and scope `read:user`. The user completed consent. The [read chat](https://claude.ai/chat/7b13b975-574e-4be0-b62f-9da295958dcf) successfully called `search_items`, `get_item` and `list_tasks`; it also read successfully after service reload with the persisted real grant. After writes were enabled on the copy, global tool refresh exposed six tools, but the existing chat retained three; a [fresh chat](https://claude.ai/chat/ecc29a19-953a-46d3-a42d-a8f2d277ae24) loaded all six. Each write tool was set to **Always ask**, with **Allow once** selected separately for each attempted write. The current UI states that **Needs approval** may auto-run in **Auto** mode.
+The real Claude web connector used the published client metadata URL `https://claude.ai/oauth/mcp-oauth-client-metadata`, callback `https://claude.ai/api/mcp/auth_callback` and scope `read:user`. The user completed consent. The read chat successfully called `search_items`, `get_item` and `list_tasks`; it also read successfully after service reload with the persisted real grant. After writes were enabled on the copy, global tool refresh exposed six tools, but the existing chat retained three; a fresh chat loaded all six. Each write tool was set to **Always ask**, with **Allow once** selected separately for each attempted write. The current UI states that **Needs approval** may auto-run in **Auto** mode.
 
 Independent installed-CLI readback confirmed task `ONI-229` under `ONI-215`, title `MCP acceptance canary 01a25cce-20261210`, and its `backlog` → `working` transition at revision `1` → `2`. Its creation, status and revision events (12635, 12637, 12638) all record `agent:claude-connector`. The inbox note `mcp-acceptance-note-01a25cce-20261210` matched its requested title and body; the CLI exposes no note-event attribution. Real Claude requests then returned `revision_conflict` for stale revision 1, `completion_refused` for done without test evidence, and `item_claimed` while a temporary CLI claim was active. Reads after each refusal showed no unintended state change. The owning CLI session released that claim; the canary is now working, unclaimed, at revision 4.
 
 A controlled owner mismatch retained the real grant, signing key and auth state while temporarily configuring another numeric owner ID on the acceptance service. All six actual tool calls returned `tool_unavailable`, refreshed discovery exposed zero tools, and the denied marker was absent from CLI search. Restoring the configured owner and restarting recovered a read of ONI-229 with the same grant. Tool refresh restored all six tools and preserved the three **Always ask** settings. This proves a real-token configured-owner mismatch; it is not a second-account consent test.
 
-Tailscale 1.104.5 is installed, with hostname `tanners-mac-mini.tail1ff778.ts.net`. Funnel is enabled, and its confirmed sole public route is HTTPS `443 -> 127.0.0.1:8767`. There are no Funnel routes to the local web/calendar ports 8766/8765. The public endpoint is `https://tanners-mac-mini.tail1ff778.ts.net/mcp`.
+Tailscale 1.104.5 is installed, with hostname `your-mac.your-tailnet.ts.net`. Funnel is enabled, and its confirmed sole public route is HTTPS `443 -> 127.0.0.1:8767`. There are no Funnel routes to the local web/calendar ports 8766/8765. The public endpoint is `https://your-mac.your-tailnet.ts.net/mcp`.
 
 Automated issued-token checks cover actual proxy issuance and HTTP validation, tampering, expiry, audience, persisted provider reconstruction, two successive fresh server processes using the same issued fixture grant, changed signing keys and mocked upstream revocation. The upstream fixture uses a non-expiring token response. Real issued-grant access and reload persistence have now been observed, but the actual grant's refresh/expiry lifecycle and exact upstream expiry response have not. Dynamic registration has seven-day inactive retention, but no custom request/storage quota.
 
@@ -53,14 +53,14 @@ A separate installed-runtime local ASGI probe passed three cases: offline before
 
 ## Verified public transport
 
-At 20:46:58–20:47:04 UTC on 2026-12-10, a GET-only probe tested the public Funnel addresses directly. The Mac’s resolver returns tailnet address `100.67.117.102`; public Google DNS-over-HTTPS returned IPv4 addresses `208.111.34.11` and `208.111.35.209`. Connecting to each public address with the correct TLS SNI and Host avoided using that private resolver result. Both connections verified TLS 1.3 and a Let’s Encrypt certificate for the exact hostname, valid through 2027-03-10.
+At 20:46:58–20:47:04 UTC on 2026-12-10, a GET-only probe tested the public Funnel addresses directly. The Mac’s resolver returns tailnet address `100.x.y.z`; public Google DNS-over-HTTPS returned IPv4 addresses `<public IPv4 A>` and `<public IPv4 B>`. Connecting to each public address with the correct TLS SNI and Host avoided using that private resolver result. Both connections verified TLS 1.3 and a Let’s Encrypt certificate for the exact hostname, valid through 2027-03-10.
 
 Observed HTTP results:
 
 | Check | Result |
 |---|---|
 | Public `/mcp` without authentication, on both IPv4 addresses | 401 with the exact public protected-resource metadata URL |
-| `/.well-known/oauth-protected-resource/mcp` | 200; resource exactly `https://tanners-mac-mini.tail1ff778.ts.net/mcp` |
+| `/.well-known/oauth-protected-resource/mcp` | 200; resource exactly `https://your-mac.your-tailnet.ts.net/mcp` |
 | `/.well-known/oauth-authorization-server` | 200; correct public issuer/endpoints, `read:user`, S256 and published-client metadata support advertised |
 | Invalid bearer token | 401 with `invalid_token` challenge |
 | Disallowed Origin | 403, `Forbidden Origin` |

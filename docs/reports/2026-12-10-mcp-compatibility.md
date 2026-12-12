@@ -61,7 +61,7 @@ The baseline used the root repository's frozen lockfile, not the newer combined 
 
 ## Deployment preflight and remaining evidence
 
-Read-only preflight found Tanner's Mac mini, Tailscale 1.104.5 running, MagicDNS/HTTPS capability, the hostname `tanners-mac-mini.tail1ff778.ts.net`, and no current Funnel route. No `~/.config/onigiri-mcp/env`, dedicated auth-data directory or MCP LaunchAgent existed. Recheck before installation.
+Read-only preflight found Tanner's Mac mini, Tailscale 1.104.5 running, MagicDNS/HTTPS capability, the hostname `your-mac.your-tailnet.ts.net`, and no current Funnel route. No `~/.config/onigiri-mcp/env`, dedicated auth-data directory or MCP LaunchAgent existed. Recheck before installation.
 
 Remaining acceptance includes real GitHub owner/non-owner sign-in, Claude registration and tool calls, public Funnel routing/certificates, token/storage persistence across service restart, backup/restore, live-store canary, phone text and the actual intended voice mode. Neither the supplied document's reported local tests nor these probes substitutes for those results.
 
