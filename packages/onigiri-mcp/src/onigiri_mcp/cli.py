@@ -72,11 +72,16 @@ def main(argv: list[str] | None = None) -> int:
             print("Configuration valid; server not started.")
             return 0
         configure_logging(args.log_file)
+        from starlette.middleware import Middleware
+
+        from .guard import OAuthEndpointGuard
+
         server = build_server(settings, allow_writes=args.allow_writes)
         server.run(
             transport="http", host="127.0.0.1", port=8767, path="/mcp",
             host_origin_protection=True, allowed_hosts=[settings.public_host], allowed_origins=[],
             show_banner=False, log_level="critical",
+            middleware=[Middleware(OAuthEndpointGuard, auth_home=settings.auth_home)],
             uvicorn_config={"access_log": False, "log_config": None, "proxy_headers": True,
                             "forwarded_allow_ips": "127.0.0.1"},
         )

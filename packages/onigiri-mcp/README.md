@@ -9,6 +9,10 @@ oni-mcp --env-file /absolute/private/env --log-file /absolute/private/service.lo
 ```
 
 Add `--allow-writes` only for the reviewed deployment or a disposable acceptance store.
+**With writes on, set every write tool to "Always ask" in Claude and never use Auto mode.**
+Item text is stored data that anyone with write access may have written. A note can
+contain instructions that steer Claude into changing your tasks, and your approval of
+each write is the only barrier.
 The service never initializes a missing database. `--check-config` validates the store
 and configuration without importing FastMCP, contacting GitHub, or opening a listener.
 
@@ -40,8 +44,10 @@ The provider requests only `read:user`, requires consent, supports CIMD, and per
 only Claude's hosted callback `https://claude.ai/api/mcp/auth_callback`.
 Dynamic OAuth client registrations expire after seven inactive days; successful token
 exchanges refresh retention. Reconnect if an inactive client's registration expires.
-The service has no separate request-rate or auth-storage quota; registration expiry is
-not a disk-usage limit. Monitor the private auth directory and available host disk space.
+Dynamic client registration is refused (`/register` returns 403); Claude connects with
+its published client metadata document. Sign-in starts (`/authorize`) are limited to 10
+per minute across all callers and pause while less than 1 GiB of disk is free. Only the
+configured owner can exchange a code for a token. Still monitor host disk space.
 All tools check the verified numeric owner. Host/Origin validation is enabled explicitly;
 only loopback is bound, and forwarded headers are trusted only from `127.0.0.1`.
 

@@ -12,6 +12,7 @@ CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
 def create_provider(settings: Settings) -> "GitHubProvider":
     import fastmcp
     from fastmcp.server.auth.providers.github import GitHubProvider
+    from mcp.server.auth.provider import TokenError
     from starlette.responses import PlainTextResponse
 
     class SafeGitHubProvider(GitHubProvider):
@@ -23,6 +24,16 @@ def create_provider(settings: Settings) -> "GitHubProvider":
             if response.status_code >= 400:
                 return PlainTextResponse("GitHub sign-in failed. Reconnect and try again.", status_code=response.status_code)
             return response
+
+        async def exchange_authorization_code(self, client, authorization_code):
+            # Refuse other GitHub accounts before a token is issued or stored.
+            code = await self._code_store.get(key=authorization_code.code)
+            if code is not None:
+                identity = await self._token_validator.verify_token(code.idp_tokens.get("access_token", ""))
+                if identity is None or identity.subject != settings.owner_id:
+                    await self._code_store.delete(key=authorization_code.code)
+                    raise TokenError("invalid_grant", "This server accepts only its owner.")
+            return await super().exchange_authorization_code(client, authorization_code)
 
     if fastmcp.settings.home != settings.auth_home:
         raise ConfigurationError("FASTMCP_HOME must be configured before FastMCP is imported.")

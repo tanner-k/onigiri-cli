@@ -83,9 +83,9 @@ async def http_client(app):
 
 
 @pytest.fixture
-async def issued_grant(provider, store, monkeypatch):
+def grant_flow(provider, store, monkeypatch):
     settings, auth = provider
-    upstream = {"revoked": False, "paths": [], "challenge": None}
+    upstream = {"revoked": False, "paths": [], "challenge": None, "user_id": int(settings.owner_id)}
 
     async def github_http(_transport, request):
         upstream["paths"].append(request.url.path)
@@ -103,7 +103,7 @@ async def issued_grant(provider, store, monkeypatch):
             if upstream["revoked"]:
                 return httpx2.Response(401, json={"message": "Revoked fixture credential"})
             if request.url.path == "/user":
-                return httpx2.Response(200, json={"id": int(settings.owner_id), "login": "offline-owner"})
+                return httpx2.Response(200, json={"id": upstream["user_id"], "login": "offline-owner"})
             if request.url.path == "/user/repos":
                 return httpx2.Response(200, json=[], headers={"x-oauth-scopes": "read:user"})
         pytest.fail("Unexpected outbound HTTP request; real network is forbidden")
@@ -111,57 +111,76 @@ async def issued_grant(provider, store, monkeypatch):
     # Covers OAuth code exchange and GitHub identity/scope verification without
     # replacing provider methods, stored models, JWT verification, or MCP auth.
     monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", github_http)
-    app = make_app(store, settings, auth)
-    async with http_client(app) as client:
-        response = await client.post("/register", json={
-            "client_name": "Offline token acceptance test",
-            "redirect_uris": [CLAUDE_CALLBACK], "token_endpoint_auth_method": "none",
-        })
-        assert response.status_code == 201
-        client_id = response.json()["client_id"]
-        response = await client.get("/authorize", params={
-            "client_id": client_id, "response_type": "code", "redirect_uri": CLAUDE_CALLBACK,
-            "scope": "read:user", "state": "offline-client-state",
-            "code_challenge": b64url(hashlib.sha256(VERIFIER.encode()).digest()),
-            "code_challenge_method": "S256", "resource": ORIGIN + "/mcp",
-        })
-        assert response.status_code == 302
-        consent_url = response.headers["location"]
-        assert urlsplit(consent_url).netloc == "onigiri.invalid"
-        page = await client.get(consent_url)
-        assert page.status_code == 200
-        fields = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]+)"', page.text))
-        assert set(fields) == {"txn_id", "csrf_token"}
-        response = await client.post(consent_url, data={
-            **{key: html.unescape(value) for key, value in fields.items()}, "action": "approve",
-        })
-        assert response.status_code == 302
-        upstream_url = urlsplit(response.headers["location"])
-        assert upstream_url.netloc == "github.com"
-        upstream_params = parse_qs(upstream_url.query)
-        assert upstream_params["scope"] == ["read:user"]
-        assert upstream_params["code_challenge_method"] == ["S256"]
-        upstream["challenge"] = upstream_params["code_challenge"][0]
-        response = await client.get("/auth/callback", params={
-            "code": "offline-github-code", "state": upstream_params["state"][0],
-        })
-        assert response.status_code == 302
-        callback = urlsplit(response.headers["location"])
-        assert callback.netloc == "claude.ai" and callback.path == "/api/mcp/auth_callback"
-        callback_params = parse_qs(callback.query)
-        assert callback_params["state"] == ["offline-client-state"]
-        response = await client.post("/token", data={
-            "grant_type": "authorization_code", "client_id": client_id,
-            "code": callback_params["code"][0], "redirect_uri": CLAUDE_CALLBACK,
-            "code_verifier": VERIFIER, "resource": ORIGIN + "/mcp",
-        })
-        assert response.status_code == 200
-        tokens = response.json()
-        access_token = tokens["access_token"]
-        assert access_token != UPSTREAM_ACCESS and access_token.count(".") == 2
-        assert tokens["token_type"].lower() == "bearer"
-        assert "/login/oauth/access_token" in upstream["paths"]
+
+    async def run():
+        app = make_app(store, settings, auth)
+        async with http_client(app) as client:
+            response = await client.post("/register", json={
+                "client_name": "Offline token acceptance test",
+                "redirect_uris": [CLAUDE_CALLBACK], "token_endpoint_auth_method": "none",
+            })
+            assert response.status_code == 201
+            client_id = response.json()["client_id"]
+            response = await client.get("/authorize", params={
+                "client_id": client_id, "response_type": "code", "redirect_uri": CLAUDE_CALLBACK,
+                "scope": "read:user", "state": "offline-client-state",
+                "code_challenge": b64url(hashlib.sha256(VERIFIER.encode()).digest()),
+                "code_challenge_method": "S256", "resource": ORIGIN + "/mcp",
+            })
+            assert response.status_code == 302
+            consent_url = response.headers["location"]
+            assert urlsplit(consent_url).netloc == "onigiri.invalid"
+            page = await client.get(consent_url)
+            assert page.status_code == 200
+            fields = dict(re.findall(r'name="(txn_id|csrf_token)" value="([^"]+)"', page.text))
+            assert set(fields) == {"txn_id", "csrf_token"}
+            response = await client.post(consent_url, data={
+                **{key: html.unescape(value) for key, value in fields.items()}, "action": "approve",
+            })
+            assert response.status_code == 302
+            upstream_url = urlsplit(response.headers["location"])
+            assert upstream_url.netloc == "github.com"
+            upstream_params = parse_qs(upstream_url.query)
+            assert upstream_params["scope"] == ["read:user"]
+            assert upstream_params["code_challenge_method"] == ["S256"]
+            upstream["challenge"] = upstream_params["code_challenge"][0]
+            response = await client.get("/auth/callback", params={
+                "code": "offline-github-code", "state": upstream_params["state"][0],
+            })
+            assert response.status_code == 302
+            callback = urlsplit(response.headers["location"])
+            assert callback.netloc == "claude.ai" and callback.path == "/api/mcp/auth_callback"
+            callback_params = parse_qs(callback.query)
+            assert callback_params["state"] == ["offline-client-state"]
+            return await client.post("/token", data={
+                "grant_type": "authorization_code", "client_id": client_id,
+                "code": callback_params["code"][0], "redirect_uri": CLAUDE_CALLBACK,
+                "code_verifier": VERIFIER, "resource": ORIGIN + "/mcp",
+            })
+
+    return settings, auth, upstream, run
+
+
+@pytest.fixture
+async def issued_grant(grant_flow):
+    settings, auth, upstream, run = grant_flow
+    response = await run()
+    assert response.status_code == 200
+    tokens = response.json()
+    access_token = tokens["access_token"]
+    assert access_token != UPSTREAM_ACCESS and access_token.count(".") == 2
+    assert tokens["token_type"].lower() == "bearer"
+    assert "/login/oauth/access_token" in upstream["paths"]
     return settings, auth, access_token, upstream
+
+
+async def test_non_owner_github_account_gets_no_token(grant_flow):
+    settings, auth, upstream, run = grant_flow
+    upstream["user_id"] = int(settings.owner_id) + 1
+    response = await run()
+    assert response.status_code in (400, 401), response.text
+    body = response.json()
+    assert body["error"] == "invalid_grant" and "access_token" not in body
 
 
 async def assert_accepted(app, token):

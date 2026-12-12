@@ -224,6 +224,9 @@ def test_cli_secure_run_options_and_bounded_logging(env_file, monkeypatch):
     assert calls["show_banner"] is False
     assert calls["uvicorn_config"]["access_log"] is False
     assert calls["uvicorn_config"]["forwarded_allow_ips"] == "127.0.0.1"
+    from onigiri_mcp.guard import OAuthEndpointGuard
+    guard_middleware, = calls["middleware"]
+    assert guard_middleware.cls is OAuthEndpointGuard
     logger = logging.getLogger("onigiri_mcp.server")
     handler, = logger.handlers
     assert handler.maxBytes == 1024 * 1024 and handler.backupCount == 3
