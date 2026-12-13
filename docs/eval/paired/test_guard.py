@@ -115,6 +115,13 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(len([p for p in self.isolation(env=missing) if "must point" in p]), 2)
         self.assertTrue(self.isolation(env=self.env(ONIGIRI_HOME="relative/store")))
 
+    def test_builtin_plugin_state_is_not_user_context(self):
+        plugins = self.homes["claude"] / "plugins"
+        self.write(plugins / "store" / "cc-plugin-agents-md_builtin-b049b47b3618.json", {"usage-rows-queued": "s ok"})
+        self.assertEqual([p for p in self.isolation() if "plugins" in p], [])
+        self.write(plugins / "installed_plugins.json", {"plugins": {}})
+        self.assertTrue([p for p in self.isolation() if "plugins" in p])
+
     def test_markdown_arm_refuses_ambient_context(self):
         def home():
             return self.homes["claude"]

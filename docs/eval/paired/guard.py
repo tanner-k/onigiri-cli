@@ -190,6 +190,23 @@ def holds(path: Path) -> bool:
     return path.is_dir() and any(p.name not in (".system", ".DS_Store") for p in path.iterdir())
 
 
+BUILTIN = re.compile(r"cc-plugin-[\w.-]+_builtin-[0-9a-f]+\.json")
+
+
+def builtin_state(path: Path) -> bool:
+    """A `plugins` folder holding only Claude Code's state for its built-in plugins.
+
+    Each run writes plugins/store/cc-plugin-<name>_builtin-<hash>.json (a queued usage row);
+    installed plugins, marketplaces and caches still count as user context.
+    """
+    store = path / "store"
+    if path.name != "plugins" or path.is_symlink() or store.is_symlink() or not store.is_dir():
+        return False
+    return [p.name for p in path.iterdir() if p.name != ".DS_Store"] == ["store"] and all(
+        p.is_file() and not p.is_symlink() and BUILTIN.fullmatch(p.name) for p in store.iterdir()
+    )
+
+
 def overlaps(label: str, path: Path, real: Mapping[str, Path]) -> list[str]:
     """A path must be absolute and must not equal, contain or sit inside a real home or store."""
     if not path.is_absolute():
@@ -258,7 +275,7 @@ def check_isolation(
             if entry.is_symlink() and any(target.is_relative_to(r.resolve()) for r in real.values() if r != real.get("home")):
                 problems.append(f"{HOMES[cli]}/{entry.name} links into a real home; copy it instead")
         for name in CONTEXT[cli]:
-            if holds(Path(home) / name):
+            if holds(Path(home) / name) and not builtin_state(Path(home) / name):
                 problems.append(f"{HOMES[cli]} holds {name}: user context would reach the agent")
         if cli == "claude" and any(Path(home).glob("projects/*/memory")):
             problems.append("CLAUDE_CONFIG_DIR holds auto-memory under projects/")
