@@ -40,8 +40,11 @@ def seed_problems(seed: Path) -> list[str]:
                 problems.append(f"{rel}: credential file")
             elif path.is_file() and not path.is_symlink():
                 try:
-                    if SECRET.search(path.read_text(encoding="utf-8")):
+                    body = path.read_text(encoding="utf-8")
+                    if SECRET.search(body):
                         problems.append(f"{rel}: secret-like value")
+                    if guard.ONIGIRI.search(body):
+                        problems.append(f"{rel}: mentions Onigiri; strip it from agent seeds (Tanner, 2026-12-13)")
                 except (UnicodeDecodeError, OSError):
                     pass
     return problems

@@ -46,6 +46,7 @@ class PrepTests(unittest.TestCase):
             "secret": lambda: (self.seed / "src" / "k.txt").write_text("sk-" + "x" * 30),
             "outside link": lambda: (self.seed / "out").symlink_to(self.root),
             "onigiri config": lambda: (self.seed / ".onigiri.toml").write_text("\n"),
+            "onigiri tooling": lambda: (self.seed / "src" / "route.py").write_text("# Route Onigiri commands\n"),
         }
         for n, (name, make) in enumerate(cases.items()):
             with self.subTest(name):
