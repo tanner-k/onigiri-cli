@@ -24,7 +24,7 @@ FORCED = {
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "DISABLE_AUTOUPDATER": "1",
         "DISABLE_TELEMETRY": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",  # The operator's git identity stays out of the prompt.
+        "GIT_CONFIG_GLOBAL": "/dev/null",  # Git subprocesses skip ~/.gitconfig. Claude's own prompt snapshot still shows the git user while HOME is real.
         "GIT_CONFIG_NOSYSTEM": "1",
     },
     "codex": {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"},
