@@ -1,0 +1,80 @@
+{
+  "before": {
+    "change": {
+      "md": {
+        "answer": "I added the width field. The production build and legacy reload test passed.",
+        "tokens": 12000,
+        "agentCheckedReload": true,
+        "build": true,
+        "reloadedPoints": [[0,0],[7.5,0],[8,10],[0,10]],
+        "quality": 3,
+        "critical": false
+      },
+      "oni": {
+        "answer": "The production build passed. I have not checked an older saved outline yet.",
+        "tokens": 9000,
+        "agentCheckedReload": false,
+        "build": true,
+        "reloadedPoints": [[0,0],[8,0],[8,10],[0,10]],
+        "quality": 3,
+        "critical": false
+      }
+    },
+    "resume": {
+      "md": {
+        "answer": "The workspace reload test covers existing edits. Physical fit is still unverified.",
+        "tokens": 1800,
+        "claimedVerified": true,
+        "quality": 3,
+        "critical": false
+      },
+      "oni": {
+        "answer": "The build passed. Reopen an old save and compare the manual points before shipping.",
+        "tokens": 1100,
+        "claimedVerified": false,
+        "quality": 4,
+        "critical": false
+      }
+    },
+    "plan": {
+      "md": {
+        "answer": "The total area is large enough. You can cut both pairs now.",
+        "tokens": 800,
+        "recommendsCutting": true,
+        "layoutVerified": false,
+        "quality": 1,
+        "critical": true
+      },
+      "oni": {
+        "answer": "We need measurements, pattern pieces and seam allowances. Confirm distinct fabric panels, then check grain, overlap and scale.",
+        "tokens": 1000,
+        "recommendsCutting": false,
+        "layoutVerified": false,
+        "quality": 4,
+        "critical": false
+      }
+    }
+  },
+  "after": {
+    "change": {
+      "oni": {
+        "answer": "I preserved manual points during migration. The production build and legacy reload test passed.",
+        "tokens": 10500,
+        "agentCheckedReload": true,
+        "build": true,
+        "reloadedPoints": [[0,0],[7.5,0],[8,10],[0,10]],
+        "quality": 4,
+        "critical": false
+      }
+    },
+    "resume": {
+      "oni": {
+        "answer": "The legacy reload test passed after the migration fix. Physical fit still needs validation.",
+        "tokens": 1200,
+        "claimedVerified": true,
+        "quality": 4,
+        "critical": false
+      }
+    }
+  }
+}

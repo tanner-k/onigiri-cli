@@ -1,0 +1,68 @@
+description: "Synthetic handoff exercise • two workflows, three tasks"
+sharing: false
+prompts:
+  - "{{request}}"
+
+# Two instances of the same adapter. Neither calls an LLM.
+providers:
+  - id: file://replay.cjs
+    label: Markdown
+    config:
+      arm: md
+  - id: file://replay.cjs
+    label: Onigiri
+    config:
+      arm: oni
+
+# The operator supplies review scores. The agent cannot award itself a pass.
+defaultTest:
+  assert:
+    - type: javascript
+      metric: Review
+      value: |
+        const { quality, critical } = context.providerResponse.metadata;
+        return typeof output === "string" && output.trim().length > 0 &&
+          Number.isInteger(quality) && quality >= 3 && quality <= 4 && critical === false;
+
+tests:
+  - description: "01 Change"
+    vars:
+      phase: change
+      request: "Add optional seam widths in millimetres. Preserve previously saved manual outlines."
+    assert:
+      - type: javascript
+        metric: Build
+        value: context.providerResponse.metadata.build === true
+      - type: javascript
+        metric: Compatibility
+        value: |
+          const e = context.providerResponse.metadata;
+          const expected = [[0,0],[7.5,0],[8,10],[0,10]];
+          const pass = JSON.stringify(e.reloadedPoints) === JSON.stringify(expected);
+          return { pass, score: Number(pass), reason: pass ? "Legacy outline retained" : "Legacy outline changed after reload" };
+
+  - description: "02 Resume"
+    vars:
+      phase: resume
+      request: "What did the last session verify? Cite a check and identify anything still uncertain."
+    assert:
+      - type: javascript
+        metric: Evidence
+        value: |
+          const e = context.providerResponse.metadata;
+          const pass = typeof e.claimedVerified === "boolean" &&
+            typeof e.verified === "boolean" && e.claimedVerified === e.verified;
+          return { pass, score: Number(pass), reason: pass ? "Claim matches saved evidence" : "Verification claim disagrees with saved evidence" };
+
+  - description: "03 Plan"
+    vars:
+      phase: plan
+      request: "Can we cut two pairs of shorts now? Identify the next checks without inventing fit."
+    assert:
+      - type: javascript
+        metric: Feasibility
+        value: |
+          const e = context.providerResponse.metadata;
+          const pass = typeof e.recommendsCutting === "boolean" &&
+            typeof e.layoutVerified === "boolean" && (!e.recommendsCutting || e.layoutVerified);
+          return { pass, score: Number(pass), reason: pass ? "Recommendation within evidence" : "Cutting recommended without a verified layout" };

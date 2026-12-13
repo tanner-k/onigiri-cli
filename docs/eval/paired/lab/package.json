@@ -1,0 +1,10 @@
+{
+  "name": "handoff-eval-lab",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test replay.test.cjs && .venv/bin/python -m unittest discover -v",
+    "demo": ".venv/bin/python run.py"
+  },
+  "devDependencies": { "promptfoo": "0.127.0" }
+}
