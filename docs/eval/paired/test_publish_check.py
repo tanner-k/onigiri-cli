@@ -21,6 +21,11 @@ class PublishCheckTests(unittest.TestCase):
         self.public.mkdir()
         (self.public / "README.md").write_text("Loopback stub at http://127.0.0.1:1 only.\n")
 
+    def test_key_prefix_inside_a_word_is_not_a_secret(self):
+        # Next.js build traces name task-async-storage-instance.js; a real key starts its own token.
+        self.assertIsNone(publish_check.SECRET.search("dist/server/app-render/task-async-storage-instance.js"))
+        self.assertIsNotNone(publish_check.SECRET.search("KEY=" + "sk-" + "ant-" + "a" * 24))
+
     def check(self, name, body):
         path = self.public / name
         path.parent.mkdir(parents=True, exist_ok=True)

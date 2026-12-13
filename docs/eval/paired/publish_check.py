@@ -21,10 +21,10 @@ PRIVATE_PATH = re.compile(
     r"|two-views\.mjs|saved-edits\.test\.ts|preview\.mjs|pieces\.json|claims[^/]*)$"
 )
 HELD_OUT = re.compile(r"HELD" r" OUT|^## Evaluator only|^## Other real candidates", re.M)
-SECRET = re.compile(
-    r"sk-(ant-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}"
+SECRET = re.compile(  # a real key starts its own token: "task-async-…" in Next.js traces is not one
+    r"(?<![A-Za-z0-9])(?:sk-(ant-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{15,}\.[\w-]{15,}|oni_[\w-]{30,}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY)"
 )
 PERSONAL = re.compile(
     r"/(?:Users|home)/[^/\s\"']+|[\w.%+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b"
