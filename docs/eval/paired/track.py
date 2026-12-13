@@ -12,6 +12,7 @@ import random
 import re
 import secrets
 import signal
+import sys
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -448,7 +449,13 @@ def lock(args):
     print(f"Locked {count} grade rows. `report` can now show usage.")
 
 
-def main():
+def split(argv):
+    """Everything after the first `--` is the agent command, never parsed as options."""
+    cut = argv.index("--") if "--" in argv else len(argv)
+    return argv[:cut], argv[cut + 1 :]
+
+
+def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
@@ -469,7 +476,6 @@ def main():
     run.add_argument("seconds", type=int)
     run.add_argument("--workspace", type=Path, required=True, help="this capture's own copy")
     run.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
-    run.add_argument("command", nargs=argparse.REMAINDER)
     run.set_defaults(func=capture)
     packet = sub.add_parser("blind", help="Write answers by random ID, without usage or arms")
     packet.add_argument("directory", type=Path)
@@ -482,9 +488,9 @@ def main():
     show = sub.add_parser("report", help="After lock: rebuild results.csv and print metrics")
     show.add_argument("directory", type=Path)
     show.set_defaults(func=report)
-    args = parser.parse_args()
-    if getattr(args, "command", None) and args.command[0] == "--":
-        args.command = args.command[1:]
+    options, command = split(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(options)
+    args.command = command
     return args.func(args)
 
 

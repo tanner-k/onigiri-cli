@@ -162,19 +162,19 @@ def compare(a: Path, b: Path) -> list[str]:
     return lines
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out", type=Path)
     parser.add_argument("--arm", choices=("md", "oni"))
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     parser.add_argument("--compare", type=Path)
-    parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    argv = sys.argv[1:] if argv is None else argv
+    cut = argv.index("--") if "--" in argv else len(argv)
+    args, command = parser.parse_args(argv[:cut]), argv[cut + 1 :]
     if args.compare:
         print("\n".join(compare(args.out, args.compare)))
         return 0
-    command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not (args.arm and args.workspace and command) or any("=" not in p for p in args.set):
         parser.error("give --arm, --workspace, NAME=VALUE pairs and a command after --")
     problems = check(args.out, args.arm, args.workspace.resolve(), dict(p.split("=", 1) for p in args.set), command, sys.stdin)

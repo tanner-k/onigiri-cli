@@ -286,6 +286,13 @@ class TrackerTests(unittest.TestCase):
             track.capture(self.capture_args(md[2], "h", home))
         self.assertFalse((self.root / md[2]["id"]).exists())
 
+    def test_cli_passes_the_command_after_the_separator(self):
+        argv = ["capture", str(self.root / "nope"), "30", "--workspace", str(self.scratch), "--set", "A=B",
+                "--", "claude", "-p", "--strict-mcp-config", "--settings", "{}"]
+        with self.assertRaisesRegex(SystemExit, "not a scheduled ID"):
+            track.main(argv)
+        self.assertEqual(track.split(argv)[1], argv[argv.index("--") + 1 :])
+
     def test_timeout_is_preserved(self):
         path = self.root / self.rows[0]["id"]
         command = [sys.executable, "-c", "import time; time.sleep(10)"]

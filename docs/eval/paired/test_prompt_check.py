@@ -61,6 +61,10 @@ class PromptCheckTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "OPENAI_API_KEY"):
             self.run_check("refused", OPENAI_API_KEY="x")
         self.assertFalse((self.root / "refused").exists())
+        argv = [str(self.root / "cli"), "--arm", "md", "--workspace", str(self.root / "ws"), "--set", "OPENAI_API_KEY=x",
+                "--", "claude", "-p", "--strict-mcp-config", "--settings", "{}"]
+        with self.assertRaisesRegex(SystemExit, "Refusing the prompt check"):
+            prompt_check.main(argv)
         self.run_check("a", system="Line one.\nLine two.")
         self.run_check("b", arm="oni", system="Line one.\nOnigiri context.\nLine two.")
         self.assertEqual(prompt_check.compare(self.root / "a", self.root / "b")[:2],
