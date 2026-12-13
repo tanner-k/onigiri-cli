@@ -26,6 +26,13 @@ class PublishCheckTests(unittest.TestCase):
         self.assertIsNone(publish_check.SECRET.search("dist/server/app-render/task-async-storage-instance.js"))
         self.assertIsNotNone(publish_check.SECRET.search("KEY=" + "sk-" + "ant-" + "a" * 24))
 
+    def test_secret_after_an_escaped_newline_is_caught(self):
+        # JSON writes a newline as backslash-n, so a secret can follow the letter n.
+        key = "sk-" + "ant-" + "A" * 30
+        self.assertIsNotNone(publish_check.SECRET.search('"first line\\n' + key + '"'))
+        pem = "-----BEGIN " + "PRIVATE KEY-----"
+        self.assertIsNotNone(publish_check.SECRET.search('"-----END CERTIFICATE-----\\n' + pem + '"'))
+
     def check(self, name, body):
         path = self.public / name
         path.parent.mkdir(parents=True, exist_ok=True)
