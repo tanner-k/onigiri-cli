@@ -85,7 +85,7 @@ class GuardTests(unittest.TestCase):
             "AWS_PROFILE", "HTTPS_PROXY", "https_proxy", "NODE_EXTRA_CA_CERTS",
         ):
             self.assertTrue(guard.child_env({}, {name: "x"}, "codex")[1], name)
-        for name in ("MAX_THINKING_TOKENS", "CODEX_HOME", "ONIGIRI_HOME", "CLAUDE_CONFIG_DIR"):
+        for name in ("MAX_THINKING_TOKENS", "CODEX_HOME", "ONIGIRI_HOME", "CLAUDE_CONFIG_DIR", "claudeCodeFirstTokenDate"):
             self.assertEqual(guard.child_env({}, {name: "x"}, "claude")[1], [], name)
 
     def test_clean_arms_pass(self):
