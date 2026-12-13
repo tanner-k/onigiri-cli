@@ -34,6 +34,8 @@ def seed_problems(seed: Path) -> list[str]:
             path, rel = here / name, (here / name).relative_to(seed)
             if path.is_symlink() and not path.resolve().is_relative_to(root):
                 problems.append(f"{rel}: link leaves the seed")
+            elif name == ".onigiri.toml":
+                problems.append(f"{rel}: remove it from agent seeds (Tanner, 2026-12-13); grading copies keep it")
             elif name in CREDENTIALS or name.startswith(".env."):
                 problems.append(f"{rel}: credential file")
             elif path.is_file() and not path.is_symlink():
