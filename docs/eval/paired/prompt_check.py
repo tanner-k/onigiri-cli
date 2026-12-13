@@ -23,7 +23,7 @@ from pathlib import Path
 
 import guard
 
-ALLOWED_TOOLS = {"mcp__meter__shell"}
+ALLOWED_TOOLS = {"mcp__meter__shell", "DeferredToolPlaceholder"}  # The CLI's own never-called placeholder.
 DUMMY_KEY = "recorder-only-not-a-key"
 REPLY = "Recorded."
 

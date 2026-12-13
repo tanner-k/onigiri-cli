@@ -75,7 +75,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(set(env), {"PATH", "HOME", "LANG", "CLAUDE_CONFIG_DIR", *guard.FORCED["claude"]})
         env, problems = guard.child_env(LEAKY_PARENT, {}, "codex")
-        self.assertEqual((set(env), problems), ({"PATH", "HOME", "LANG"}, []))
+        self.assertEqual((set(env), problems), ({"PATH", "HOME", "LANG", *guard.FORCED["codex"]}, []))
 
     def test_explicit_credentials_providers_and_endpoints_are_refused(self):
         for name in (
