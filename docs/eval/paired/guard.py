@@ -188,6 +188,46 @@ def holds(path: Path) -> bool:
     return path.is_dir() and any(p.name not in (".system", ".DS_Store") for p in path.iterdir())
 
 
+def overlaps(label: str, path: Path, real: Mapping[str, Path]) -> list[str]:
+    """A path must be absolute and must not equal, contain or sit inside a real home or store."""
+    if not path.is_absolute():
+        return [f"{label} must be an absolute path"]
+    here, problems = path.resolve(), []
+    for name, mine in real.items():
+        mine = mine.resolve()
+        if here == mine or mine.is_relative_to(here) or (name != "home" and here.is_relative_to(mine)):
+            problems.append(f"{label} overlaps the real {name}")
+    return problems
+
+
+def check_workspace(workspace: Path, real: Mapping[str, Path] | None = None) -> list[str]:
+    """A fresh copy: outside the real homes and store, not inside or linked to another repository."""
+    problems = overlaps("workspace", workspace, real_dirs() if real is None else real)
+    if not workspace.is_dir():
+        return problems + ["workspace must be an existing directory"]
+    if (workspace / ".git").is_file():
+        problems.append("workspace .git links to another repository (worktree or submodule)")
+    if any((parent / ".git").exists() for parent in workspace.resolve().parents):
+        problems.append("workspace sits inside another repository")
+    return problems
+
+
+def check_shell(
+    env: Mapping[str, str], sandbox: list[str], real: Mapping[str, Path] | None = None
+) -> list[str]:
+    """The meter shell's agent environment and sandbox prefix."""
+    real = real_dirs() if real is None else real
+    problems = [f"{name} would reach the agent's shell" for name in sorted(env) if SECRET.search(name)]
+    for name in ("HOME", "ONIGIRI_HOME", "TMPDIR"):
+        if env.get(name):
+            problems += overlaps(name, Path(env[name]), real)
+    if not sandbox:
+        problems.append("the shell needs a sandbox command prefix")
+    elif Path(sandbox[0]).name == "codex" and not any("network.enabled=false" in a for a in sandbox):
+        problems.append("the codex sandbox must disable network access")
+    return problems
+
+
 def check_isolation(
     arm: str,
     cli: str,
@@ -205,26 +245,10 @@ def check_isolation(
         for name in ("ONIGIRI_HOME", HOMES[cli])
         if not env.get(name)
     ]
-    paths = {"workspace": workspace}
-    paths.update({n: Path(env[n]) for n in ("ONIGIRI_HOME", *HOMES.values()) if env.get(n)})
+    paths = {n: Path(env[n]) for n in ("ONIGIRI_HOME", *HOMES.values()) if env.get(n)}
     for label, path in paths.items():
-        if not path.is_absolute():
-            problems.append(f"{label} must be an absolute path")
-            continue
-        here = path.resolve()
-        for name, mine in real.items():
-            mine = mine.resolve()
-            if here == mine or mine.is_relative_to(here) or (
-                name != "home" and here.is_relative_to(mine)
-            ):
-                problems.append(f"{label} overlaps the real {name}")
-    if not workspace.is_dir():
-        problems.append("workspace must be an existing directory")
-    else:
-        if (workspace / ".git").is_file():
-            problems.append("workspace .git links to another repository (worktree or submodule)")
-        if any((parent / ".git").exists() for parent in workspace.resolve().parents):
-            problems.append("workspace sits inside another repository")
+        problems += overlaps(label, path, real)
+    problems += check_workspace(workspace, real)
     home = env.get(HOMES[cli])
     if home and Path(home).is_dir():
         for entry in Path(home).iterdir():

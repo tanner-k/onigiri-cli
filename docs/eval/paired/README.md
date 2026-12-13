@@ -125,6 +125,8 @@ python3 "$TRACK" capture "$STUDY/$ID" "$SECONDS_LIMIT" --workspace "$WS" \
 
 `$ID` is the random ID from `schedule.csv`. Give every capture a fresh workspace and store. `ARM_PATH` for the Markdown arm must not contain `oni`.
 
+Make each capture's copy with `python3 docs/eval/paired/prep.py SEED DEST --arm md --handoff HANDOFF.md` (or `--arm oni`). It refuses a seed with git history, credential files, secret-like values or links that leave it, and prints the `--workspace` and `ONIGIRI_HOME` values. `SHELL_CONFIG` runs `python3 docs/eval/paired/meter.py CONFIG.json`: the one `shell` tool, with an `env -i` agent environment behind a `codex sandbox` prefix with networking off, a per-call time limit that kills the process group, and a `{command, exit}` log. It refuses to start if `guard.check_shell` finds a credential name, a real home or store, or no sandbox.
+
 Use a supervisor with separate agent-tool isolation. CLI flags alone cannot provide that boundary. Keep `result.json`, `stderr.log` and `process.json` together, plus the patch including new files, visible checks and final handoff. Save actual versions, snapshot hashes and any interventions in the private case record. Do not expose these to the other arm.
 
 **Budget rule.** Tanner sets the numbers in `budget.json` before any launch. Paid usage is exactly zero: subscription logins only, with extra usage off on both accounts. `capture` refuses once runs or tokens excluding cache reads reach their caps, when an earlier capture's usage is unknown, or when the time limit exceeds `max_run_seconds`. The token cap is checked between runs, so one run can overshoot by at most its own usage, and the time limit bounds that run. Claude's `--max-budget-usd` stays as a second, estimated stop. Codex has none.
