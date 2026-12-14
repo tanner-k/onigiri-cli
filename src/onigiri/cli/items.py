@@ -57,6 +57,8 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
     st.add_argument("key")
     st.add_argument("--title")
     st.add_argument("--body")
+    st.add_argument("--append", metavar="TEXT",
+                    help="add TEXT to the end of the body after a blank line (not with --body)")
     st.add_argument("--status")
     st.add_argument("--priority", type=int)
     st.add_argument("--test-target", dest="test_target")
@@ -69,6 +71,8 @@ def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -
     st.add_argument("--claim-token")
     st.add_argument("--override-claim", action="store_true")
     st.add_argument("--due")
+    st.add_argument("--release", action="store_true",
+                    help="after the update, release your claim (needs --session and --claim-token)")
     st.set_defaults(func=_set)
 
     claim = sub.add_parser("claim", parents=[common], help="acquire an item lease")
@@ -267,7 +271,8 @@ def _set(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         repo_id=repo_id, force=args.force, reason=args.reason,
         actor=args.actor, expected_revision=args.expected_revision,
         session=args.session, claim_token=args.claim_token,
-        override_claim=args.override_claim,
+        override_claim=args.override_claim, append=args.append,
+        release=args.release,
     )
     if warning:
         print(f"warning: {warning}", file=sys.stderr)

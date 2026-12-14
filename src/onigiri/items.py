@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
@@ -682,9 +683,15 @@ def update_item(
     session: str | None = None,
     claim_token: str | None = None,
     override_claim: bool = False,
+    append: str | None = None,
+    release: bool = False,
     at: str | None = None,
 ) -> Item:
     """Update fields, writing one event per field that actually changed.
+
+    ``append`` adds text to the body after one blank line (body only if empty).
+    ``release`` also drops the caller's claim in the same update, so both
+    happen or neither; it needs the caller's current claim credentials.
 
     Setting ``status='done'`` stamps ``done_at`` on the first transition only, so
     reruns are idempotent; moving off ``done`` clears it.
@@ -700,6 +707,8 @@ def update_item(
     """
     if clear_due and due is not None:
         raise ValueError("due and clear_due cannot be used together")
+    if append is not None and body is not None:
+        raise ValueError("append and body cannot be used together")
     expected = _require_revision(expected_revision)
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -710,7 +719,18 @@ def update_item(
             raw_before, owner=actor, session=session, token=claim_token, now=ts,
             override_claim=override_claim, reason=reason, actor=actor,
         )
+        if release and not (
+            session is not None and claim_token is not None
+            and _claim_matches(
+                raw_before, owner=actor, session=session, token=claim_token, now=ts
+            )
+        ):
+            raise ClaimError(f"{key} claim generation is not current")
         before = Item.from_row(raw_before)
+        if append is not None:
+            text = re.sub(r"\A(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+\Z", "", append)
+            if text.strip():
+                body = f"{before.body.rstrip()}\n\n{text}" if before.body.strip() else text
         proposed = {
             "title": title, "body": body, "status": status, "type": type,
             "priority": priority, "position": position, "test_target": test_target,
@@ -722,7 +742,7 @@ def update_item(
         }
         if clear_due and before.due is not None:
             changes["due"] = None
-        if not changes and override is None:
+        if not changes and override is None and not release:
             conn.commit()
             return before
 
@@ -749,7 +769,7 @@ def update_item(
                 params.append(ts)
             elif before.status == "done":
                 assignments.append("done_at = NULL")
-        if override is not None:
+        if override is not None or release:
             assignments.extend([
                 "claim_owner = NULL", "claim_session = NULL", "claim_token = NULL",
                 "claim_expires_at = NULL",
@@ -768,6 +788,11 @@ def update_item(
             )
         if override is not None:
             _record_override(conn, key=key, payload=override, actor=actor, at=ts)
+        if release:
+            events.record(
+                conn, field="claim_released", new=_claim_event_payload(raw_before),
+                item_key=key, actor=actor, at=ts,
+            )
         if forced_reason is not None:
             events.record(
                 conn, field="done_forced", old=before.test_status, new=forced_reason,
