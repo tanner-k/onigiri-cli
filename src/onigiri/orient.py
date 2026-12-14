@@ -379,7 +379,8 @@ class HookOutcome:
 def envelope(outcome: HookOutcome) -> str:
     """The ``hookSpecificOutput`` JSON both Claude Code and Codex read from stdout."""
     return json.dumps({"hookSpecificOutput": {
-        "hookEventName": outcome.event, "additionalContext": outcome.orientation.text}})
+        "hookEventName": outcome.event, "additionalContext": outcome.orientation.text}},
+        separators=(",", ":"), ensure_ascii=False)
 
 
 def _store_path() -> Path:

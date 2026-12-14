@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
 import pathlib
 import sqlite3
 import sys
+from typing import Any
 
 from onigiri import agents, brief, config, export, ics, keys
-from onigiri.cli.common import _d, _emit, _emit_error
+from onigiri.cli.common import _d, _emit, _emit_error, _summary
+from onigiri.models import Item
 
 
 def register(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
@@ -71,6 +74,16 @@ def _day_start(date: str | None) -> str | None:
     return f"{date}T00:00:00"
 
 
+def _summarized(report: Any) -> dict[str, Any]:
+    """``_d(report)`` with every item list cut down to summaries."""
+    out = _d(report)
+    for f in dataclasses.fields(report):
+        rows = getattr(report, f.name)
+        if isinstance(rows, tuple) and rows and isinstance(rows[0], Item):
+            out[f.name] = [_summary(i) for i in rows]
+    return out
+
+
 def _brief(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     if args.push and not args.publish:
@@ -91,7 +104,7 @@ def _brief(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         # their push is broken.
         print(f"warning: push failed: {push.error}", file=sys.stderr)
     _emit(
-        {"brief": _d(snapshot), "note": _d(note), "push": _d(push)}, j, text
+        {"brief": _summarized(snapshot), "note": _d(note), "push": _d(push)}, j, text
     )
     return 0
 
@@ -112,7 +125,7 @@ def _digest(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     if push is not None and not push.ok and not j:
         print(f"warning: push failed: {push.error}", file=sys.stderr)
     _emit(
-        {"digest": _d(summary), "note": _d(note), "push": _d(push)}, j, text
+        {"digest": _summarized(summary), "note": _d(note), "push": _d(push)}, j, text
     )
     return 0
 
