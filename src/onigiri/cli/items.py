@@ -8,7 +8,7 @@ import sys
 
 from onigiri import events, labels, query, repos, runner
 from onigiri import items as items_mod
-from onigiri.cli.common import _d, _emit, _record_ref
+from onigiri.cli.common import _d, _emit, _record_ref, _summary
 from onigiri.models import Item, Repo
 
 
@@ -191,15 +191,23 @@ def _add(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     return 0
 
 
+def _show_text(it: Item) -> str:
+    """Item line, a revision/claim/test line, then the body after a blank line."""
+    claim = (f"{it.claim_owner} until {it.claim_expires_at}"
+             if it.claim_owner else "unclaimed")
+    head = f"{_line(it)}\nrevision {it.revision}  {claim}  test {it.test_status}"
+    return f"{head}\n\n{it.body}" if it.body else head
+
+
 def _show(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     it = items_mod.require_item(conn, args.key)
     if args.children:
         kids = items_mod.children(conn, args.key)
-        _emit({"item": _d(it), "children": _d(kids)}, j,
-              "\n".join([_line(it), *(f"  {_line(k)}" for k in kids)]))
+        _emit({"item": _d(it), "children": [_summary(k) for k in kids]}, j,
+              "\n".join([_show_text(it), *(["", *(f"  {_line(k)}" for k in kids)] if kids else [])]))
     else:
-        _emit(_d(it), j, _line(it))
+        _emit(_d(it), j, _show_text(it))
     return 0
 
 
@@ -208,14 +216,14 @@ def _ls(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     found = query.list_items(conn, status=args.status, kind=args.kind,
                              test_status=args.test_status, under=args.under,
                              label=args.label)
-    _emit(_d(found), j, "\n".join(_line(i) for i in found))
+    _emit([_summary(i) for i in found], j, "\n".join(_line(i) for i in found))
     return 0
 
 
 def _tree(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
     j = args.json
     rows = query.tree(conn, args.key, args.depth)
-    _emit([{"depth": d, **_d(i)} for d, i in rows], j,
+    _emit([{"depth": d, **_summary(i)} for d, i in rows], j,
           "\n".join(f"{'  ' * d}{_line(i)}" for d, i in rows))
     return 0
 

@@ -9,7 +9,7 @@ import sqlite3
 
 from onigiri import items, keys, query
 from onigiri import memory as memory_mod
-from onigiri.cli.common import _bounded_int, _emit
+from onigiri.cli.common import _bounded_int, _emit, _summary
 from onigiri.models import Event, Item, Note
 
 
@@ -290,7 +290,7 @@ def _context(args: argparse.Namespace, conn: sqlite3.Connection) -> int:
         "task": _context_item(task),
         "criteria_and_context": _context_text(task.body, task_read),
         "ancestors": _context_collection(
-            [_context_item(item) for item in ancestors],
+            [_summary(item) for item in ancestors],
             truncated=False,
             full_read=task_read,
         ),
