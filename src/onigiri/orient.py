@@ -283,8 +283,8 @@ def session_block(conn: sqlite3.Connection, projects: list[Item]) -> Orientation
         returned[i.path.split("/")[0]].append(i.key)
     returned = {key: list(dict.fromkeys(idents)) for key, idents in returned.items()}
     target = scope[0] if len(scope) == 1 else "<" + "|".join(scope) + ">"
-    lines.append(f'Work through Onigiri: oni recall "<topic>" --project {target},'
-                 " then claim or add the item before changing code.")
+    lines.append(f'Work through Onigiri: oni show <KEY> for an item above, oni recall "<topic>"'
+                 f" --project {target} for others; claim or add before changing code.")
     text = "\n".join(lines)
     return Orientation(text[:SESSION_LIMIT], returned)
 

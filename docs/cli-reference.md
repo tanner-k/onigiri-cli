@@ -25,6 +25,12 @@ sessions, see [session hooks](session-hooks.md).
 
 Data lives in `~/.local/share/onigiri/onigiri.db`. Override with `ONIGIRI_HOME`.
 
+`--json` output is compact (one line). List commands (`ls`, `tree`,
+`show --children`, `brief`, `digest`, `context` ancestors) return summaries:
+`key`, `kind`, `status`, `title`, `revision`, `path`, `due`, `test_status`,
+`claim_owner`, and `next`, the body's last `Next:` line. Read a full body with
+`oni show KEY`.
+
 ## Hierarchy
 
 project → epic (a release) → story (a feature) → task (a unit of work), plus
@@ -99,12 +105,18 @@ Concurrent agents coordinate with a lease, not a status flag:
             --expected-revision 5                                       # extend before it expires
     oni release PROJ-4 --session agent-a --claim-token <token> \
             --expected-revision 6                                       # done for now
+    oni set PROJ-4 --append "<line>" --release --expected-revision 6 \
+            --session agent-a --claim-token <token>                     # or add a line and release in one
 
 `claim`, `renew`, `release`, `set`, `mv`, and `test` all require
 `--expected-revision`; a second claim against an active lease is rejected
-until it expires or `--takeover` is used. To resume after a restart or
-handoff, read the bounded packet instead of guessing from the free-text body:
+until it expires or `--takeover` is used. `set --append` adds its text after a
+blank line (not with `--body`). Hand off through the body: keep its one
+`State:` and one `Next:` line current, rewritten in place (format in
+[CLAUDE.md](../CLAUDE.md#for-agents)). To resume after a restart or handoff,
+read the item and its bounded packet instead of guessing:
 
+    oni show PROJ-4                # item line, revision/claim/test line, then the body
     oni context PROJ-4 --json      # task, criteria_and_context, incoming_blockers,
                                     # activity, source_evidence, ancestors, references
     oni show PROJ-4 --json         # full record: current revision and any active claim
@@ -183,13 +195,14 @@ current/pending counts. The pending count also appears in `exceptions`
 
 ## Recall
 
-    oni recall "session expiry" --project AUTH --json   # start here
+    oni recall "session expiry" --project AUTH --json   # find work
     oni recall --project AUTH                            # recent work only
     oni recall "session expiry" --project AUTH --limit 20
 
 `recall` orients you in one project: the epics, stories, and project-linked
 notes that match the topic, plus the most recently updated epics and stories
-(dropped ones excluded). Tasks are never listed; use `oni tree`. It is bounded:
+(dropped ones excluded). Tasks are never listed: read a known key with
+`oni show KEY`, or browse with `oni tree`. It is bounded:
 at most 8 matches (`--limit` 1–50) and 5 recent rows, and at most 6,000
 characters of titles and snippets, dropping recent rows before matches. When a
 ceiling cuts the answer, `hits_truncated` / `recent_truncated` say so and

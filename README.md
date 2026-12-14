@@ -136,7 +136,8 @@ it. For the Mac app, see [Onigiri for Mac](docs/desktop.md).
 
 - **35 commands, all with `--json`**, and stable error messages an agent can act on.
 - **Bounded output.** `recall` returns at most 8 matches and 6,000 characters,
-  and says when it truncated and which command shows the rest.
+  and says when it truncated and which command shows the rest. `--json` is
+  compact, list commands return summaries, and `oni show KEY` reads one body.
 - **Session hooks.** Native `SessionStart` and `UserPromptSubmit` hooks for
   Claude Code and Codex load the current project's active work into a new
   session automatically. See [session hooks](docs/session-hooks.md).
