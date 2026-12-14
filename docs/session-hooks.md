@@ -6,9 +6,11 @@ apply to local desktop/CLI sessions, including worktrees; local settings and the
 SQLite store do not transfer to cloud sessions.
 
 `SessionStart` on `startup`, `clear`, or `compact` supplies an overview of at most
-2,000 characters. Resume and fork inherit context. `UserPromptSubmit` uses JSON
-stdin to recall the first prompt's topic once per session, with at most eight
-matches and 6,000 characters; later prompts are quiet. Prompt text is never
+2,000 characters, naming work in progress and the next item. Its last line tells
+the agent to read a named item with `oni show KEY`, find others with `oni recall`,
+and claim or add the item before changing code. Resume and fork inherit context.
+`UserPromptSubmit` uses JSON stdin to recall the first prompt's topic once per
+session, with at most eight matches and 6,000 characters; later prompts are quiet. Prompt text is never
 interpolated into a shell command. Both hosts receive JSON through
 `hookSpecificOutput.additionalContext`, with the matching `hookEventName`.
 
